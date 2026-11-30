@@ -22,11 +22,11 @@ internal static class RevisionTriggerCheck
         {
             await context.Database.EnsureDeletedAsync();
             await context.Database.MigrateAsync();
-            await PerformanceSeed.SeedAsync(context, PerformanceProfile.Small);
         }
 
-        var userId = PerformanceSeed.UserId(PerformanceProfile.Small);
-        var transactionId = $"{userId}-account-move";
+        const string userId = "revision-owner";
+        const string transactionId = "revision-owner-move";
+        await SeedAsync(options, userId, transactionId);
         await using var connection = new NpgsqlConnection(migratedConnection);
         await connection.OpenAsync();
 
@@ -42,7 +42,7 @@ internal static class RevisionTriggerCheck
         await using (var batch = await connection.BeginTransactionAsync())
         {
             await ExecuteAsync(connection, """UPDATE "Transactions" SET "Description" = 'Edited on phone' WHERE "Id" = $1""", transactionId);
-            await ExecuteAsync(connection, """UPDATE "LedgerAccounts" SET "Name" = 'Renamed on phone' WHERE "UserId" = $1""", userId);
+            await ExecuteAsync(connection, """UPDATE "LedgerAccounts" SET "Name" = "Name" || ' (phone)' WHERE "UserId" = $1""", userId);
             await batch.CommitAsync();
         }
         await ExpectAsync(connection, userId, seeded + 1, "One committed transaction must bump the revision exactly once.");
@@ -80,6 +80,37 @@ internal static class RevisionTriggerCheck
         {
             await context.Database.EnsureDeletedAsync();
         }
+    }
+
+    // Migrations add composite foreign keys the EF model does not describe, so EF cannot order a
+    // single large insert batch for them. Save parents before the rows that reference them.
+    private static async Task SeedAsync(DbContextOptions<AppDbContext> options, string userId, string transactionId)
+    {
+        await using var context = new AppDbContext(options);
+        context.SetCurrentUser(userId);
+        context.AppUsers.Add(new AppUser { Id = userId, Username = userId, PasswordHash = "performance-only" });
+        await context.SaveChangesAsync();
+
+        context.FinancialSettings.Add(new FinancialSetting
+        {
+            UserId = userId, TargetStabilityFund = 10_000, SelectedMonth = "Jul", SelectedYear = 2026,
+            EssentialsAlloc = .5m, GrowthAlloc = .25m, StabilityAlloc = .15m, RewardsAlloc = .1m,
+            CycleDay = 28, HideSensitive = false, Currency = "USD", CategoryLimitAlertsEnabled = false,
+        });
+        context.LedgerAccounts.AddRange(
+            new LedgerAccount { Id = $"{userId}-essentials", UserId = userId, Name = "Essentials account", Bucket = "Essentials", Kind = LedgerAccountKind.Bank },
+            new LedgerAccount { Id = $"{userId}-growth", UserId = userId, Name = "Growth account", Bucket = "Growth", Kind = LedgerAccountKind.Bank });
+        await context.SaveChangesAsync();
+
+        var date = new DateTime(2026, 7, 10, 0, 0, 0, DateTimeKind.Utc);
+        context.Transactions.Add(new Transaction
+        {
+            Id = transactionId, UserId = userId, Date = date, PostedAt = date.AddHours(8),
+            Description = "Revision account move", Category = "Transfer", LedgerCategory = "AccountMove", Amount = 25,
+            AccountId = $"{userId}-essentials", CounterAccountId = $"{userId}-growth",
+            StabilityReloadIntent = StabilityReloadIntent.Unanswered,
+        });
+        await context.SaveChangesAsync();
     }
 
     private static async Task ExpectAsync(NpgsqlConnection connection, string userId, long expected, string failure)
