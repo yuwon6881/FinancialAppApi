@@ -132,4 +132,56 @@ public sealed class CashFlowForecastCalculatorTests
 
         Assert.Equal(1000.01m, result.Cycles[1].MoneyIn.Values.Sum());
     }
+
+    [Fact]
+    public void TwoCentsOfIncome_NeverCreatesAnOutflow_AndUsesLedgerTieOrder()
+    {
+        var result = CashFlowForecastCalculator.Project(Input(income: 0.02m) with
+        {
+            Allocations = new ForecastAllocations(0.25m, 0.25m, 0.25m, 0.25m),
+        });
+
+        var cycle = result.Cycles[1];
+        Assert.Equal(0.02m, cycle.MoneyIn.Values.Sum());
+        Assert.Equal(0m, cycle.MoneyOut.Values.Sum());
+        Assert.Equal(["Essentials", "Growth"], cycle.Lines.Select(line => line.Bucket));
+    }
+
+    [Fact]
+    public void LaterDeposit_DoesNotHideAnEarlierShortfall()
+    {
+        var bill = new ForecastItem(Current.Start, -150m, "Essentials", "Bill", ForecastItemKinds.Bill);
+        var deposit = new ForecastItem(Current.Start.AddDays(1), 100m, "Essentials", "Deposit", ForecastItemKinds.Scenario);
+
+        var cycle = CashFlowForecastCalculator.Project(Input(essentialsOpening: 100m, items: [bill, deposit])).Cycles[0];
+
+        Assert.Equal(50m, cycle.Closing["Essentials"]);
+        Assert.Equal(["Essentials"], cycle.ShortBuckets);
+    }
+
+    [Fact]
+    public void SameDayMovements_NetTogetherForShortfallDetection()
+    {
+        var bill = new ForecastItem(Current.Start, -150m, "Essentials", "Bill", ForecastItemKinds.Bill);
+        var deposit = new ForecastItem(Current.Start, 100m, "Essentials", "Deposit", ForecastItemKinds.Scenario);
+
+        var cycle = CashFlowForecastCalculator.Project(Input(essentialsOpening: 100m, items: [bill, deposit])).Cycles[0];
+
+        Assert.Equal(50m, cycle.Closing["Essentials"]);
+        Assert.Empty(cycle.ShortBuckets);
+    }
+
+    [Fact]
+    public void SubCentScenarioMovements_ReconcileWithTheDisplayedCycleBalances()
+    {
+        var deposit = new ForecastItem(Current.Start, 0.005m, "Essentials", "Deposit", ForecastItemKinds.Scenario);
+        var spending = new ForecastItem(Current.Start, -0.005m, "Growth", "Spending", ForecastItemKinds.Scenario);
+        var cycles = CashFlowForecastCalculator.Project(Input(income: 1m, everyday: 0.005m, items: [deposit, spending])).Cycles;
+
+        Assert.Equal(0.01m, cycles[0].MoneyIn["Essentials"]);
+        Assert.Equal(0.01m, cycles[0].MoneyOut["Growth"]);
+        Assert.Equal(0.01m, cycles[1].MoneyOut["Essentials"]);
+        Assert.All(cycles, cycle => Assert.All(ForecastBuckets.All, bucket =>
+            Assert.Equal(cycle.Opening[bucket] + cycle.MoneyIn[bucket] - cycle.MoneyOut[bucket], cycle.Closing[bucket])));
+    }
 }

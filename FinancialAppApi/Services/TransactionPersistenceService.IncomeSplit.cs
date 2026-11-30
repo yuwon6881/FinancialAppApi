@@ -197,33 +197,11 @@ public partial class TransactionPersistenceService
             }
         }
 
-        var percentageTotal = percentages.Sum();
-        if (percentageTotal <= 0) return;
+        if (percentages.Sum() <= 0) return;
 
         // Allocate in integer cents using the largest-remainder method. Rounding each bucket
         // independently can make the generated rows differ from the salary by one or more cents.
-        var totalCents = decimal.ToInt64(transaction.Amount * 100m);
-        var allocations = percentages
-            .Select((percentage, index) =>
-            {
-                var exactCents = totalCents * percentage / percentageTotal;
-                var floorCents = decimal.ToInt64(decimal.Floor(exactCents));
-                return new { Index = index, Cents = floorCents, Fraction = exactCents - floorCents };
-            })
-            .ToArray();
-
-        var allocatedCents = allocations.Sum(allocation => allocation.Cents);
-        var remainingCents = totalCents - allocatedCents;
-        var remainderOrder = allocations
-            .OrderByDescending(allocation => allocation.Fraction)
-            .ThenBy(allocation => allocation.Index)
-            .Select(allocation => allocation.Index)
-            .ToArray();
-        var finalCents = allocations.Select(allocation => allocation.Cents).ToArray();
-        for (long i = 0; i < remainingCents; i++)
-        {
-            finalCents[remainderOrder[(int)(i % remainderOrder.Length)]]++;
-        }
+        var finalCents = Stability.IncomeSplitPlanner.AllocateCents(decimal.ToInt64(transaction.Amount * 100m), percentages);
 
         for (var i = 0; i < finalCents.Length; i++)
         {

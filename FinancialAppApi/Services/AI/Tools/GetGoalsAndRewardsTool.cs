@@ -103,6 +103,14 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
             _transactions.Scoped(new AiTransactionFilter(AiCycleResolver.MergedRanges(cycles, context.CycleDay))),
             GetCycleSummaryTool.RowCap * ForecastCycles,
             cancellationToken);
+        var currentRange = AiCycleResolver.Range(current, context.CycleDay);
+        var income = await _transactions.Scoped(new AiTransactionFilter([currentRange], TxType: "income"))
+            .SumAsync(row => row.Amount, cancellationToken);
+        var rewardsAllocation = income > 0m
+            ? await _context.FinancialSettings.AsNoTracking()
+                .Select(setting => (decimal?)setting.RewardsAlloc).FirstOrDefaultAsync(cancellationToken)
+                ?? new FinancialSetting().RewardsAlloc
+            : 0m;
 
         var results = AiAssistantService.ComputeWishlistForecast(new AiAssistantService.WishlistForecastPolicy(
             wishlist,
@@ -111,11 +119,12 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
                 row.Description, row.Category, row.LedgerCategory, row.Amount, row.PostedAt)).ToList(),
             cycles.Select(cycle => new AiAssistantService.CycleKey(cycle.Year, cycle.MonthIndex)).ToList(),
             context.CycleDay,
-            AiCycleResolver.Range(current, context.CycleDay).Start,
+            currentRange.Start,
             context.Today.ToDateTime(TimeOnly.MinValue),
             rewardName,
             rewardsPool.Unassigned,
-            rewardsPool.RequiredPerCycleTotal));
+            rewardsPool.UnfinishedRequiredPerCycle,
+            income > 0m ? income * rewardsAllocation : null));
 
         return results.Select(result => new
         {
@@ -127,6 +136,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
                 AiAssistantService.WishlistForecastStatus.AlreadyReached => "already-affordable",
                 AiAssistantService.WishlistForecastStatus.NotReachable => "not-currently-reachable",
                 AiAssistantService.WishlistForecastStatus.InsufficientData => "insufficient-history",
+                AiAssistantService.WishlistForecastStatus.DateOutOfRange => "date-out-of-range",
                 _ => "ambiguous-name"
             },
             remaining = result.RemainingAmount,

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using FinancialAppApi.Services;
 
 namespace FinancialAppApi.Tests;
@@ -166,6 +168,47 @@ public class WishlistForecasterTests
         var forecast = Assert.Single(result);
         Assert.Equal(AiAssistantService.WishlistForecastStatus.AlreadyReached, forecast.Status);
         Assert.Equal(0m, forecast.RemainingAmount);
+    }
+
+    [Fact]
+    public void AlreadyAffordableReward_DoesNotNeedHistory()
+    {
+        var results = AiAssistantService.ComputeWishlistForecast(Policy(
+            [Item(1, "Racket", 100)], [], availableFunds: 100m));
+
+        Assert.Equal(AiAssistantService.WishlistForecastStatus.AlreadyReached, Assert.Single(results).Status);
+    }
+
+    public static IEnumerable<object?[]> ForecastDateCases()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Parity", "Fixtures", "reward-forecast.cases.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        foreach (var item in document.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            yield return [
+                item.GetProperty("id").GetString(),
+                item.GetProperty("today").GetString(),
+                item.GetProperty("remaining").GetDecimal(),
+                item.GetProperty("rate").GetDecimal(),
+                item.GetProperty("date").GetString(),
+            ];
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ForecastDateCases))]
+    public void ForecastDates_MatchTheRewardsPage(string id, string today, decimal remaining, decimal rate, string? date)
+    {
+        _ = id;
+        var results = AiAssistantService.ComputeWishlistForecast(Policy(
+            [Item(1, "Reward", remaining)], [], budgetedRewardsPerCycle: rate) with
+        {
+            Today = DateTime.ParseExact(today, "yyyy-MM-dd", CultureInfo.InvariantCulture),
+        });
+
+        var forecast = Assert.Single(results);
+        Assert.Equal(rate, forecast.TypicalSavingsPerCycle);
+        Assert.Equal(date, forecast.EstimatedDate);
     }
 
     [Fact]

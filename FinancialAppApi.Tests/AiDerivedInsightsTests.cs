@@ -14,7 +14,7 @@ public class AiDerivedInsightsTests
 
 
     [Fact]
-    public void ComputeLedgerBalanceForecast_ProjectsFromAveragePositiveSavings()
+    public void ComputeLedgerBalanceForecast_ProjectsFromAverageNetChange()
     {
         // Two prior cycles each add 1000 to Growth; current balance 2000, target 5000 -> 3 cycles.
         var cycles = new[]
@@ -37,6 +37,36 @@ public class AiDerivedInsightsTests
         Assert.Equal(3000m, result.Remaining);
         Assert.Equal(3, result.EstimatedCycles);
         Assert.NotNull(result.EstimatedDate);
+    }
+
+    [Fact]
+    public void LedgerForecast_AccountsForSpendingAndTransfersOut()
+    {
+        var cycles = new[] { new AiAssistantService.CycleKey(2026, 5), new AiAssistantService.CycleKey(2026, 6) };
+        var txs = new[]
+        {
+            Row("deposit", 2026, 5, 10, "Deposit", 100m, ledger: "Growth"),
+            Row("withdraw", 2026, 5, 11, "Withdraw", -60m, ledger: "Growth"),
+            Row("transfer", 2026, 6, 11, "Transfer", 40m, ledger: "Transfer:Growth->Rewards"),
+        };
+
+        var result = AiAssistantService.ComputeLedgerBalanceForecast(
+            "Growth", 5000m, 100m, txs, cycles, 1, new DateTime(2026, 7, 1));
+
+        Assert.Equal([40m, -40m], result.CycleSavings);
+        Assert.Equal(0m, result.SavingsPerCycle);
+        Assert.Equal("not-currently-reachable", result.Status);
+    }
+
+    [Fact]
+    public void LedgerForecast_LabelsADateBeyondTheSupportedCalendar()
+    {
+        var result = AiAssistantService.ComputeLedgerBalanceForecast(
+            "Growth", 1_000_000m, 0m, [Row("deposit", 2026, 5, 10, "Deposit", 0.01m, ledger: "Growth")],
+            [new AiAssistantService.CycleKey(2026, 5)], 1, new DateTime(2026, 7, 1));
+
+        Assert.Equal(0.01m, result.SavingsPerCycle);
+        Assert.Null(result.EstimatedDate);
     }
 
     [Fact]

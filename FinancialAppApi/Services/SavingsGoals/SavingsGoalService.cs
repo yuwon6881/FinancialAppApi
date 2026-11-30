@@ -64,6 +64,7 @@ public sealed record SavingsGoalPoolSummary(
     // accepts a bucket fills the same fields for an Essentials pool and labels it here.
     public string FundingBucket { get; init; } = SavingsGoalFundingBucket.Rewards;
     public decimal Balance => RewardsBalance;
+    internal decimal UnfinishedRequiredPerCycle { get; init; }
 }
 
 /// <summary>
@@ -141,11 +142,13 @@ public partial class SavingsGoalService
         var cycleKey = CurrentCycleKey(today, cycleDay);
         var totalEarmarked = active.Sum(goal => goal.EarmarkedAmount);
         var requiredPerCycleTotal = 0m;
+        var unfinishedRequiredPerCycle = 0m;
         var outstandingThisCycleTotal = 0m;
         foreach (var goal in active)
         {
             var pace = SavingsGoalPacing.ComputePace(goal, today, cycleDay, cycleKey);
             requiredPerCycleTotal += pace.RequiredPerCycle;
+            if (!pace.IsFunded) unfinishedRequiredPerCycle += pace.RequiredPerCycle;
             outstandingThisCycleTotal += pace.OutstandingThisCycle;
         }
 
@@ -157,7 +160,8 @@ public partial class SavingsGoalService
             outstandingThisCycleTotal,
             cycleKey)
         {
-            FundingBucket = fundingBucket
+            FundingBucket = fundingBucket,
+            UnfinishedRequiredPerCycle = unfinishedRequiredPerCycle,
         };
     }
 

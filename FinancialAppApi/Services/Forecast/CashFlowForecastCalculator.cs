@@ -90,7 +90,7 @@ public static class CashFlowForecastCalculator
     {
         var balances = ForecastBuckets.All.ToDictionary(
             bucket => bucket,
-            bucket => input.OpeningBalances.GetValueOrDefault(bucket));
+            bucket => MoneyRounding.RoundMoney(input.OpeningBalances.GetValueOrDefault(bucket)));
         var cycles = new List<ForecastCycle>(input.Periods.Count);
         DateOnly? reachedOn = null;
         var targetSet = input.StabilityTarget > 0m;
@@ -102,11 +102,22 @@ public static class CashFlowForecastCalculator
             var moneyIn = Zero();
             var moneyOut = Zero();
             var lines = new List<ForecastLine>();
+            var shortBuckets = new HashSet<string>(StringComparer.Ordinal);
+
+            void RecordDailyShortfalls()
+            {
+                foreach (var bucket in ForecastBuckets.All)
+                {
+                    if (balances[bucket] < 0m && balances[bucket] < opening[bucket]) shortBuckets.Add(bucket);
+                }
+            }
 
             void Apply(DateOnly date, string label, string bucket, decimal amount, string kind, string? sourceId)
             {
+                amount = MoneyRounding.RoundMoney(amount);
+                if (amount == 0m) return;
                 balances[bucket] += amount;
-                if (amount >= 0m) moneyIn[bucket] += amount; else moneyOut[bucket] += -amount;
+                if (amount > 0m) moneyIn[bucket] += amount; else moneyOut[bucket] += -amount;
                 lines.Add(new ForecastLine(date, label, bucket, amount, kind, sourceId));
                 if (targetSet && !reachedBeforeStart && reachedOn is null
                     && balances[ForecastBuckets.Stability] >= input.StabilityTarget)
@@ -117,6 +128,7 @@ public static class CashFlowForecastCalculator
 
             void ApplyIncome(DateOnly date, string label, decimal amount, string kind, string? sourceId)
             {
+                amount = MoneyRounding.RoundMoney(amount);
                 var split = IncomeSplitPlanner.Resolve(
                     amount,
                     input.Allocations.Essentials,
@@ -127,24 +139,11 @@ public static class CashFlowForecastCalculator
                     input.StabilityTarget,
                     input.StabilityOverflowRedirect,
                     0m);
-                var shares = new[]
+                var cents = IncomeSplitPlanner.AllocateCents(decimal.ToInt64(amount * 100m),
+                    [split.Essentials, split.Growth, split.Stability, split.Rewards]);
+                for (var index = 0; index < cents.Length; index++)
                 {
-                    (ForecastBuckets.Essentials, split.Essentials),
-                    (ForecastBuckets.Growth, split.Growth),
-                    (ForecastBuckets.Stability, split.Stability),
-                    (ForecastBuckets.Rewards, split.Rewards),
-                };
-                var parts = shares.Select(share => Round(amount * share.Item2)).ToArray();
-                // Rounding must not create or lose money: the largest share absorbs the cent drift.
-                var drift = Round(amount) - parts.Sum();
-                if (drift != 0m)
-                {
-                    var largest = Array.IndexOf(parts, parts.Max());
-                    parts[largest] += drift;
-                }
-                for (var index = 0; index < shares.Length; index++)
-                {
-                    if (parts[index] != 0m) Apply(date, label, shares[index].Item1, parts[index], kind, sourceId);
+                    Apply(date, label, ForecastBuckets.All[index], cents[index] / 100m, kind, sourceId);
                 }
             }
 
@@ -159,20 +158,24 @@ public static class CashFlowForecastCalculator
                     -input.EverydaySpendingPerCycle.Value, ForecastItemKinds.Scenario, null);
             }
 
-            foreach (var item in input.Items
+            foreach (var day in input.Items
                          .Where(item => item.Date >= period.Start && item.Date <= period.End)
                          .OrderBy(item => item.Date)
                          .ThenBy(item => item.Kind, StringComparer.Ordinal)
-                         .ThenBy(item => item.Label, StringComparer.Ordinal))
+                         .ThenBy(item => item.Label, StringComparer.Ordinal)
+                         .GroupBy(item => item.Date))
             {
-                var bucket = ForecastBuckets.Normalize(item.Bucket);
-                if (bucket is null)
+                // Later income can cover a deficit, but it cannot cover yesterday's bill on time.
+                // Same-day movements net together because their intraday times are unknown.
+                if (day.Key > period.Start) RecordDailyShortfalls();
+                foreach (var item in day)
                 {
-                    if (item.Amount > 0m) ApplyIncome(item.Date, item.Label, item.Amount, item.Kind, item.SourceId);
-                    continue;
+                    var bucket = ForecastBuckets.Normalize(item.Bucket);
+                    if (bucket is not null) Apply(item.Date, item.Label, bucket, item.Amount, item.Kind, item.SourceId);
+                    else if (item.Amount > 0m) ApplyIncome(item.Date, item.Label, item.Amount, item.Kind, item.SourceId);
                 }
-                Apply(item.Date, item.Label, bucket, item.Amount, item.Kind, item.SourceId);
             }
+            RecordDailyShortfalls();
 
             var closing = Snapshot(balances);
             cycles.Add(new ForecastCycle(
@@ -185,7 +188,7 @@ public static class CashFlowForecastCalculator
                 moneyOut,
                 closing,
                 lines,
-                ForecastBuckets.All.Where(bucket => closing[bucket] < 0m && closing[bucket] < opening[bucket]).ToList(),
+                ForecastBuckets.All.Where(shortBuckets.Contains).ToList(),
                 targetSet && closing[ForecastBuckets.Stability] >= input.StabilityTarget));
         }
 
@@ -199,7 +202,5 @@ public static class CashFlowForecastCalculator
     private static Dictionary<string, decimal> Zero() => ForecastBuckets.All.ToDictionary(bucket => bucket, _ => 0m);
 
     private static Dictionary<string, decimal> Snapshot(Dictionary<string, decimal> balances) =>
-        ForecastBuckets.All.ToDictionary(bucket => bucket, bucket => Round(balances[bucket]));
-
-    private static decimal Round(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
+        new(balances, StringComparer.Ordinal);
 }

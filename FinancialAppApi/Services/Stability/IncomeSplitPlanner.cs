@@ -69,6 +69,26 @@ public static class IncomeSplitPlanner
     /// <summary>Rounding floor for share comparisons: half a cent on a 1,000 unit salary.</summary>
     private const decimal Epsilon = 0.0000005m;
 
+    internal static long[] AllocateCents(long totalCents, IReadOnlyList<decimal> weights)
+    {
+        var weightTotal = weights.Sum();
+        var allocations = weights.Select((weight, index) =>
+        {
+            var exact = totalCents * weight / weightTotal;
+            var whole = decimal.ToInt64(decimal.Floor(exact));
+            return (Index: index, Cents: whole, Remainder: exact - whole);
+        }).ToArray();
+
+        var cents = allocations.Select(allocation => allocation.Cents).ToArray();
+        var remaining = (int)(totalCents - cents.Sum());
+        // Entries are already in ledger bucket order, which breaks equal remainders.
+        foreach (var allocation in allocations.OrderByDescending(allocation => allocation.Remainder).Take(remaining))
+        {
+            cents[allocation.Index]++;
+        }
+        return cents;
+    }
+
     /// <summary>
     /// Which buckets absorb a share the emergency fund cannot take, and in what proportion.
     /// <para>

@@ -1,0 +1,9 @@
+{
+  "domain": "reward-forecast",
+  "version": 1,
+  "cases": [
+    { "id": "date-with-fractional-cycle", "today": "2026-07-01", "remaining": 10, "rate": 90, "days": 4, "date": "2026-07-05" },
+    { "id": "end-of-supported-calendar", "today": "9999-12-30", "remaining": 1, "rate": 30, "days": 1, "date": "9999-12-31" },
+    { "id": "outside-supported-calendar", "today": "2026-07-01", "remaining": 1000000, "rate": 0.01, "days": null, "date": null }
+  ]
+}

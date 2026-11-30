@@ -19,10 +19,7 @@ public partial class AiAssistantService
         IReadOnlyList<decimal> CycleSavings,
         string Assumption);
 
-    // Same projection the Wishlist page/forecast uses, generalized to an arbitrary ledger: the
-    // savings rate is the average POSITIVE per-cycle attribution to that ledger across cycles that
-    // had activity (empty cycles skipped, never averaged in as zero); the target date is today +
-    // ceil(months * 30) days.
+    // Project the balance using the average net change in cycles that had ledger activity.
     internal static LedgerBalanceForecastResult ComputeLedgerBalanceForecast(
         string ledgerCategory,
         decimal target,
@@ -34,7 +31,7 @@ public partial class AiAssistantService
     {
         var remaining = Math.Max(0m, target - currentBalance);
         var perCycle = cycles
-            .Select(cycle => CyclePositiveLedger(transactions, cycle, cycleDay, ledgerCategory))
+            .Select(cycle => CycleNetLedger(transactions, cycle, cycleDay, ledgerCategory))
             .Where(v => v.HasActivity)
             .Select(v => v.Amount)
             .ToList();
@@ -63,17 +60,30 @@ public partial class AiAssistantService
                 $"Average {ledgerCategory} saved across {perCycle.Count} active cycle(s) is {rate} (<= 0); not currently on track.");
         }
 
-        var months = remaining / rate;
-        var estimatedCycles = Math.Max(1, (int)Math.Ceiling(months));
-        var days = (int)Math.Ceiling(months * 30m);
+        if (EstimateThirtyDayProjection(today, remaining, rate) is not { } estimate)
+        {
+            return new LedgerBalanceForecastResult(
+                ledgerCategory, target, currentBalance, remaining, rate, null, null,
+                "date-out-of-range", perCycle,
+                $"The average net change in {ledgerCategory} projects a date beyond the supported calendar range.");
+        }
+        var (days, estimatedCycles) = estimate;
         var targetDate = today.AddDays(days).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         return new LedgerBalanceForecastResult(
             ledgerCategory, target, currentBalance, remaining, rate, estimatedCycles, targetDate,
             "estimated-from-completed-cycles", perCycle,
-            $"Average positive {ledgerCategory} saved across {perCycle.Count} active cycle(s); remaining = target minus current {ledgerCategory} balance; projected as today + {days} days.");
+            $"Average net change in {ledgerCategory} across {perCycle.Count} active cycle(s); remaining = target minus current balance; projected as today + {days} days.");
     }
 
-    private static (decimal Amount, bool HasActivity) CyclePositiveLedger(
+    private static (int Days, int Cycles)? EstimateThirtyDayProjection(DateTime today, decimal remaining, decimal rate)
+    {
+        var latest = DateOnly.MaxValue.DayNumber - DateOnly.FromDateTime(today).DayNumber;
+        var scaledRemaining = remaining * 30m;
+        if (scaledRemaining > rate * latest) return null;
+        return ((int)Math.Ceiling(scaledRemaining / rate), (int)Math.Ceiling(remaining / rate));
+    }
+
+    private static (decimal Amount, bool HasActivity) CycleNetLedger(
         IReadOnlyList<AiTransactionRow> transactions, CycleKey cycle, int cycleDay, string ledgerCategory)
     {
         var range = CategoryAttributionService.GetCycleRange(cycle.Year, cycle.MonthIndex, cycleDay);
@@ -81,15 +91,13 @@ public partial class AiAssistantService
         var end = TransactionDate.ExclusiveEndOfDate(DateOnly.FromDateTime(range.end));
         var inCycle = transactions.Where(t => t.Timestamp >= start && t.Timestamp < end).ToList();
         if (inCycle.Count == 0) return (0m, false);
-        var positive = inCycle
-            .Select(t => CategoryAttributionService.GetCategoryAmount(new Models.Transaction
+        var net = inCycle
+            .Sum(t => CategoryAttributionService.GetCategoryAmount(new Models.Transaction
             {
                 Amount = t.Amount,
                 LedgerCategory = t.LedgerCategory
-            }, ledgerCategory))
-            .Where(amount => amount > 0)
-            .Sum();
-        return (positive, true);
+            }, ledgerCategory));
+        return (net, true);
     }
 
     private static decimal MonthlyEquivalent(decimal amount, string frequency) => frequency.ToLowerInvariant() switch

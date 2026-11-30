@@ -7,9 +7,10 @@ namespace FinancialAppApi.Services;
 // lives here (not in the model) so a "how long until I can afford X" answer is numerically
 // verifiable AND identical to what the app's own Wishlist page shows the user -- an assistant
 // that quotes a different timeline than the screen is a bug. It therefore mirrors
-// WishlistView.getTimelineString + FinancialService.CalculatePastRewardsAverageFromTxs exactly:
+// the Rewards page and FinancialService.CalculatePastRewardsAverageFromTxs:
 //   * the savings rate is the AVERAGE POSITIVE Rewards-ledger attribution across the last
 //     cycles that had any activity (empty cycles are skipped, not averaged in as zero);
+//   * when none of those cycles have positive Rewards, the current cycle's budget is the fallback;
 //   * "remaining" is the item price minus the current free Rewards balance (AvailableFunds),
 //     because wishlist goals are funded from unearmarked Rewards, not total net cash flow;
 //   * the target date is today + ceil(months * 30) days, exactly like the page;
@@ -23,6 +24,7 @@ public partial class AiAssistantService
         AlreadyReached,
         NotReachable,
         InsufficientData,
+        DateOutOfRange,
         MultipleMatches
     }
 
@@ -103,20 +105,13 @@ public partial class AiAssistantService
             .Where(v => v.HasActivity)
             .Select(v => v.Rewards)
             .ToList();
-        var grossRate = perCycleRewards.Count > 0
-            ? perCycleRewards.Sum() / perCycleRewards.Count
-            : policy.BudgetedRewardsPerCycle;
-        if (!grossRate.HasValue)
-        {
-            return candidates.Select(w => new WishlistForecastResult(
-                w.Id, w.Name, w.Price, policy.AvailableFunds, Math.Max(0m, w.Price - policy.AvailableFunds),
-                null, null, null, WishlistForecastStatus.InsufficientData, [],
-                "No cycles with activity were available to estimate a Rewards savings rate.")).ToList();
-        }
-
-        var rate = Math.Max(0m, grossRate.Value - policy.RequiredPerCycle);
-        var perCycleForDisplay = perCycleRewards.ToList();
-        var rateAssumption = perCycleRewards.Count > 0
+        var historicalRewards = perCycleRewards.Sum();
+        var hasRewardsHistory = historicalRewards > 0m;
+        var grossRate = hasRewardsHistory
+            ? historicalRewards / perCycleRewards.Count
+            : policy.BudgetedRewardsPerCycle ?? (perCycleRewards.Count > 0 ? 0m : (decimal?)null);
+        var rate = grossRate.HasValue ? Math.Max(0m, grossRate.Value - policy.RequiredPerCycle) : (decimal?)null;
+        var rateAssumption = hasRewardsHistory
             ? $"Average positive Rewards saved across {perCycleRewards.Count} active cycle(s), less {policy.RequiredPerCycle:0.00} per cycle reserved for savings goals"
             : $"Budgeted Rewards per cycle, less {policy.RequiredPerCycle:0.00} per cycle reserved for savings goals";
 
@@ -127,28 +122,43 @@ public partial class AiAssistantService
             {
                 return new WishlistForecastResult(
                     w.Id, w.Name, w.Price, policy.AvailableFunds, 0m, rate, 0, null,
-                    WishlistForecastStatus.AlreadyReached, perCycleForDisplay,
+                    WishlistForecastStatus.AlreadyReached, perCycleRewards,
                     "Your current Rewards balance already covers this item.");
             }
-            if (rate <= 0m)
+            if (rate is null)
+            {
+                return new WishlistForecastResult(
+                    w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, null, null, null,
+                    WishlistForecastStatus.InsufficientData, perCycleRewards,
+                    "There is no Rewards history or current income budget to estimate a savings rate.");
+            }
+            if (rate.Value <= 0m)
             {
                 return new WishlistForecastResult(
                     w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, rate, null, null,
-                    WishlistForecastStatus.NotReachable, perCycleForDisplay,
-                    $"{rateAssumption} leaves no free Rewards to put toward this item; not currently on track.");
+                    WishlistForecastStatus.NotReachable, perCycleRewards,
+                    !hasRewardsHistory && policy.BudgetedRewardsPerCycle is null
+                        ? "No recent cycle had positive Rewards and there is no current income budget."
+                        : $"{rateAssumption} leaves no free Rewards to put toward this item; not currently on track.");
+            }
+
+            if (EstimateThirtyDayProjection(policy.Today, remaining, rate.Value) is not { } estimate)
+            {
+                return new WishlistForecastResult(
+                    w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, rate, null, null,
+                    WishlistForecastStatus.DateOutOfRange, perCycleRewards,
+                    $"{rateAssumption} projects a date beyond the supported calendar range.");
             }
 
             // Mirror the app: months = remaining / rate, target date = today + ceil(months*30)
             // days. estimatedCycles is the whole-cycle ceiling of the same ratio.
-            var months = remaining / rate;
-            var estimatedCycles = Math.Max(1, (int)Math.Ceiling(months));
-            var days = (int)Math.Ceiling(months * 30m);
+            var (days, estimatedCycles) = estimate;
             var targetDate = policy.Today
                 .AddDays(days)
                 .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             return new WishlistForecastResult(
                 w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, rate, estimatedCycles, targetDate,
-                WishlistForecastStatus.Estimated, perCycleForDisplay,
+                WishlistForecastStatus.Estimated, perCycleRewards,
                 $"{rateAssumption}; remaining = price minus free Rewards now; projected as today + {days} days, matching the Wishlist page.");
         }).ToList();
     }

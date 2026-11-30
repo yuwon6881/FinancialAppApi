@@ -202,6 +202,63 @@ public class DomainToolsTests
     }
 
     [Fact]
+    public async Task GoalsAndRewards_UsesCurrentBudgetWhenPreviousCyclesHaveNoPositiveRewards()
+    {
+        await using var db = TestHelpers.NewInMemoryContext();
+        TestHelpers.SeedLedgerAccounts(db);
+        db.FinancialSettings.Add(new FinancialSetting { CycleDay = CycleDay, RewardsAlloc = 0.10m });
+        db.Transactions.AddRange(
+            Txn("income", NewContext().Today, "Salary", 1000m, "Salary", "Income"),
+            Txn("old", NewContext().Today.AddMonths(-1), "Groceries", -25m, "Food", "Essentials"));
+        db.WishlistItems.Add(new WishlistItem { Name = "Camera", Price = 100m, IsActive = true });
+        await db.SaveChangesAsync();
+        var tool = new GetGoalsAndRewardsTool(db, NewGoalService(db), new AiTransactionQueryService(db));
+
+        var forecast = Parse(await RunAsync(NewExecutor(tool), NewContext(), "get_goals_and_rewards"))
+            .GetProperty("data").GetProperty("forecast")[0];
+
+        Assert.Equal("estimated", forecast.GetProperty("status").GetString());
+        Assert.Equal(100m, forecast.GetProperty("savingsPerCycle").GetDecimal());
+        Assert.Equal(NewContext().Today.AddDays(30).ToString("yyyy-MM-dd"), forecast.GetProperty("estimatedDate").GetString());
+    }
+
+    [Fact]
+    public async Task GoalsAndRewards_ExcludesFullyFundedCommitmentsFromFutureSavingsRate()
+    {
+        await using var db = TestHelpers.NewInMemoryContext();
+        TestHelpers.SeedLedgerAccounts(db);
+        var context = NewContext();
+        var current = AiCycleResolver.Current(context.Today, context.CycleDay);
+        db.FinancialSettings.Add(new FinancialSetting { CycleDay = context.CycleDay });
+        var deposit = Txn("deposit", AiCycleResolver.Range(current.AddCycles(-1), context.CycleDay).FirstDate,
+            "Rewards deposit", 100m, "Savings", "Rewards");
+        deposit.AccountId = TestHelpers.AccountIdFor("Rewards");
+        db.Transactions.Add(deposit);
+        db.SavingsGoals.Add(new SavingsGoal
+        {
+            Name = "Funded commitment",
+            FundingBucket = SavingsGoalFundingBucket.Rewards,
+            TargetAmount = 100m,
+            EarmarkedAmount = 100m,
+            TargetDate = context.Today.ToDateTime(TimeOnly.MinValue),
+            CycleFundedKey = current.Key,
+            CycleFundedAmount = 100m,
+        });
+        db.WishlistItems.Add(new WishlistItem { Name = "Camera", Price = 100m, IsActive = true });
+        await db.SaveChangesAsync();
+        var clock = new FinancialClock(TestHelpers.NewConfiguration(("Financial:TimeZoneId", "UTC")),
+            new FixedTimeProvider(new DateTimeOffset(context.Today.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)));
+        var tool = new GetGoalsAndRewardsTool(db, NewGoalService(db, clock), new AiTransactionQueryService(db));
+
+        var data = Parse(await RunAsync(NewExecutor(tool), context, "get_goals_and_rewards")).GetProperty("data");
+        var forecast = data.GetProperty("forecast")[0];
+
+        Assert.Equal(100m, data.GetProperty("pools")[0].GetProperty("requiredPerCycleTotal").GetDecimal());
+        Assert.Equal("estimated", forecast.GetProperty("status").GetString());
+        Assert.Equal(100m, forecast.GetProperty("savingsPerCycle").GetDecimal());
+    }
+
+    [Fact]
     public async Task Loans_WithNoLoansAnswerEmptyAndRejectAnUnknownId()
     {
         await using var db = TestHelpers.NewInMemoryContext();
@@ -245,9 +302,14 @@ public class DomainToolsTests
         new CycleBalanceService(db),
         FinancialClock.Utc);
 
-    private static SavingsGoalService NewGoalService(AppDbContext db) => new(
+    private static SavingsGoalService NewGoalService(AppDbContext db, FinancialClock? clock = null) => new(
         db,
         new CycleBalanceService(db),
-        FinancialClock.Utc,
+        clock ?? FinancialClock.Utc,
         new RecurringOccurrenceService(NullLogger<RecurringOccurrenceService>.Instance));
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
 }

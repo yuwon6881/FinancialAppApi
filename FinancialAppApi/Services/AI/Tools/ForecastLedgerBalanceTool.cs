@@ -5,7 +5,7 @@ namespace FinancialAppApi.Services.AI.Tools;
 
 // "How long until my Growth reaches 50,000?" The current bucket balance is the sum of its
 // accounts (a bucket's balance is derived from its ledger accounts); the savings rate is the
-// average positive amount added across recent completed cycles that had activity.
+// average net change across recent completed cycles that had activity.
 public sealed class ForecastLedgerBalanceTool : IAiTool
 {
     private const int RateCycles = 6;
