@@ -22,8 +22,10 @@ public sealed partial class InvestmentMarketDataService(
     IOptions<MarketDataOptions> options,
     ILogger<InvestmentMarketDataService> logger,
     MarketDataQuotaService? quotaService = null,
-    InvestmentMarketSearchService? searchService = null)
+    InvestmentMarketSearchService? searchService = null,
+    FinancialClock? clock = null)
 {
+    private readonly FinancialClock _clock = clock ?? FinancialClock.Utc;
     private readonly MarketDataOptions _options = options.Value;
     private readonly MarketDataQuotaService _quota = quotaService ?? new MarketDataQuotaService(context, provider);
     private readonly InvestmentMarketSearchService _search = searchService ?? new InvestmentMarketSearchService(

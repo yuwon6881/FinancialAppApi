@@ -99,12 +99,8 @@ public partial class InvestmentPortfolioService
             }
             foreach (var transaction in relevant)
             {
-                var currency = transaction.Instrument.Currency;
-                var charges = transaction.Fees + transaction.Taxes;
-                if (transaction.Type == "Buy") AddCash(transaction.AccountId, currency, -((transaction.CashAmount ?? 0) + charges));
-                if (transaction.Type == "Sell" || transaction.Type == "Dividend")
-                    AddCash(transaction.AccountId, currency, (transaction.CashAmount ?? 0) - charges);
-                if (transaction.Type == "FeeTax") AddCash(transaction.AccountId, currency, -((transaction.CashAmount ?? 0) + charges));
+                var delta = InvestmentAccountingService.CashDelta(transaction);
+                if (delta != 0) AddCash(transaction.AccountId, transaction.Instrument.Currency, delta);
             }
             foreach (var balance in cashNative)
             {

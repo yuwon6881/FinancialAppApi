@@ -56,6 +56,32 @@ public sealed class InvestmentSnapshotServiceTests
     }
 
     [Fact]
+    public async Task AMarketEarnsNetDividendsAndPaysStandaloneFees()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var seed = await SeedAsync(context);
+        var accountId = seed.Account.Id;
+        context.InvestmentTransactions.AddRange(
+            new InvestmentTransaction
+            {
+                AccountId = accountId, InstrumentId = seed.Voo.Id, Type = "Dividend",
+                TradeDate = new DateOnly(2031, 2, 2), CashAmount = 20, Taxes = 2
+            },
+            new InvestmentTransaction
+            {
+                AccountId = accountId, InstrumentId = seed.Voo.Id, Type = "FeeTax",
+                TradeDate = new DateOnly(2031, 2, 3), CashAmount = 3
+            });
+        await context.SaveChangesAsync();
+
+        var service = NewService(context, new DateOnly(2031, 3, 20));
+        var rows = await service.EnsureAsync(CancellationToken.None);
+        Assert.Equal(15m, Row(rows, 2031, 2, "USEquity").CashValue);
+        var history = await service.GetHistoryAsync(CancellationToken.None);
+        Assert.Equal(115m * Rate, history.Lifetime.Segments.Single(segment => segment.Segment == "USEquity").Growth);
+    }
+
+    [Fact]
     public async Task AMonthWhoseEndIsNotYetSettledIsNeverStored()
     {
         await using var context = TestHelpers.NewInMemoryContext();

@@ -37,7 +37,7 @@ public sealed partial class InvestmentMarketDataService
         var state = new MarketSeriesState(earliest, latest?.MarketDate, latest?.FetchedAt, coverage?.CoveredFrom, coverage?.CheckedAt);
         var needFrom = transactions.Where(value => value.InstrumentId == instrument.Id).Min(value => value.TradeDate);
         var request = MarketSeriesFetchPlanner.Next(
-            needFrom, state, Today, DateTime.UtcNow, Freshness, provider.MaxSeriesDaysPerRequest);
+            needFrom, state, Today, _clock.UtcNow, Freshness, provider.MaxSeriesDaysPerRequest);
         if (request is null) return new(null, false, CalledProvider: false);
 
         var fetched = await provider.GetDailySeriesAsync(reference, request.Start, request.End, cancellationToken);
@@ -47,7 +47,7 @@ public sealed partial class InvestmentMarketDataService
             // Delisted symbol, market holiday, wrong mapping, or no history that old. Record the
             // attempt anyway; otherwise the freshness gate never advances and this symbol
             // re-burns a provider call on every refresh, forever.
-            if (latest is not null && !request.IsBackfill) latest.FetchedAt = DateTime.UtcNow;
+            if (latest is not null && !request.IsBackfill) latest.FetchedAt = _clock.UtcNow;
             logger.LogInformation("Provider returned no price bars for {Symbol}.", instrument.Symbol);
             if (!request.IsBackfill)
                 warning = $"No recent prices were available for {instrument.Symbol}. Check the symbol mapping if this persists.";
@@ -79,7 +79,7 @@ public sealed partial class InvestmentMarketDataService
                 else
                 {
                     existing.Close = bar.Close;
-                    existing.FetchedAt = DateTime.UtcNow;
+                    existing.FetchedAt = _clock.UtcNow;
                 }
             }
         }
@@ -103,7 +103,7 @@ public sealed partial class InvestmentMarketDataService
         var coverage = await LoadCoverageAsync(MarketSeriesKinds.Fx, seriesKey, cancellationToken);
         var state = new MarketSeriesState(earliest, latest?.MarketDate, latest?.FetchedAt, coverage?.CoveredFrom, coverage?.CheckedAt);
         var request = MarketSeriesFetchPlanner.Next(
-            needFrom, state, Today, DateTime.UtcNow, Freshness, provider.MaxSeriesDaysPerRequest);
+            needFrom, state, Today, _clock.UtcNow, Freshness, provider.MaxSeriesDaysPerRequest);
         if (request is null) return new(null, false, CalledProvider: false);
         // Only today's rate is ever read: a pair last refreshed long ago is caught up from the
         // lookback, not from its newest stored bar, which would ask for every day in between.
@@ -115,7 +115,7 @@ public sealed partial class InvestmentMarketDataService
         {
             // See RefreshInstrumentAsync: record the attempt so the freshness gate advances
             // even when the provider has nothing for this pair.
-            if (latest is not null && !request.IsBackfill) latest.FetchedAt = DateTime.UtcNow;
+            if (latest is not null && !request.IsBackfill) latest.FetchedAt = _clock.UtcNow;
             logger.LogInformation("Provider returned no FX bars for {Base}/{Quote}.", baseCurrency, quoteCurrency);
             if (!request.IsBackfill)
                 warning = $"No recent {baseCurrency}/{quoteCurrency} exchange rates were available.";
@@ -144,7 +144,7 @@ public sealed partial class InvestmentMarketDataService
                 else
                 {
                     existing.Rate = bar.Rate;
-                    existing.FetchedAt = DateTime.UtcNow;
+                    existing.FetchedAt = _clock.UtcNow;
                 }
             }
         }
@@ -165,7 +165,7 @@ public sealed partial class InvestmentMarketDataService
         IEnumerable<DateOnly> returnedDates,
         DateOnly needFrom)
     {
-        var now = DateTime.UtcNow;
+        var now = _clock.UtcNow;
         var coveredFrom = MarketSeriesFetchPlanner.CoveredFromAfter(request, state);
         if (coverage is null)
         {
@@ -240,7 +240,7 @@ public sealed partial class InvestmentMarketDataService
     /// The oldest rate a currency pair needs: only a recent stretch, because the portfolio is
     /// reported at today's rate and no older rate is ever read.
     /// </summary>
-    internal static DateOnly FxNeedFrom() => InvestmentConstantCurrency.RateNeedFrom(Today);
+    private DateOnly FxNeedFrom() => InvestmentConstantCurrency.RateNeedFrom(Today);
 
-    private static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow);
+    private DateOnly Today => _clock.Today;
 }

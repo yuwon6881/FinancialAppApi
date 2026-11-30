@@ -80,7 +80,7 @@ public sealed record InvestmentAllocationOverviewDto(
     decimal? MinimumContribution,
     InvestmentContributionPlanDto? ContributionPlan = null);
 
-public sealed partial class InvestmentAllocationService(AppDbContext context)
+public sealed partial class InvestmentAllocationService(AppDbContext context, FinancialClock? clock = null)
 {
     public const int AutomaticRefreshMinutes = 60;
 
@@ -142,10 +142,10 @@ public sealed partial class InvestmentAllocationService(AppDbContext context)
             freshnessInputs.Any(value => value.FetchedAt is null),
             AutomaticRefreshMinutes,
             staleInputs);
-        var availableCash = PositiveCash(cashBalances);
+        var availableCash = AvailableCash(cashBalances);
         var investedValue = holdings.Any(value => value.ValueApp is null)
             ? (decimal?)null : holdings.Sum(value => value.ValueApp!.Value);
-        var roundedCash = availableCash is { } positiveCash ? RoundMoney(positiveCash) : (decimal?)null;
+        var roundedCash = availableCash is { } knownCash ? RoundMoney(knownCash) : (decimal?)null;
         if (!plan.GroupingEnabled || targets.Count == 0)
         {
             return new InvestmentAllocationOverviewDto(
@@ -156,7 +156,7 @@ public sealed partial class InvestmentAllocationService(AppDbContext context)
             return BuildGroupedOverview(appCurrency, plan, assignments, holdings, freshness, investedValue, roundedCash);
 
         var cashReasons = cashBalances
-            .Where(value => value.Amount > 0 && value.AmountApp is null)
+            .Where(value => value.Amount != 0 && value.AmountApp is null)
             .Select(value => $"{value.Currency} cash in {value.AccountName} cannot be valued in {appCurrency}.")
             .Distinct()
             .ToList();
@@ -291,10 +291,12 @@ public sealed partial class InvestmentAllocationService(AppDbContext context)
     private static Dictionary<string, decimal> Targets(InvestmentPlanDto plan)
         => plan.Groups.ToDictionary(group => group.Key, group => group.TargetPercentage);
 
-    private static decimal? PositiveCash(IReadOnlyList<InvestmentCashBalanceDto> balances)
-        => balances.Any(value => value.Amount > 0 && value.AmountApp is null)
+    private DateOnly FinancialToday => (clock ?? FinancialClock.Utc).Today;
+
+    private static decimal? AvailableCash(IReadOnlyList<InvestmentCashBalanceDto> balances)
+        => balances.Any(value => value.Amount != 0 && value.AmountApp is null)
             ? null
-            : balances.Where(value => value.AmountApp > 0).Sum(value => value.AmountApp ?? 0);
+            : Math.Max(0, balances.Sum(value => value.AmountApp ?? 0));
 
     private static decimal RoundMoney(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
 

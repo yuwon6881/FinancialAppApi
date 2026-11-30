@@ -62,11 +62,32 @@ public sealed class InvestmentHistorySummarizerTests
             value = closing;
         }
 
-        var history = InvestmentHistorySummarizer.Summarize("USD", rows);
+        var fundedOn = new DateOnly(2030, 1, 1);
+        var history = InvestmentHistorySummarizer.Summarize("USD", rows, [new(fundedOn, -1000)]);
 
-        // 23 growth months at 1% over 24 months, annualised.
-        var expected = (decimal)Math.Pow(Math.Pow(1.01, 23), 12d / 24) - 1;
+        var years = (rows[^1].PeriodEnd.DayNumber - fundedOn.DayNumber) / 365d;
+        var expected = (decimal)Math.Pow(Math.Pow(1.01, 23), 1 / years) - 1;
         Assert.Equal(Math.Round(expected * 100, 3), Math.Round(history.Lifetime.AnnualisedReturnPercent!.Value, 3));
+    }
+
+    [Fact]
+    public void AnnualRateCountsOpposingFlowsThatNetToZero()
+    {
+        var rows = Enumerable.Range(1, 12).Select(month => month switch
+        {
+            1 => Total(2031, month, 0, 1000, 1000, 1000),
+            12 => Total(2031, month, 1000, 1350, 0, 2000),
+            _ => Total(2031, month, 1000, 1000, 0, 0),
+        }).ToList();
+        rows.Add(Total(2032, 1, 1350, 1350, 0, 0));
+        var annual = InvestmentHistorySummarizer.Summarize("USD", rows, [
+            new(new DateOnly(2031, 1, 1), -1000),
+            new(new DateOnly(2031, 12, 1), -2000),
+            new(new DateOnly(2031, 12, 31), 2000),
+        ]).Lifetime.AnnualisedReturnPercent;
+
+        Assert.NotNull(annual);
+        Assert.InRange(annual.Value, 27m, 34m);
     }
 
     [Fact]
@@ -100,7 +121,7 @@ public sealed class InvestmentHistorySummarizerTests
             Total(2031, 1, opening: 0, closing: 1000, contributions: 1000, weighted: 1000),
             Segment(2031, 1, "USEquity", opening: 0, closing: 600, contributions: 600),
             Total(2031, 2, opening: 1000, closing: 1100, contributions: 0, weighted: 0),
-            Segment(2031, 2, "USEquity", opening: 600, closing: 640, contributions: 0),
+            Segment(2031, 2, "USEquity", opening: 600, closing: 640, contributions: 0, cashResult: 15),
             Segment(2031, 2, "Bonds", opening: 0, closing: 410, contributions: 400),
         };
 
@@ -111,17 +132,17 @@ public sealed class InvestmentHistorySummarizerTests
         Assert.Equal(400m, markets["Bonds"].NetContributions);
         Assert.Equal(10m, markets["Bonds"].Growth);
         Assert.Equal(2.5m, markets["Bonds"].ReturnPercent); // 10 / 400; Bonds idle in January
-        Assert.Equal(40m, markets["USEquity"].Growth);
+        Assert.Equal(55m, markets["USEquity"].Growth);
         Assert.Equal(600m, markets["USEquity"].NetContributions);
     }
 
     [Fact]
-    public void MoneyArrivingOnTheLastDayFallsBackToTheMidMonthWeight()
+    public void MoneyArrivingOnTheLastDayHasNoCapitalExposure()
     {
         var history = InvestmentHistorySummarizer.Summarize("USD",
             [Total(2031, 1, opening: 0, closing: 1002, contributions: 1000, weighted: 0)]);
 
-        Assert.Equal(0.4m, history.Months[0].ReturnPercent); // 2 / (1000 / 2)
+        Assert.Null(history.Months[0].ReturnPercent);
         Assert.Equal(0.2m, history.Years[0].ReturnPercent); // 2 / 1000
     }
 
@@ -143,7 +164,10 @@ public sealed class InvestmentHistorySummarizerTests
             rows.Add(Segment(2031 + (month - 1) / 12, (month - 1) % 12 + 1, "InternationalExUS", opening: 10000, closing: 10000, contributions: 0));
         }
 
-        var history = InvestmentHistorySummarizer.Summarize("USD", rows);
+        var history = InvestmentHistorySummarizer.Summarize("USD", rows, [
+            new(new DateOnly(2031, 1, 1), -100),
+            new(new DateOnly(2031, 2, 1), -10000),
+        ]);
 
         var market = history.Lifetime.Segments.Single();
         Assert.Equal(-100m, market.Growth);
@@ -182,7 +206,7 @@ public sealed class InvestmentHistorySummarizerTests
             MissingReason = missing,
         };
 
-    private static InvestmentPeriodSnapshot Segment(int year, int month, string segment, decimal opening, decimal closing, decimal contributions)
+    private static InvestmentPeriodSnapshot Segment(int year, int month, string segment, decimal opening, decimal closing, decimal contributions, decimal cashResult = 0)
         => new()
         {
             PeriodEnd = InvestmentPeriodCalculator.MonthEnd(new DateOnly(year, month, 1)),
@@ -190,6 +214,7 @@ public sealed class InvestmentHistorySummarizerTests
             OpeningValue = opening,
             ClosingValue = closing,
             NetContributions = contributions,
+            CashValue = cashResult,
             WeightedContributions = contributions / 2,
             IsComplete = true,
         };

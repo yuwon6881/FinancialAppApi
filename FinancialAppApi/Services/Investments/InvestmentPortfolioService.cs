@@ -477,7 +477,7 @@ public sealed partial class InvestmentPortfolioService(
                 references.GetValueOrDefault(value.Id));
         }).ToList();
 
-        var allocation = await (allocationService ?? new InvestmentAllocationService(context)).BuildAsync(
+        var allocation = await (allocationService ?? new InvestmentAllocationService(context, financialClock)).BuildAsync(
             appCurrency, holdings, instrumentDtos, cashBalances, contributionHistory,
             provider.Descriptor.IsConfigured, cancellationToken);
         var referenceRate = appCurrency.Equals(CurrencyCatalog.ReferenceCurrency, StringComparison.OrdinalIgnoreCase)

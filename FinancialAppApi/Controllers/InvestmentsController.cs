@@ -35,11 +35,12 @@ public sealed partial class InvestmentsController(
     [HttpGet("instruments/{id:guid}/history")]
     public async Task<ActionResult<InstrumentHistoryDto>> GetInstrumentHistory(
         Guid id,
-        [FromQuery] string range = "1y")
+        [FromQuery] string range = "1y",
+        [FromQuery] Guid? accountId = null)
     {
         if (!InvestmentChartRange.IsAllowed(range))
             return BadRequest(new { message = $"Range must be one of {string.Join(", ", InvestmentChartRange.Allowed)}." });
-        var history = await instrumentHistoryService.GetAsync(id, range, HttpContext.RequestAborted);
+        var history = await instrumentHistoryService.GetAsync(id, range, HttpContext.RequestAborted, accountId);
         return history is null ? NotFound() : Ok(history);
     }
 

@@ -46,6 +46,13 @@ public sealed class InstrumentHistoryServiceTests
         Assert.Equal(200m, history.LatestPriceNative);
         Assert.Equal(new DateOnly(2026, 1, 5), history.FirstBoughtOn);
         Assert.Equal([100m, 200m], history.Points.Select(point => point.Price));
+
+        var scoped = await NewService(context).GetAsync(instrument.Id, "all", CancellationToken.None, other.Id);
+        Assert.NotNull(scoped);
+        Assert.Equal(2m, scoped.Units);
+        Assert.Equal(200m, scoped.AverageCostNative);
+        Assert.Equal(new DateOnly(2026, 2, 5), scoped.FirstBoughtOn);
+        Assert.Equal(history.Points.ToArray(), scoped.Points.ToArray());
     }
 
     [Fact]

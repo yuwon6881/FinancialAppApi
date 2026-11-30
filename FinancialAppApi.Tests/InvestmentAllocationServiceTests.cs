@@ -100,8 +100,8 @@ public sealed class InvestmentAllocationServiceTests
             AccountId = first.Id,
             Currency = "USD",
             Type = "Deposit",
-            // Fund this account's $50 of buys and leave $5 available for allocation.
-            Amount = 55,
+            // Leave $55 in this broker after its buys. The other broker owes $50.
+            Amount = 105,
             Date = DateOnly.FromDateTime(DateTime.UtcNow)
         });
         await context.SaveChangesAsync();
@@ -476,8 +476,10 @@ public sealed class InvestmentAllocationServiceTests
         Assert.Equal(24, allocation.ContributionPlan.Sleeves.Single(value => value.Sleeve == "Bonds").Amount);
     }
 
-    [Fact]
-    public async Task ContributionPlan_IsUnavailableWhenPositiveCashCannotBeConverted()
+    [Theory]
+    [InlineData(100)]
+    [InlineData(-100)]
+    public async Task ContributionPlan_IsUnavailableWhenCashCannotBeConverted(int amount)
     {
         await using var context = NewPlannedContext();
         var account = new InvestmentAccount { Name = "Broker", BaseCurrency = "USD" };
@@ -490,14 +492,23 @@ public sealed class InvestmentAllocationServiceTests
         AddPosition(context, account, us, 66);
         AddPosition(context, account, international, 10);
         AddPosition(context, account, bonds, 24);
-        context.InvestmentCashFlows.Add(new InvestmentCashFlow
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (amount > 0)
         {
-            AccountId = account.Id,
-            Currency = "EUR",
-            Type = "Deposit",
-            Amount = 100,
-            Date = DateOnly.FromDateTime(DateTime.UtcNow)
-        });
+            context.InvestmentCashFlows.Add(new InvestmentCashFlow
+            {
+                AccountId = account.Id, Currency = "EUR", Type = "Deposit", Amount = amount, Date = today
+            });
+        }
+        else
+        {
+            var foreign = new InvestmentInstrument { Symbol = "EUR-FUND", Name = "EUR fund", Type = "ETF", Currency = "EUR", IsCustom = true };
+            context.InvestmentInstruments.Add(foreign);
+            context.InvestmentTransactions.Add(new InvestmentTransaction
+            {
+                AccountId = account.Id, Instrument = foreign, Type = "FeeTax", CashAmount = -amount, TradeDate = today
+            });
+        }
         await context.SaveChangesAsync();
 
         var allocation = (await NewPortfolioService(context)

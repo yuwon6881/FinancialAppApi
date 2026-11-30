@@ -25,29 +25,30 @@ public sealed record InstrumentHistoryDto(
 public sealed class InstrumentHistoryService(
     AppDbContext context,
     InvestmentAccountingService accounting,
-    IMarketDataProvider provider)
+    IMarketDataProvider provider,
+    FinancialClock? clock = null)
 {
     public async Task<InstrumentHistoryDto?> GetAsync(
         Guid instrumentId,
         string range,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? accountId = null)
     {
         var instrument = await context.InvestmentInstruments.AsNoTracking()
             .FirstOrDefaultAsync(value => value.Id == instrumentId, cancellationToken);
         if (instrument is null) return null;
 
+        var today = (clock ?? FinancialClock.Utc).Today;
         var transactions = await context.InvestmentTransactions.AsNoTracking()
             .Include(value => value.Instrument)
-            .Where(value => value.InstrumentId == instrumentId)
+            .Where(value => value.InstrumentId == instrumentId && value.TradeDate <= today &&
+                            (accountId == null || value.AccountId == accountId))
             .OrderBy(value => value.TradeDate)
             .ToListAsync(cancellationToken);
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var from = InvestmentChartRange.StartFor(range, today);
         var points = await LoadPointsAsync(instrument, from, today, cancellationToken);
 
-        // Positions are per (account, instrument); a fund held in two brokers is one
-        // fund to the reader, so combine them into a single average price paid.
         var positions = accounting
             .Calculate(transactions)
             .Positions
@@ -72,7 +73,8 @@ public sealed class InstrumentHistoryService(
         InvestmentInstrument instrument,
         DateOnly? from,
         DateOnly today,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? accountId = null)
     {
         if (instrument.IsCustom) return [];
         var reference = await MarketDataReferenceResolver.ResolveAsync(

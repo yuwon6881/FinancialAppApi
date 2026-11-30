@@ -86,11 +86,11 @@ public sealed partial class InvestmentAllocationService
     }
 
     // A median keeps one windfall cycle from inflating the routine amount shown every month.
-    private static (decimal? Amount, int Cycles) UsualCompletedCycleContribution(
+    private (decimal? Amount, int Cycles) UsualCompletedCycleContribution(
         IReadOnlyList<InvestmentContributionDto> contributions,
         int cycleDay)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = FinancialToday;
         var currentCycle = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(today, cycleDay);
         var cycleTotals = contributions
             .Where(value => value.AmountApp > 0)

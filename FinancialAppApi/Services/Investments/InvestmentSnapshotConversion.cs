@@ -24,6 +24,24 @@ internal static class InvestmentSnapshotConversion
             .Select(group => CombineMonth(group.ToList(), todayRate, appCurrency))
             .ToList();
 
+    internal static IReadOnlyList<DatedInvestmentFlow>? ReadDatedFlows(
+        IEnumerable<InvestmentPeriodSnapshot> rows,
+        Func<string, decimal?> todayRate)
+    {
+        var flows = new List<DatedInvestmentFlow>();
+        foreach (var row in rows.Where(value => value.CarryState is not null))
+        {
+            var daily = InvestmentCarryState.ReadDailyContributions(row.CarryState);
+            if (daily is null) return null;
+            foreach (var flow in daily)
+            {
+                if (todayRate(flow.Currency) is not { } rate) return null;
+                flows.Add(new DatedInvestmentFlow(flow.Date, -flow.Amount * rate));
+            }
+        }
+        return flows;
+    }
+
     private static InvestmentPeriodSnapshot CombineMonth(
         IReadOnlyList<InvestmentPeriodSnapshot> rows,
         Func<string, decimal?> todayRate,

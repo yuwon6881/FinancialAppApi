@@ -37,7 +37,8 @@ public sealed class InvestmentPeriodSnapshot : IUserOwnedEntity
 
     public decimal? OpeningValue { get; set; }
     public decimal? ClosingValue { get; set; }
-    // Total only: what the holdings and the uninvested broker cash were each worth.
+    // Total: what the holdings and uninvested broker cash were worth at month end.
+    // Segment cash is the month's net dividends less standalone fees and taxes.
     public decimal? MarketValue { get; set; }
     public decimal? CashValue { get; set; }
 

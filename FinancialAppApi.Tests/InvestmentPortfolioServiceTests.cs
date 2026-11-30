@@ -200,6 +200,34 @@ public sealed class InvestmentPortfolioServiceTests
     }
 
     [Fact]
+    public async Task ShortPortfoliosShowGrowthWithoutExtrapolatingAnAnnualReturn()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { Currency = "USD" });
+        var (account, instrument) = await SeedUsdFund(context);
+        context.InvestmentCashFlows.Add(new InvestmentCashFlow
+        {
+            AccountId = account.Id, Currency = "USD", Type = "Deposit", Amount = 100, Date = DaysAgo(7)
+        });
+        context.InvestmentTransactions.Add(new InvestmentTransaction
+        {
+            AccountId = account.Id, InstrumentId = instrument.Id, Instrument = instrument,
+            Type = "Buy", TradeDate = DaysAgo(7), Units = 2, UnitPrice = 50, CashAmount = null
+        });
+        context.MarketPriceBars.Add(new MarketPriceBar
+        {
+            Provider = "test", ExternalInstrumentId = "TEST|", Symbol = "TEST", MarketDate = DaysAgo(1), Close = 51
+        });
+        await context.SaveChangesAsync();
+
+        var portfolio = await NewService(context).GetPortfolioAsync("1m", CancellationToken.None);
+        Assert.Equal(102m, portfolio.Summary.TotalValue);
+        Assert.Equal(102m, portfolio.Chart[^1].TotalValue);
+        Assert.Equal(2m, portfolio.Summary.UnrealisedProfitLoss);
+        Assert.Null(portfolio.Summary.AnnualReturn);
+    }
+
+    [Fact]
     public async Task SwitchingTheAppCurrencyAndBackLeavesEveryFigureUnchanged()
     {
         await using var context = TestHelpers.NewInMemoryContext();
@@ -208,12 +236,12 @@ public sealed class InvestmentPortfolioServiceTests
         var (account, instrument) = await SeedUsdFund(context);
         context.InvestmentCashFlows.Add(new InvestmentCashFlow
         {
-            AccountId = account.Id, Currency = "USD", Type = "Deposit", Amount = 30, Date = new DateOnly(2026, 7, 1)
+            AccountId = account.Id, Currency = "USD", Type = "Deposit", Amount = 30, Date = DaysAgo(400)
         });
         context.InvestmentTransactions.Add(new InvestmentTransaction
         {
             AccountId = account.Id, InstrumentId = instrument.Id, Instrument = instrument,
-            Type = "Buy", TradeDate = new DateOnly(2026, 7, 1), Units = 2, UnitPrice = 10, CashAmount = 20
+            Type = "Buy", TradeDate = DaysAgo(400), Units = 2, UnitPrice = 10, CashAmount = 20
         });
         context.MarketPriceBars.Add(new MarketPriceBar
         {

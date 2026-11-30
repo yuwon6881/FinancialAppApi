@@ -18,7 +18,7 @@ public sealed class InvestmentSnapshotService(
     ILogger<InvestmentSnapshotService> logger)
 {
     /// <summary>Bump when a stored figure's meaning changes: every row is then rebuilt.</summary>
-    public const int SchemaVersion = 3;
+    public const int SchemaVersion = 4;
 
     /// <summary>
     /// A month is stored only once its end is this far behind: a refresh re-reads the last week of
@@ -49,7 +49,8 @@ public sealed class InvestmentSnapshotService(
             StringComparer.OrdinalIgnoreCase);
         return InvestmentHistorySummarizer.Summarize(
             appCurrency,
-            InvestmentSnapshotConversion.Combine(rows, currency => rates.GetValueOrDefault(currency), appCurrency));
+            InvestmentSnapshotConversion.Combine(rows, currency => rates.GetValueOrDefault(currency), appCurrency),
+            InvestmentSnapshotConversion.ReadDatedFlows(rows, currency => rates.GetValueOrDefault(currency)));
     }
 
     public async Task<IReadOnlyList<InvestmentPeriodSnapshot>> EnsureAsync(CancellationToken cancellationToken)

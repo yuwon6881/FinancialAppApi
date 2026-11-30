@@ -122,13 +122,29 @@ public sealed class InvestmentAccountingService
             .ThenBy(value => value.Id)
             .ToList();
 
+    internal static decimal CashDelta(InvestmentTransaction transaction)
+    {
+        var charges = transaction.Fees + transaction.Taxes;
+        return transaction.Type switch
+        {
+            "Buy" => -(GrossAmount(transaction) + charges),
+            "Sell" => GrossAmount(transaction) - charges,
+            "Dividend" => (transaction.CashAmount ?? 0) - charges,
+            "FeeTax" => -((transaction.CashAmount ?? 0) + charges),
+            _ => 0,
+        };
+    }
+
     private static decimal ResolveGross(InvestmentTransaction transaction)
     {
-        var gross = transaction.CashAmount ??
-                    (transaction.UnitPrice is > 0 ? transaction.UnitPrice.Value * transaction.Units : 0);
+        var gross = GrossAmount(transaction);
         RequirePositive(gross, "A positive unit price or gross amount is required.");
         return gross;
     }
+
+    private static decimal GrossAmount(InvestmentTransaction transaction)
+        => transaction.CashAmount ??
+           (transaction.UnitPrice is > 0 ? transaction.UnitPrice.Value * transaction.Units : 0);
 
     private static decimal AllocateBasis(MutablePosition position, decimal units)
     {

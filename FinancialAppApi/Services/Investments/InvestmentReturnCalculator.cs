@@ -15,6 +15,17 @@ public static class InvestmentReturnCalculator
     private const double MaxRate = 1e5;
     private const int ScanIntervals = 512;
 
+    internal static decimal? CalculateAnnual(IReadOnlyList<DatedInvestmentFlow> flows, DateOnly asOf, decimal endingValue)
+    {
+        var firstFundingDate = flows.GroupBy(flow => flow.Date)
+            .Where(day => day.Sum(flow => flow.Amount) < 0)
+            .Select(day => (DateOnly?)day.Key)
+            .Min();
+        return firstFundingDate is { } first && asOf.DayNumber - first.DayNumber >= DaysPerYear
+            ? Calculate(flows.Append(new(asOf, endingValue)))
+            : null;
+    }
+
     public static decimal? Calculate(IEnumerable<DatedInvestmentFlow> source)
     {
         var flows = source

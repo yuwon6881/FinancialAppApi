@@ -4,6 +4,7 @@ using FinancialAppApi.Models;
 namespace FinancialAppApi.Services.Investments;
 
 public sealed record InvestmentCashCarry(Guid AccountId, string Currency, decimal Amount);
+public sealed record InvestmentContributionCarry(DateOnly Date, string Currency, decimal Amount);
 
 /// <summary>
 /// Everything the next month needs from the one before it: no price or rate is carried.
@@ -13,11 +14,21 @@ public sealed record InvestmentCashCarry(Guid AccountId, string Currency, decima
 public sealed record InvestmentCarryState(
     IReadOnlyList<CalculatedPosition> Positions,
     IReadOnlyList<InvestmentCashCarry> Cash,
-    IReadOnlyList<string> Currencies)
+    IReadOnlyList<string> Currencies,
+    IReadOnlyList<InvestmentContributionCarry>? DailyContributions = null)
 {
     public static readonly InvestmentCarryState Empty = new([], [], []);
 
     public string Serialize() => JsonSerializer.Serialize(this);
+
+    internal static IReadOnlyList<InvestmentContributionCarry>? ReadDailyContributions(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.TryGetProperty(nameof(DailyContributions), out var flows)
+            ? flows.Deserialize<List<InvestmentContributionCarry>>()
+            : null;
+    }
 
     /// <summary>Null when the stored value cannot be read: the caller must fall back to a full replay.</summary>
     public static InvestmentCarryState? TryParse(string? json)
@@ -120,31 +131,28 @@ public sealed class InvestmentPeriodCalculator(InvestmentAccountingService accou
         var daysInMonth = monthEnd.Day;
         var contributions = new Dictionary<string, decimal>(StringComparer.Ordinal);
         var weighted = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        var dailyContributions = new Dictionary<(DateOnly Date, string Currency), decimal>();
         foreach (var flow in flows)
         {
             foreach (var (currency, amount) in InvestmentConstantCurrency.ContributionLegs(flow))
             {
                 AddCash(flow.AccountId, currency, amount);
                 contributions[currency] = contributions.GetValueOrDefault(currency) + amount;
+                var key = (flow.Date, currency);
+                dailyContributions[key] = dailyContributions.GetValueOrDefault(key) + amount;
                 // Invested from the end of its day to the end of the month.
                 weighted[currency] = weighted.GetValueOrDefault(currency) + amount * (daysInMonth - flow.Date.Day) / daysInMonth;
             }
         }
+        var segmentCashResults = new Dictionary<(string Segment, string Currency), decimal>();
         foreach (var transaction in transactions)
         {
-            var currency = transaction.Instrument.Currency;
-            var charges = transaction.Fees + transaction.Taxes;
-            var gross = transaction.CashAmount ?? 0;
-            switch (transaction.Type)
+            var delta = InvestmentAccountingService.CashDelta(transaction);
+            if (delta != 0) AddCash(transaction.AccountId, transaction.Instrument.Currency, delta);
+            if (transaction.Type is "Dividend" or "FeeTax")
             {
-                case "Buy":
-                case "FeeTax":
-                    AddCash(transaction.AccountId, currency, -(gross + charges));
-                    break;
-                case "Sell":
-                case "Dividend":
-                    AddCash(transaction.AccountId, currency, gross - charges);
-                    break;
+                var key = (InvestmentSnapshotSegments.For(transaction.Instrument), transaction.Instrument.Currency.ToUpperInvariant());
+                segmentCashResults[key] = segmentCashResults.GetValueOrDefault(key) + delta;
             }
         }
 
@@ -200,10 +208,11 @@ public sealed class InvestmentPeriodCalculator(InvestmentAccountingService accou
                      .ThenBy(pair => pair.Key.Currency, StringComparer.Ordinal))
         {
             var openingValue = openingValues.GetValueOrDefault((segment, currency), 0);
+            var cashResult = segmentCashResults.GetValueOrDefault((segment, currency));
             // A market that has held nothing for good adds a row of zeros; the reader treats a
             // missing row as exactly that.
             if (openingValue == 0 && totals.Value == 0 && totals.Contributions == 0 && totals.Dividends == 0 &&
-                totals.Realised == 0 && totals.CostBasis == 0 && totals.Missing.Count == 0)
+                totals.Realised == 0 && cashResult == 0 && totals.CostBasis == 0 && totals.Missing.Count == 0)
                 continue;
             // A segment's flows are its trades. Their exact timing inside the month is not kept,
             // so they count as invested for half of it -- the standard mid-period convention.
@@ -214,7 +223,7 @@ public sealed class InvestmentPeriodCalculator(InvestmentAccountingService accou
                 openingValue,
                 totals.Value,
                 totals.Value,
-                null,
+                cashResult,
                 totals.Contributions,
                 totals.Contributions / 2,
                 totals.Dividends,
@@ -229,7 +238,9 @@ public sealed class InvestmentPeriodCalculator(InvestmentAccountingService accou
                 .Select(pair => new InvestmentCashCarry(pair.Key.AccountId, pair.Key.Currency, pair.Value))
                 .OrderBy(value => value.AccountId).ThenBy(value => value.Currency, StringComparer.Ordinal)
                 .ToList(),
-            currencies.ToList());
+            currencies.ToList(),
+            dailyContributions.Where(value => value.Value != 0)
+                .Select(value => new InvestmentContributionCarry(value.Key.Date, value.Key.Currency, value.Value)).ToList());
         return new InvestmentPeriodResult(monthEnd, rows, carry);
     }
 

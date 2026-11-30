@@ -19,8 +19,7 @@ public sealed partial class InvestmentPortfolioService
             flows.Add(new DatedInvestmentFlow(day.Key.Date, amount));
         }
 
-        flows.Add(new DatedInvestmentFlow(today, endingValue));
-        return InvestmentReturnCalculator.Calculate(flows);
+        return InvestmentReturnCalculator.CalculateAnnual(flows, today, endingValue);
     }
 
     /// <summary>

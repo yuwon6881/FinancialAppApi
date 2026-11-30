@@ -110,14 +110,7 @@ public sealed class InvestmentHistoryValidationService(
         foreach (var transaction in transactions)
         {
             var currency = transaction.Instrument.Currency;
-            var feesAndTaxes = transaction.Fees + transaction.Taxes;
-            var amount = transaction.Type switch
-            {
-                "Buy" => -((transaction.CashAmount ?? 0) + feesAndTaxes),
-                "Sell" or "Dividend" => (transaction.CashAmount ?? 0) - feesAndTaxes,
-                "FeeTax" => -((transaction.CashAmount ?? 0) + feesAndTaxes),
-                _ => 0
-            };
+            var amount = InvestmentAccountingService.CashDelta(transaction);
             if (amount != 0)
             {
                 events.Add(new InvestmentCashEvent(
