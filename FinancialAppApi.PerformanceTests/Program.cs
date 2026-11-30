@@ -28,6 +28,8 @@ var profiles = profile switch
     _ => throw new ArgumentException("FINANCIALAPP_PERFORMANCE_PROFILE must be small, long, or both."),
 };
 
+await RevisionTriggerCheck.VerifyAsync(connectionString);
+
 var optionsBuilder = new DbContextOptionsBuilder<AppDbContext>()
     .UseNpgsql(connectionString, npgsql => npgsql.EnableRetryOnFailure());
 await using (var setup = new AppDbContext(optionsBuilder.Options))

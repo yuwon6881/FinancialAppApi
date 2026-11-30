@@ -47,6 +47,24 @@ Neon free-tier compute auto-suspends after roughly five minutes idle, so with
 start. `Database:Timeout` is therefore set to 15 s in `appsettings.json`,
 overriding the 5 s code default that suited an always-on pooler.
 
+## Enable cross-device refresh
+
+Deploy the API and apply `AddFinancialDataRevisions` before enabling live updates.
+Enable Realtime on the database branch and allow the web app's origin. Set
+`NEON_REALTIME_SECRET` and `NEON_REALTIME_DATABASE` in the matching Vercel
+environment. Set `VITE_NEON_REALTIME_URL` to the branch's public Live SQL
+WebSocket URL before building the web app. The database name must match the
+Cloud Run connection string. Keep the Realtime secret server-side. The build adds
+that URL's origin to the page's CSP, but `vercel.json` also sends a CSP header that
+allows only `wss://live.neon.tech`; update it too if the branch uses another host.
+
+The Vercel function checks the current session with Cloud Run before sealing a
+short-lived query for that account's revision. Visible browser sessions renew
+authorization at Neon's expiry cadence. Returning to the app or reconnecting
+refreshes the financial shell when Realtime is disabled or unavailable, and in
+native Capacitor builds. Remove `VITE_NEON_REALTIME_URL` and rebuild to disable
+the live connection while keeping that fallback.
+
 ## Configure private receipt-image storage
 
 OCR images are held briefly in a private Google Cloud Storage bucket instead of in

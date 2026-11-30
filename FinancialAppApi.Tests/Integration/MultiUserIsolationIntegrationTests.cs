@@ -18,6 +18,30 @@ public class MultiUserIsolationIntegrationTests : IntegrationTestBase
     private const string BobUserId = "bob-user";
 
     [Fact]
+    public async Task RealtimeIdentity_UsesOnlyTheUnlockedSessionAndIsNotCached()
+    {
+        const string route = "/api/realtime/identity?userId=bob-user";
+        using var anonymous = CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(route)).StatusCode);
+
+        var aliceToken = await SeedUserWithDefaultsAsync("alice", AliceUserId);
+        using var alice = CreateClient();
+        alice.DefaultRequestHeaders.Add("Cookie", $"auth_token={aliceToken}");
+        using var response = await alice.GetAsync(route);
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(AliceUserId, body.GetProperty("userId").GetString());
+        Assert.True(response.Headers.CacheControl?.NoStore);
+
+        await Factory.WithDbContextAsync(async db =>
+        {
+            db.UserSessions.Single(s => s.Token == aliceToken).IsLocked = true;
+            await db.SaveChangesAsync();
+        });
+        Assert.Equal((HttpStatusCode)423, (await alice.GetAsync(route)).StatusCode);
+    }
+
+    [Fact]
     public async Task Wishlist_IsPartitionedPerUser()
     {
         var alice = CreateAuthenticatedClient(await SeedUserWithDefaultsAsync("alice", AliceUserId));
