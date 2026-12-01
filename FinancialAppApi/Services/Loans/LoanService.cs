@@ -26,7 +26,8 @@ public sealed record LoanView(
     RecurringPayment? RecurringPayment,
     LoanReplayResult Replay,
     // Set only while a full settlement stands, and it is the handle the client needs to undo it.
-    string? SettlementActionId = null);
+    string? SettlementActionId = null,
+    string? SettlementTransactionId = null);
 
 /// <summary>
 /// Stores loan terms and builds the read model by replaying the linked bill's complete settlement
@@ -36,13 +37,16 @@ public sealed class LoanService
 {
     private readonly AppDbContext _context;
     private readonly RecurringOccurrenceLedgerService _occurrences;
+    private readonly IRecurringPaymentMutationLock _paymentLock;
 
     public LoanService(
         AppDbContext context,
         RecurringOccurrenceLedgerService? occurrences = null,
-        FinancialClock? clock = null)
+        FinancialClock? clock = null,
+        IRecurringPaymentMutationLock? paymentLock = null)
     {
         _context = context;
+        _paymentLock = paymentLock ?? new RecurringPaymentMutationLock(context);
         var resolvedClock = clock ?? FinancialClock.Utc;
         _occurrences = occurrences ?? new RecurringOccurrenceLedgerService(
             context,
@@ -129,9 +133,24 @@ public sealed class LoanService
         if (!string.Equals(id, updated.Id, StringComparison.Ordinal))
             return new LoanResult(LoanMutationStatus.IdMismatch, Message: "ID mismatch.");
 
+        var linkedPaymentId = await _context.Loans.AsNoTracking()
+            .Where(candidate => candidate.Id == id)
+            .Select(candidate => candidate.RecurringPaymentId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (linkedPaymentId == null) return new LoanResult(LoanMutationStatus.NotFound);
+
+        await using var lease = await _paymentLock.AcquireAsync(linkedPaymentId, cancellationToken);
         var loan = await _context.Loans
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
         if (loan == null) return new LoanResult(LoanMutationStatus.NotFound);
+        if (loan.RecurringPaymentId != linkedPaymentId)
+            return new LoanResult(LoanMutationStatus.Conflict, Message: "The linked bill changed. Refresh this loan before editing.");
+
+        if (await _context.LoanRepaymentActions.AnyAsync(action => action.LoanId == id
+            && action.Kind == LoanRepaymentActionKind.FullSettlement, cancellationToken))
+        {
+            return new LoanResult(LoanMutationStatus.Conflict, Message: "Undo the full settlement before editing this loan.");
+        }
 
         var linkChanged = !string.Equals(updated.RecurringPaymentId, loan.RecurringPaymentId, StringComparison.Ordinal);
         var termChanged = updated.TermPeriods != loan.TermPeriods || updated.TrackingStartDate != loan.TrackingStartDate;
@@ -332,7 +351,7 @@ public sealed class LoanService
                     FutureSchedule = replay.FutureSchedule.Take(previewScheduleLength.Value).ToList()
                 };
             }
-            return new LoanView(loan, payment, replay, settlementAction?.Id);
+            return new LoanView(loan, payment, replay, settlementAction?.Id, settlementAction?.TransactionIds);
         }).ToList();
     }
 

@@ -338,6 +338,28 @@ public sealed class LoanServiceTests
         Assert.Equal(new DateOnly(2026, 3, 1), view.Replay.PayoffDate);
         Assert.Empty(view.Replay.FutureSchedule);
         Assert.Equal("repay-settle-one", view.SettlementActionId);
+        Assert.Equal("settlement-payment", view.SettlementTransactionId);
+    }
+
+    [Fact]
+    public async Task UpdateLoanAsync_KeepsTheBillClosedWhileAFullSettlementStands()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var payment = NewPayment();
+        payment.Active = false;
+        payment.EndDate = "2026-03-01";
+        context.RecurringPayments.Add(payment);
+        context.Loans.Add(NewLoan());
+        context.LoanRepaymentActions.Add(NewFullSettlementAction());
+        await context.SaveChangesAsync();
+
+        var edited = NewLoan();
+        edited.TermPeriods = 12;
+        var result = await new LoanService(context).UpdateLoanAsync(edited.Id, edited);
+
+        Assert.Equal(LoanMutationStatus.Conflict, result.Status);
+        Assert.Equal("2026-03-01", payment.EndDate);
+        Assert.False(payment.Active);
     }
 
     [Fact]
@@ -388,6 +410,7 @@ public sealed class LoanServiceTests
         RecurringPaymentId = "bill-loan",
         Kind = LoanRepaymentActionKind.FullSettlement,
         LenderQuoteAmount = 900m,
+        TransactionIds = "settlement-payment",
         EffectiveDate = new DateOnly(2026, 3, 1)
     };
 

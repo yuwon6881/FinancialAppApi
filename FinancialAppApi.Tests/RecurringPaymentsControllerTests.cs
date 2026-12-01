@@ -29,6 +29,25 @@ public class RecurringPaymentsControllerTests
         Assert.Equal(7, dto.ReminderLeadDays);
     }
 
+    [Fact]
+    public async Task InflowOnlyCategoryIsRejectedForNewAndEditedBills()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.TransactionCategories.Add(new TransactionCategory { Name = "Salary bonus", Type = CategoryFlowType.Inflow });
+        var existing = NewPayment("existing-bill");
+        context.RecurringPayments.Add(existing);
+        await context.SaveChangesAsync();
+        var service = new RecurringPaymentService(context);
+        var created = NewPayment("new-bill");
+        created.Category = "Salary bonus";
+        var edited = NewPayment(existing.Id);
+        edited.Category = "Salary bonus";
+
+        Assert.Equal(CreateRecurringPaymentStatus.InvalidCategory, (await service.CreateRecurringPaymentAsync(created)).Status);
+        Assert.Equal(UpdateRecurringPaymentStatus.InvalidCategory, (await service.UpdateRecurringPaymentAsync(existing.Id, edited)).Status);
+        Assert.Equal("Bills", existing.Category);
+    }
+
     [Theory]
     [InlineData("Weekly")]
     [InlineData("Daily")]

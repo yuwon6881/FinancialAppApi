@@ -210,6 +210,7 @@ public sealed class LoansController : ControllerBase
             ScheduleStartDate = view.Loan.ScheduleStartDate?.ToString("yyyy-MM-dd"),
             ScheduleStatus = view.Loan.ScheduleStatus,
             SettlementActionId = view.SettlementActionId,
+            SettlementTransactionId = view.SettlementTransactionId,
             Snapshot = new LoanSnapshotDto
             {
                 OutstandingBalance = ObfuscationHelper.Obfuscate(replay.OutstandingBalance),
@@ -317,6 +318,7 @@ public sealed class LoanDto
     public string? ScheduleStartDate { get; set; }
     public string ScheduleStatus { get; set; } = LoanScheduleStatus.Incomplete;
     public string? SettlementActionId { get; set; }
+    public string? SettlementTransactionId { get; set; }
     public LoanSnapshotDto Snapshot { get; set; } = new();
 }
 

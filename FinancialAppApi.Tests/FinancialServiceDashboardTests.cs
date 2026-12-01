@@ -40,7 +40,7 @@ public class FinancialServiceDashboardTests
             Tx("jul-reward", 2026, 7, 10, "Other", 900m, "Rewards"),
             Tx("dec", 2026, 12, 15, "Stability", -7m));
         await context.SaveChangesAsync();
-        var service = NewService(context);
+        var service = NewService(context, new DateTimeOffset(2026, 7, 15, 0, 0, 0, TimeSpan.Zero));
 
         var response = await service.GetDashboardInsightsAsync("Jul", 2026);
 

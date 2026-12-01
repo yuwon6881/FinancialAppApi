@@ -24,6 +24,7 @@ public sealed class CsrfProtectionMiddleware
     private static readonly HashSet<string> AnonymousAuthPosts = new(StringComparer.OrdinalIgnoreCase)
     {
         "/api/auth/login", "/api/auth/login/2fa", "/api/auth/register",
+        "/api/auth/webauthn/login/options", "/api/auth/webauthn/login/verify",
         "/api/auth/security-questions/recovery/start", "/api/auth/security-questions/recovery/reset",
     };
 
@@ -62,7 +63,7 @@ public sealed class CsrfProtectionMiddleware
                     }
                 }
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await context.Response.WriteAsJsonAsync(new { message = "CSRF validation failed" });
+                await context.Response.WriteAsJsonAsync(new { message = "CSRF validation failed", code = "CSRF_VALIDATION_FAILED" });
                 return;
             }
         }

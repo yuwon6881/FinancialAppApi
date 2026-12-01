@@ -184,11 +184,11 @@ public class RecurringPaymentService
             }
         }
 
-        if (!await CategoryExistsAsync(payment.Category, cancellationToken))
+        if (!await CategoryAllowsOutflowAsync(payment.Category, cancellationToken))
         {
             return new CreateRecurringPaymentResult(
                 CreateRecurringPaymentStatus.InvalidCategory,
-                Message: $"Category '{payment.Category}' does not exist.");
+                Message: $"Choose an expense category for '{payment.Name}'.");
         }
         var accountValidation = await ValidateAccountAsync(payment, payment.Active, cancellationToken);
         if (accountValidation is not null)
@@ -274,11 +274,11 @@ public class RecurringPaymentService
             return new UpdateRecurringPaymentResult(UpdateRecurringPaymentStatus.NotFound);
         }
 
-        if (!await CategoryExistsAsync(updated.Category, cancellationToken))
+        if (!await CategoryAllowsOutflowAsync(updated.Category, cancellationToken))
         {
             return new UpdateRecurringPaymentResult(
                 UpdateRecurringPaymentStatus.InvalidCategory,
-                Message: $"Category '{updated.Category}' does not exist.");
+                Message: $"Choose an expense category for '{updated.Name}'.");
         }
         var accountValidation = await ValidateAccountAsync(updated, updated.Active, cancellationToken);
         if (accountValidation is not null)
@@ -463,7 +463,7 @@ public class RecurringPaymentService
         return false;
     }
 
-    private async Task<bool> CategoryExistsAsync(string category, CancellationToken cancellationToken = default)
+    private async Task<bool> CategoryAllowsOutflowAsync(string category, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(category))
         {
@@ -475,7 +475,8 @@ public class RecurringPaymentService
             return true;
         }
 
-        return await _context.TransactionCategories.AnyAsync(c => c.Name.ToLower() == category.Trim().ToLower(), cancellationToken);
+        return await _context.TransactionCategories.AnyAsync(c => c.Name.ToLower() == category.Trim().ToLower()
+            && c.Type != CategoryFlowType.Inflow, cancellationToken);
     }
 
     private async Task<(string Code, string Message)?> ValidateAccountAsync(

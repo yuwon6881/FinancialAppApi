@@ -171,6 +171,22 @@ public class CsrfIntegrationTests : IntegrationTestBase
         }
     }
 
+    [Theory]
+    [InlineData("/api/auth/webauthn/login/options")]
+    [InlineData("/api/auth/webauthn/login/verify")]
+    public async Task WebAuthnLoginWithInactiveCookieReachesValidation(string path)
+    {
+        var client = CreateClient();
+        var token = await SeedUserAndSessionAsync();
+        using var liveRequest = Post(path, $"auth_token={token}");
+        using var staleRequest = Post(path, "auth_token=old-session");
+        liveRequest.Content = JsonContent.Create(new { });
+        staleRequest.Content = JsonContent.Create(new { });
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(liveRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(staleRequest)).StatusCode);
+    }
+
     [Fact]
     public async Task NativeLogin_DoesNotIssueBrowserCookies()
     {
