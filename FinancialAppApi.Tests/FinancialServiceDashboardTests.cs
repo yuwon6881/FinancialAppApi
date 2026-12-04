@@ -59,6 +59,11 @@ public class FinancialServiceDashboardTests
             new[] { ("Food", 150m), ("Entertainment", 20m) },
             last3);
 
+        var averages = GetBreakdown(response, "categoryLimitAverages");
+        Assert.Contains(("Food", 83.33m), averages);
+        Assert.Contains(("Growth", 166666.67m), averages);
+        Assert.Contains(("Entertainment", 6.67m), averages);
+
         // ObfuscationHelper.Obfuscate rounds to 2dp ("0.00") when encoding, so the roundtrip
         // loses precision beyond cents -- expect the rounded value, not the exact fraction.
         var averageRaw = response.GetType().GetProperty("pastThreeMonthsRewardsAverage")!.GetValue(response) as string;

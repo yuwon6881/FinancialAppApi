@@ -159,6 +159,13 @@ public static class LoanAmortization
             flatInterestPaidBefore,
             previousAccrualDate,
             interestDueOverride: interestDueOverride);
+        if (loan.InterestMethod != LoanInterestMethod.InterestOnly
+            && paymentNumber == loan.TermPeriods && split.BalanceAfter == 0.01m)
+        {
+            return new LoanScheduleEntry(occurrenceDate, split.Payment + 0.01m,
+                split.Interest, split.Principal + 0.01m, 0m);
+        }
+
         return new LoanScheduleEntry(
             occurrenceDate,
             split.Payment - split.Surplus,

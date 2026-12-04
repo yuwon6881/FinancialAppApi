@@ -213,6 +213,7 @@ public sealed class LoansController : ControllerBase
             ScheduleStatus = view.Loan.ScheduleStatus,
             SettlementActionId = view.SettlementActionId,
             SettlementTransactionId = view.SettlementTransactionId,
+            AdvanceRepayments = view.AdvanceRepayments ?? [],
             Snapshot = new LoanSnapshotDto
             {
                 OutstandingBalance = ObfuscationHelper.Obfuscate(replay.OutstandingBalance),
@@ -321,6 +322,7 @@ public sealed class LoanDto
     public string ScheduleStatus { get; set; } = LoanScheduleStatus.Incomplete;
     public string? SettlementActionId { get; set; }
     public string? SettlementTransactionId { get; set; }
+    public IReadOnlyList<AdvanceRepaymentView> AdvanceRepayments { get; set; } = [];
     public LoanSnapshotDto Snapshot { get; set; } = new();
 }
 

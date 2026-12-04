@@ -27,7 +27,10 @@ public sealed record LoanView(
     LoanReplayResult Replay,
     // Set only while a full settlement stands, and it is the handle the client needs to undo it.
     string? SettlementActionId = null,
-    string? SettlementTransactionId = null);
+    string? SettlementTransactionId = null,
+    IReadOnlyList<AdvanceRepaymentView>? AdvanceRepayments = null);
+
+public sealed record AdvanceRepaymentView(string Id, DateOnly EffectiveDate, string[] OccurrenceDates);
 
 /// <summary>
 /// Stores loan terms and builds the read model by replaying the linked bill's complete settlement
@@ -296,20 +299,24 @@ public sealed class LoanService
         // action is the authority; the bill's Active flag is not.
         var loanIds = loans.Select(loan => loan.Id).ToArray();
 
-        var fullSettlementActions = new Dictionary<string, LoanRepaymentAction>(StringComparer.Ordinal);
-        if (loanIds.Length > 0)
-        {
-            // Grouped rather than ToDictionaryAsync keyed on LoanId: a unique index now stops a
-            // second settlement per loan, but a pre-existing duplicate must not throw here and take
-            // the entire loan list — and global search with it — down for good.
-            var settlementRows = await _context.LoanRepaymentActions
-                .AsNoTracking()
-                .Where(action => loanIds.Contains(action.LoanId) && action.Kind == LoanRepaymentActionKind.FullSettlement)
-                .ToListAsync(cancellationToken);
-            fullSettlementActions = settlementRows
-                .GroupBy(action => action.LoanId, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.OrderBy(action => action.CreatedAt).First(), StringComparer.Ordinal);
-        }
+        var repaymentRows = await _context.LoanRepaymentActions
+            .AsNoTracking()
+            .Where(action => loanIds.Contains(action.LoanId))
+            .OrderBy(action => action.CreatedAt).ThenBy(action => action.Id)
+            .Select(action => new { action.LoanId, action.Id, action.Kind, action.EffectiveDate, action.TransactionIds, action.TargetOccurrenceDates })
+            .ToListAsync(cancellationToken);
+
+        // Prefer the earliest full settlement even if legacy data contains duplicates.
+        var fullSettlementActions = repaymentRows
+            .Where(action => action.Kind == LoanRepaymentActionKind.FullSettlement)
+            .GroupBy(action => action.LoanId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+
+        var advanceRepayments = repaymentRows
+            .Where(action => action.Kind == LoanRepaymentActionKind.AdvanceCycles)
+            .Reverse()
+            .ToLookup(row => row.LoanId, row => new AdvanceRepaymentView(row.Id, row.EffectiveDate,
+                row.TargetOccurrenceDates.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)));
 
         return loans.Select(loan =>
         {
@@ -351,7 +358,7 @@ public sealed class LoanService
                     FutureSchedule = replay.FutureSchedule.Take(previewScheduleLength.Value).ToList()
                 };
             }
-            return new LoanView(loan, payment, replay, settlementAction?.Id, settlementAction?.TransactionIds);
+            return new LoanView(loan, payment, replay, settlementAction?.Id, settlementAction?.TransactionIds, advanceRepayments[loan.Id].ToArray());
         }).ToList();
     }
 

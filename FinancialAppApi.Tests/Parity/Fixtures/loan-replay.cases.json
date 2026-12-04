@@ -3,6 +3,35 @@
   "version": 1,
   "cases": [
     {
+      "id": "final-instalment-absorbs-one-cent",
+      "why": "The final payment absorbs rounding residue from equal instalments.",
+      "input": {
+        "loan": {
+          "openingPrincipal": 100,
+          "annualRatePercent": 0,
+          "termPeriods": 3,
+          "interestMethod": "ReducingBalance",
+          "trackingStartDate": "2026-08-01",
+          "scheduleFrequency": "Monthly",
+          "scheduleDueDay": 1,
+          "scheduleStartDate": "2026-08-01",
+          "scheduleStatus": "Complete"
+        },
+        "inputs": []
+      },
+      "expected": {
+        "outstandingBalance": 100,
+        "scheduledPayment": 33.33,
+        "totalScheduledInterest": 0,
+        "totalInterestPaid": 0,
+        "payoffDate": "2026-10-01",
+        "lastOccurrenceDate": null,
+        "paymentCount": 0,
+        "futureScheduleCount": 3,
+        "lastFuturePayment": 33.34
+      }
+    },
+    {
       "id": "fresh-flat-loan-no-payments",
       "why": "A newly added loan with no payments has outstanding balance equal to opening principal and full future schedule.",
       "input": {

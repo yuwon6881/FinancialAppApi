@@ -541,7 +541,12 @@ public sealed class LoanRepaymentServiceTests
             postedAt: new DateTime(2026, 1, 1, 10, 0, 0));
         Assert.Equal(LoanRepaymentStatus.Success, advance.Status);
 
+        var beforeUndo = await new LoanService(context).GetLoanAsync(loan.Id);
+        Assert.Equal(advance.ActionId, Assert.Single(beforeUndo!.AdvanceRepayments!).Id);
+
         var undone = await service.UndoRepaymentActionAsync(advance.ActionId!);
+        var afterUndo = await new LoanService(context).GetLoanAsync(loan.Id);
+        Assert.Empty(afterUndo!.AdvanceRepayments!);
 
         Assert.Equal(LoanRepaymentStatus.Success, undone.Status);
         Assert.Equal(0, await context.Transactions.CountAsync());

@@ -72,8 +72,18 @@ public partial class FinancialService
             .ThenBy(item => item.Category, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        // Last-6 is one range query; last-3 is a strict subset of that same range, sliced in
-        // memory instead of querying again.
+        // The charts include the selected cycle. Budget suggestions use only cycles before both
+        // the selected cycle and the current cycle.
+        var currentRange = CategoryAttributionService.GetCycleRange(currentCycleYear, currentCycleMonthIndex, cycleDay);
+        var averageAnchor = activeRange.start <= currentRange.start
+            ? (Year: activeYear, Month: activeMonthIndex)
+            : (Year: currentCycleYear, Month: currentCycleMonthIndex);
+        var averageEndExclusive = TransactionDate.StartOfDate(DateOnly.FromDateTime(
+            CategoryAttributionService.GetCycleRange(averageAnchor.Year, averageAnchor.Month, cycleDay).start));
+        var averageStart6 = TransactionDate.StartOfDate(DateOnly.FromDateTime(
+            GetCycleStartNCyclesBack(averageAnchor.Year, averageAnchor.Month, cycleDay, 7)));
+        var averageStart3 = TransactionDate.StartOfDate(DateOnly.FromDateTime(
+            GetCycleStartNCyclesBack(averageAnchor.Year, averageAnchor.Month, cycleDay, 4)));
         var last6StartDate = TransactionDate.StartOfDate(DateOnly.FromDateTime(GetCycleStartNCyclesBack(activeYear, activeMonthIndex, cycleDay, 6)));
         var last3StartDate = TransactionDate.StartOfDate(DateOnly.FromDateTime(GetCycleStartNCyclesBack(activeYear, activeMonthIndex, cycleDay, 3)));
         // Insights only ever read four columns off these rows (BuildBreakdown needs Category /
@@ -82,7 +92,8 @@ public partial class FinancialService
         // denormalized id across the wire on a request the outbox re-issues after every drain.
         var last6Rows = await _context.Transactions
             .AsNoTracking()
-            .Where(t => t.Date >= last6StartDate && t.Date < activeCycleEndExclusive)
+            .Where(t => (t.Date >= last6StartDate && t.Date < activeCycleEndExclusive)
+                || (t.Date >= averageStart6 && t.Date < averageEndExclusive))
             .Select(t => new { t.Date, t.Amount, t.Category, t.LedgerCategory })
             .ToListAsync(cancellationToken);
         var last6Txs = last6Rows
@@ -94,7 +105,14 @@ public partial class FinancialService
                 LedgerCategory = r.LedgerCategory
             })
             .ToList();
-        var last6CategoryBreakdown = ReportMetricsCalculator.BuildBreakdown(last6Txs);
+        var last6CategoryBreakdown = ReportMetricsCalculator.BuildBreakdown(last6Txs.Where(t => t.Date >= last6StartDate));
+        var completedRows = last6Txs.Where(t => t.Date < averageEndExclusive).ToList();
+        var averages = ReportMetricsCalculator.BuildBreakdown(completedRows)
+            .ToDictionary(item => item.Category, item => item.Amount / 6m, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in ReportMetricsCalculator.BuildBreakdown(completedRows.Where(t => t.Date >= averageStart3)))
+        {
+            averages[item.Category] = item.Amount / 3m;
+        }
 
         var last3Txs = last6Txs.Where(t => t.Date >= last3StartDate).ToList();
         var last3CategoryBreakdown = ReportMetricsCalculator.BuildBreakdown(last3Txs);
@@ -107,6 +125,7 @@ public partial class FinancialService
 
         return new
         {
+            categoryLimitAverages = ObfuscateBreakdown(averages.Select(pair => new ReportBreakdownItem(pair.Key, pair.Value)).ToList()),
             last3CategoryBreakdown = ObfuscateBreakdown(last3CategoryBreakdown),
             last6CategoryBreakdown = ObfuscateBreakdown(last6CategoryBreakdown),
             yearlyCategoryBreakdown = ObfuscateBreakdown(yearlyCategoryBreakdown),

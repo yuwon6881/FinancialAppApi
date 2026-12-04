@@ -80,6 +80,10 @@ public sealed class LoanReplayParityTests
         {
             Assert.Equal(futurePayment.GetDecimal(), result.FutureSchedule[0].Payment);
         }
+        if (expected.TryGetProperty("lastFuturePayment", out var finalPayment))
+        {
+            Assert.Equal(finalPayment.GetDecimal(), result.FutureSchedule[^1].Payment);
+        }
     }
 
     private static string FixturePath => Path.Combine(
