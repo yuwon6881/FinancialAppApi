@@ -1,6 +1,6 @@
 {
   "openapi": "3.0.3",
-  "info": {"title":"FinancialApp Personal API","version":"1.0.0","description":"Create a personal API token in FinancialApp Settings. Store the token in your agent’s credential store and send it as an Authorization Bearer header. Write endpoints require the optional investment activity permission, which also lets the token correct or delete investment activity in the same account. Use actual confirmed trade or dividend details and supply stable activity IDs."},
+  "info": {"title":"FinancialApp Personal API","version":"1.1.0","description":"Create a personal API token in FinancialApp Settings. Store the token in your agent’s credential store and send it as an Authorization Bearer header. Write endpoints require the optional investment activity permission, which also lets the token correct or delete investment activity in the same account. Use actual confirmed trade or dividend details and supply stable activity IDs.","x-changelog":[{"version":"1.1.0","changes":"Documents the investment activity correction and deletion operations added after the initial release."},{"version":"1.0.0","changes":"Initial personal API release."}]},
   "security": [{"personalToken":[]}],
   "components": {"securitySchemes":{"personalToken":{"type":"http","scheme":"bearer"}}},
   "paths": {
