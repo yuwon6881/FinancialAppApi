@@ -15,16 +15,15 @@ public partial class InvestmentsController
             "investment-activity:" + context.RequireCurrentUserId(), HttpContext.RequestAborted);
 
     [HttpPost("transactions")]
-    [AllowPersonalApiToken(PersonalApiAccess.AddInvestmentActivity)]
+    [AllowPersonalApiToken(PersonalApiAccess.WriteInvestmentActivity)]
     public async Task<ActionResult<InvestmentTransactionDto>> CreateTransaction(InvestmentTransactionMutationDto dto)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
         var agent = HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey);
         if (agent && (dto.Id.GetValueOrDefault() == Guid.Empty || dto.CreatedAt is not null))
             return BadRequest(new { message = "Provide an activity id and leave createdAt unset. Reuse the id for retries." });
-        if (agent && InvestmentKinds.CanonicalTransactionType(dto.Type) is ("Buy" or "Sell") &&
-            (dto.Units is <= 0 || dto.UnitPrice is <= 0 || dto.CashAmount is <= 0))
-            return BadRequest(new { message = "Any supplied units, unit price, or gross amount must be positive." });
+        if (agent && AgentTradeFiguresError(dto) is { } figuresError)
+            return BadRequest(new { message = figuresError });
         if (dto.Id is Guid requestedId)
         {
             var existing = await context.InvestmentTransactions.AsNoTracking()
@@ -59,10 +58,17 @@ public partial class InvestmentsController
             InvestmentPortfolioService.ToDto(transaction));
     }
 
+    // A token that may add activity may also correct or delete any of its owner's activity of the
+    // kinds it can add (every trade and cash-flow kind) through these same actions, so the app's
+    // validation, lock, and tenancy apply unchanged. Restores stay with the app's Undo.
     [HttpPut("transactions/{id:guid}")]
+    [AllowPersonalApiToken(PersonalApiAccess.WriteInvestmentActivity)]
     public async Task<IActionResult> UpdateTransaction(Guid id, InvestmentTransactionMutationDto dto)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
+        if (HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey) &&
+            AgentTradeFiguresError(dto) is { } figuresError)
+            return BadRequest(new { message = figuresError });
         var existing = await context.InvestmentTransactions
             .Include(value => value.Instrument)
             .FirstOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
@@ -80,6 +86,7 @@ public partial class InvestmentsController
     }
 
     [HttpDelete("transactions/{id:guid}")]
+    [AllowPersonalApiToken(PersonalApiAccess.WriteInvestmentActivity)]
     public async Task<ActionResult<DeletedTransactionsSnapshot>> DeleteTransaction(Guid id)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
@@ -158,7 +165,7 @@ public partial class InvestmentsController
     }
 
     [HttpPost("cash-flows")]
-    [AllowPersonalApiToken(PersonalApiAccess.AddInvestmentActivity)]
+    [AllowPersonalApiToken(PersonalApiAccess.WriteInvestmentActivity)]
     public async Task<ActionResult<InvestmentCashFlowDto>> CreateCashFlow(CashFlowMutationDto dto)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
@@ -193,6 +200,7 @@ public partial class InvestmentsController
     }
 
     [HttpPut("cash-flows/{id:guid}")]
+    [AllowPersonalApiToken(PersonalApiAccess.WriteInvestmentActivity)]
     public async Task<ActionResult<InvestmentCashFlowDto>> UpdateCashFlow(Guid id, CashFlowMutationDto dto)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
@@ -208,6 +216,7 @@ public partial class InvestmentsController
     }
 
     [HttpDelete("cash-flows/{id:guid}")]
+    [AllowPersonalApiToken(PersonalApiAccess.WriteInvestmentActivity)]
     public async Task<ActionResult<InvestmentCashFlowDto>> DeleteCashFlow(Guid id)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
@@ -271,6 +280,14 @@ public partial class InvestmentsController
         await context.SaveChangesAsync(HttpContext.RequestAborted);
         return NoContent();
     }
+
+    // The app's form never sends a non-positive trade figure; an agent's is rejected rather than
+    // read as "not supplied" and derived from the other two.
+    private static string? AgentTradeFiguresError(InvestmentTransactionMutationDto dto)
+        => InvestmentKinds.CanonicalTransactionType(dto.Type) is ("Buy" or "Sell") &&
+           (dto.Units is <= 0 || dto.UnitPrice is <= 0 || dto.CashAmount is <= 0)
+            ? "Any supplied units, unit price, or gross amount must be positive."
+            : null;
 
     // The provider quota is a globally shared pool, so the freshness gate is applied to every
     // user-initiated refresh. It used to hang off a client-supplied `automatic` query flag,

@@ -12,7 +12,8 @@ public enum PersonalApiAccess
 {
     Read,
     SimulateForecast,
-    AddInvestmentActivity
+    // Add, correct, or delete investment activity; requires the token's CanAddInvestmentActivity grant.
+    WriteInvestmentActivity
 }
 
 [AttributeUsage(AttributeTargets.Method)]
@@ -56,7 +57,9 @@ public sealed class AllowPersonalApiTokenAttribute(PersonalApiAccess access = Pe
         {
             PersonalApiAccess.Read => HttpMethods.IsGet(http.Request.Method),
             PersonalApiAccess.SimulateForecast => HttpMethods.IsPost(http.Request.Method),
-            PersonalApiAccess.AddInvestmentActivity => HttpMethods.IsPost(http.Request.Method) && token.CanAddInvestmentActivity,
+            PersonalApiAccess.WriteInvestmentActivity => token.CanAddInvestmentActivity &&
+                (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method) ||
+                 HttpMethods.IsDelete(http.Request.Method)),
             _ => false
         };
         if (!allowed)
@@ -84,11 +87,18 @@ public sealed class AllowPersonalApiTokenAttribute(PersonalApiAccess access = Pe
 
         using var amountFormat = grant?.Access == PersonalApiAccess.Read ? ObfuscationHelper.ReadableAmounts() : null;
         var result = await next();
-        if (grant?.Access == PersonalApiAccess.AddInvestmentActivity && result.Result is ObjectResult { StatusCode: StatusCodes.Status201Created } created)
+        if (grant?.Access != PersonalApiAccess.WriteInvestmentActivity) return;
+        var logger = http.RequestServices.GetRequiredService<ILogger<AllowPersonalApiTokenAttribute>>();
+        if (result.Result is ObjectResult { StatusCode: StatusCodes.Status201Created } created)
         {
-            var logger = http.RequestServices.GetRequiredService<ILogger<AllowPersonalApiTokenAttribute>>();
             logger.LogInformation("Personal API token {TokenId} added investment activity at {ActivityLocation}.",
                 token.Id, (created as CreatedResult)?.Location);
+        }
+        else if (!HttpMethods.IsPost(http.Request.Method) &&
+                 result.Result is NoContentResult or ObjectResult { StatusCode: StatusCodes.Status200OK })
+        {
+            logger.LogInformation("Personal API token {TokenId} {Change} investment activity at {ActivityPath}.",
+                token.Id, HttpMethods.IsDelete(http.Request.Method) ? "deleted" : "corrected", http.Request.Path.Value);
         }
     }
 }
