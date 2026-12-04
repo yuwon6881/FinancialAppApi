@@ -356,8 +356,11 @@ public sealed partial class LedgerAccountService
             return CreditCardBucketMessage;
         // A card opens with what is already owed on it, which is a negative balance.
         var isCard = LedgerAccountKind.IsCreditCard(mutation.Kind);
-        if (mutation.OpeningAmount > 9999999999.99m
-            || mutation.OpeningAmount < (isCard ? -9999999999.99m : 0m))
+        if (mutation.OpeningAmount > FinancialConstants.MaxMoneyAmount)
+            return $"Opening amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.";
+        if (isCard && mutation.OpeningAmount < -FinancialConstants.MaxMoneyAmount)
+            return $"Opening credit card balance cannot be below -{FinancialConstants.MaxMoneyAmountLabel}.";
+        if (!isCard && mutation.OpeningAmount < 0m)
             return "Opening amount cannot be negative.";
         return ValidateCreditLimit(mutation.Kind, mutation.CreditLimit, mutation.HasCreditLimit)
             ?? ValidateStatementDay(mutation.Kind, mutation.StatementDay, mutation.HasStatementDay);

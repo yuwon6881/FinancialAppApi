@@ -43,6 +43,8 @@ public sealed partial class LedgerAccountService
         // sign is checked again once each row has resolved to an account.
         if (targets.Any(target => target.Target < 0m && target.Kind is not null && !LedgerAccountKind.IsCreditCard(target.Kind)))
             return new(LedgerAccountMutationStatus.Invalid, NegativeBalanceMessage);
+        if (targets.Any(target => target.Target > FinancialConstants.MaxMoneyAmount || target.Target < -FinancialConstants.MaxMoneyAmount))
+            return new(LedgerAccountMutationStatus.Invalid, $"Target balance cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
         if (targets.Any(target => !LedgerAccountKind.IsAllowedInBucket(target.Kind, bucket)))
             return new(LedgerAccountMutationStatus.Invalid, CreditCardBucketMessage);
         var limitError = targets
@@ -228,6 +230,8 @@ public sealed partial class LedgerAccountService
                 {
                     var difference = RoundMoney(target.Target - working.GetValueOrDefault(target.Id!));
                     if (NearlyEqual(difference, 0m)) continue;
+                    if (Math.Abs(difference) > FinancialConstants.MaxMoneyAmount)
+                        return await InvalidAsync(databaseTransaction, $"Balance adjustment cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
 
                     var adjustment = await AddOrGetAdjustmentAsync(
                         $"reconcile-{operationKey}-adjustment-{adjustmentIndex++}",

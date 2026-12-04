@@ -578,6 +578,29 @@ public class AuthAccountServiceTests
         Assert.Equal(429, Assert.IsType<ObjectResult>(correctWhileLocked).StatusCode);
     }
 
+    [Fact]
+    public async Task ChangePasswordAsync_RejectsSamePasswordWithoutRevokingOtherSessions()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var user = SeedUser(context, "alice", "same-password-123");
+        var sessionService = new AuthSessionService(context);
+        var current = await sessionService.CreateSessionAsync(user, "dev-1", "Phone", "127.0.0.1", "UA");
+        var other = await sessionService.CreateSessionAsync(user, "dev-2", "Laptop", "127.0.0.1", "UA");
+        var service = NewService(context);
+
+        var result = await service.ChangePasswordAsync(
+            "alice",
+            "same-password-123",
+            "same-password-123",
+            current.Token);
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(badRequest.Value));
+        Assert.Equal("New password must be different from your current password.", json.RootElement.GetProperty("message").GetString());
+        Assert.Equal(2, context.UserSessions.Count(s => s.UserId == user.Id));
+        Assert.Contains(context.UserSessions, s => s.Id == other.Id);
+    }
+
     private static AuthAccountService NewService(
         Database.AppDbContext context,
         IConfiguration? configuration = null,

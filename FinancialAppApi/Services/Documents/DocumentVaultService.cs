@@ -164,7 +164,7 @@ public sealed partial class DocumentVaultService
             transactionId?.Length > 450 ||
             clientKey?.Length > 64 ||
             reliefCategory.Length > 80 ||
-            amountOverride is < 0 ||
+            amountOverride is < 0 or > FinancialConstants.MaxMoneyAmount ||
             (amountOverride.HasValue && normalizedAmountCurrency is not ("MYR" or "OTHER")) ||
             !await IsReliefCategoryConfiguredAsync(taxYear, reliefCategory, ct))
         {

@@ -458,6 +458,10 @@ public partial class AuthAccountService
 
         var passwordFailure = await VerifyPasswordForSensitiveActionAsync(user, currentPassword, cancellationToken);
         if (passwordFailure != null) return passwordFailure;
+        if (string.Equals(newPassword, currentPassword, StringComparison.Ordinal))
+        {
+            return new BadRequestObjectResult(new { message = "New password must be different from your current password." });
+        }
 
         user.PasswordHash = _passwordHasher.HashPassword(user.Username, newPassword);
         var revokedOtherSessions = await _authSessionService.RevokeOtherSessionsAsync(

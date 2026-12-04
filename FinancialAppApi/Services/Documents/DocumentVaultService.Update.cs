@@ -1,3 +1,4 @@
+using FinancialAppApi.Database;
 using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Services.Documents;
@@ -79,7 +80,7 @@ public sealed partial class DocumentVaultService
         {
             return Invalid(ReliefCategoryNotConfiguredMessage);
         }
-        if (updateAmount && amount is < 0)
+        if (updateAmount && amount is < 0 or > FinancialConstants.MaxMoneyAmount)
         {
             return Invalid(AmountOutOfRangeMessage);
         }

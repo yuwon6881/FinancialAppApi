@@ -15,6 +15,11 @@ public partial class FinancialService
         {
             return "Target stability fund is malformed.";
         }
+        targetStabilityFund = Math.Round(targetStabilityFund, 2, MidpointRounding.AwayFromZero);
+        if (targetStabilityFund > FinancialConstants.MaxMoneyAmount)
+        {
+            return $"Target stability fund cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.";
+        }
         var allocations = new[] { update.EssentialsAlloc, update.GrowthAlloc, update.StabilityAlloc, update.RewardsAlloc };
         if (allocations.Any(value => value < 0m || value > 1m))
         {

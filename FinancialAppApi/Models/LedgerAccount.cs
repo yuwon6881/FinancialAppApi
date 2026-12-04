@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using FinancialAppApi.Database;
 
 namespace FinancialAppApi.Models;
 
@@ -61,7 +62,7 @@ public static class LedgerAccountKind
     // would distort the reload queue and contribution figures; cards sit only in spending buckets.
     public static readonly string[] CreditCardBuckets = ["Essentials", "Rewards"];
 
-    public const decimal MaxCreditLimit = 9999999999.99m;
+    public const decimal MaxCreditLimit = FinancialConstants.MaxMoneyAmount;
 
     public const int MaxStatementDay = 31;
 

@@ -188,6 +188,10 @@ public partial class SavingsGoalService
         {
             return new SavingsGoalResult(SavingsGoalMutationStatus.TargetInvalid, Message: "Goal target must be greater than zero.");
         }
+        if (goal.TargetAmount > FinancialConstants.MaxMoneyAmount)
+        {
+            return new SavingsGoalResult(SavingsGoalMutationStatus.TargetInvalid, Message: $"Goal target cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
+        }
         if (goal.TargetDate == default)
         {
             return new SavingsGoalResult(SavingsGoalMutationStatus.TargetDateInvalid, Message: "Goal target date is required.");

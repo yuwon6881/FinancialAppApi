@@ -154,6 +154,7 @@ public partial class SavingsGoalService
         {
             goal.Status = SavingsGoalStatus.Completed;
             goal.CompletedAt = DateTime.UtcNow;
+            goal.CompletedAmount = previousEarmarkedAmount;
             goal.EarmarkedAmount = 0m;
             goal.CycleFundedKey = null;
             goal.CycleFundedAmount = 0m;

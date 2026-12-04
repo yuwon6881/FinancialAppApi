@@ -417,6 +417,8 @@ public sealed class LoanService
             return Invalid("Choose a recurring bill.");
         if (loan.OpeningPrincipal <= 0m)
             return Invalid("Opening principal must be greater than zero.");
+        if (loan.OpeningPrincipal > FinancialConstants.MaxMoneyAmount)
+            return Invalid($"Opening principal cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
         if (loan.TrackingStartDate == default)
             return Invalid("Tracking start date is required.");
         if (loan.AnnualRatePercent is < 0m or > 100m)

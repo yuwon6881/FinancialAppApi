@@ -111,6 +111,9 @@ namespace FinancialAppApi.Models
         // dedupe against instead of inserting a second goal.
         [StringLength(64)]
         public string? ClientKey { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public decimal? CompletedAmount { get; set; }
     }
 
     public static class SavingsGoalStatus

@@ -16,7 +16,7 @@ namespace FinancialAppApi.Tests;
 
 public sealed class BootstrapControllerTests
 {
-    private static BootstrapController CreateController(AppDbContext context)
+    private static BootstrapController CreateController(AppDbContext context, AiClient? aiClient = null)
     {
         var occurrenceService = new RecurringOccurrenceService(NullLogger<RecurringOccurrenceService>.Instance);
         var cycleBalanceService = new CycleBalanceService(context);
@@ -52,7 +52,8 @@ public sealed class BootstrapControllerTests
             loanService,
             investmentPortfolioService,
             documentVaultService,
-            documentRetentionService)
+            documentRetentionService,
+            aiClient: aiClient)
         {
             ControllerContext = new ControllerContext
             {
@@ -193,5 +194,32 @@ public sealed class BootstrapControllerTests
 
         Assert.True(root.TryGetProperty("loans", out var loans));
         Assert.Equal(JsonValueKind.Null, loans.ValueKind);
+        Assert.False(root.GetProperty("aiConfigured").GetBoolean());
+    }
+
+    [Fact]
+    public async Task GetBootstrap_ReportsAiConfiguredWhenOpenAiApiKeyIsPresent()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var aiClient = new AiClient(
+            new HttpClient(),
+            TestHelpers.NewConfiguration(("OpenAiApiKey", "test-key")),
+            NullLogger<AiClient>.Instance);
+        var controller = CreateController(context, aiClient);
+
+        context.FinancialSettings.Add(new FinancialSetting
+        {
+            UserId = TestHelpers.DefaultUserId,
+            SelectedMonth = "Jul",
+            SelectedYear = 2026,
+            CycleDay = 1,
+        });
+        await context.SaveChangesAsync();
+
+        var actionResult = await controller.GetBootstrap(queryMonth: "Jul", queryYear: 2026, includeLoans: false);
+        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
+        var root = ToJsonElement(okResult.Value!);
+
+        Assert.True(root.GetProperty("aiConfigured").GetBoolean());
     }
 }

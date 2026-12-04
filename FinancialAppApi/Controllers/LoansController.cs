@@ -99,10 +99,15 @@ public sealed class LoansController : ControllerBase
         {
             return BadRequest(new { message = "Lender quote amount must be a positive number of at least 0.01." });
         }
+        var roundedQuote = Math.Round(quote, 2, MidpointRounding.AwayFromZero);
+        if (roundedQuote > FinancialConstants.MaxMoneyAmount)
+        {
+            return BadRequest(new { message = $"Lender quote amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}." });
+        }
 
         var result = await _repaymentService.FullSettlementRepaymentAsync(
             id,
-            quote,
+            roundedQuote,
             dto.AccountId,
             dto.ClientKey,
             dto.PostedAt,
@@ -273,7 +278,7 @@ public sealed class LoansController : ControllerBase
     private static decimal ReadWireAmount(JsonElement amount) => amount.ValueKind switch
     {
         JsonValueKind.String => ObfuscationHelper.Deobfuscate(amount.GetString() ?? string.Empty),
-        JsonValueKind.Number when amount.TryGetDecimal(out var value) => value,
+        JsonValueKind.Number => amount.TryGetDecimal(out var value) ? value : FinancialConstants.MaxMoneyAmount + 1m,
         _ => 0m
     };
 

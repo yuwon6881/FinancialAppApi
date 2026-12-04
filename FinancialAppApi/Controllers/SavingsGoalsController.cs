@@ -239,6 +239,8 @@ public partial class SavingsGoalsController : ControllerBase
         dto.CycleFundedAmount = ObfuscationHelper.Obfuscate(goal.CycleFundedAmount);
         dto.CreatedAt = goal.CreatedAt;
         dto.CompletedAt = goal.CompletedAt;
+        if (goal.CompletedAmount.HasValue)
+            dto.CompletedAmount = ObfuscationHelper.Obfuscate(goal.CompletedAmount.Value);
         return dto;
     }
 
@@ -265,7 +267,7 @@ public partial class SavingsGoalsController : ControllerBase
         return amount.ValueKind switch
         {
             JsonValueKind.String => ObfuscationHelper.Deobfuscate(amount.GetString() ?? string.Empty),
-            JsonValueKind.Number when amount.TryGetDecimal(out var value) => value,
+            JsonValueKind.Number => amount.TryGetDecimal(out var value) ? value : FinancialConstants.MaxMoneyAmount + 1m,
             _ => 0m
         };
     }
@@ -325,6 +327,7 @@ public class SavingsGoalDto
     public string CycleFundedAmount { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
+    public string? CompletedAmount { get; set; }
 }
 
 public class SavingsGoalContributionResultDto : SavingsGoalDto

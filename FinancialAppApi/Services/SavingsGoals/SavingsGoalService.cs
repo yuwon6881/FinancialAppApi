@@ -110,6 +110,33 @@ public partial class SavingsGoalService
             .AsNoTracking()
             .ToListAsync(cancellationToken);
 
+        var completedIds = goals
+            .Where(goal => goal.Status != SavingsGoalStatus.Active)
+            .Select(goal => goal.Id)
+            .ToList();
+        if (completedIds.Count > 0)
+        {
+            var completions = await _context.SavingsGoalCompletions
+                .AsNoTracking()
+                .Where(completion => completedIds.Contains(completion.SavingsGoalId) && completion.ReversedAt == null)
+                .OrderByDescending(completion => completion.CreatedAt)
+                .ThenByDescending(completion => completion.TransactionId)
+                .ToListAsync(cancellationToken);
+            var completedAmounts = new Dictionary<int, decimal>();
+            foreach (var completion in completions)
+            {
+                completedAmounts.TryAdd(completion.SavingsGoalId, completion.PreviousEarmarkedAmount);
+            }
+            foreach (var goal in goals)
+            {
+                if (goal.Status != SavingsGoalStatus.Active
+                    && completedAmounts.TryGetValue(goal.Id, out var completedAmount))
+                {
+                    goal.CompletedAmount = completedAmount;
+                }
+            }
+        }
+
         // Active goals first in funding order (that is the order the UI funds and lists them in),
         // then completed ones newest-first as a history tail.
         return SavingsGoalPacing
@@ -384,6 +411,12 @@ public partial class SavingsGoalService
             return new SavingsGoalResult(
                 SavingsGoalMutationStatus.ContributionInvalid,
                 Message: "Contribution amount must be a non-zero number.");
+        }
+        if (Math.Abs(amount) > FinancialConstants.MaxMoneyAmount)
+        {
+            return new SavingsGoalResult(
+                SavingsGoalMutationStatus.ContributionInvalid,
+                Message: $"Contribution amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
         }
 
         await using var poolLock = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);

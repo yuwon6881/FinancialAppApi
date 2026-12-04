@@ -162,7 +162,9 @@ public partial class TransactionPersistenceService
         value = null;
         if (encoded == null) return true;
         if (!ObfuscationHelper.TryDeobfuscate(encoded, out var decoded) || decoded < 0m) return false;
-        value = Math.Round(decoded, 2, MidpointRounding.AwayFromZero);
+        var rounded = Math.Round(decoded, 2, MidpointRounding.AwayFromZero);
+        if (rounded > FinancialConstants.MaxMoneyAmount) return false;
+        value = rounded;
         return true;
     }
 

@@ -253,6 +253,21 @@ public class DocumentVaultServiceTests
     }
 
     [Fact]
+    public async Task ReliefCategories_RejectZeroAndExcessiveLimits()
+    {
+        await using var context = TestHelpers.NewInMemoryContext("test-user");
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
+        await context.SaveChangesAsync();
+        var service = NewService(context, new FakeDocumentVaultStore());
+
+        var zero = await service.AddReliefCategoryAsync(2026, "Zero Limit", 0m);
+        var huge = await service.AddReliefCategoryAsync(2026, "Huge Limit", FinancialConstants.MaxMoneyAmount + 0.01m);
+
+        Assert.Equal(TaxReliefCategoryMutationStatus.Invalid, zero.Status);
+        Assert.Equal(TaxReliefCategoryMutationStatus.Invalid, huge.Status);
+    }
+
+    [Fact]
     public async Task DeleteReliefCategoryAsync_RemovesUnusedCategoryButRefusesOneInUse()
     {
         await using var context = TestHelpers.NewInMemoryContext("test-user");

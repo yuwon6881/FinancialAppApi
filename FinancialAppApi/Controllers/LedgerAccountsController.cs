@@ -205,7 +205,8 @@ public sealed class LedgerAccountsController : ControllerBase
 
     private static decimal? ReadAmount(JsonElement value)
     {
-        if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number)) return number;
+        if (value.ValueKind == JsonValueKind.Number)
+            return value.TryGetDecimal(out var number) ? number : FinancialConstants.MaxMoneyAmount + 1m;
         if (value.ValueKind != JsonValueKind.String) return null;
         var text = value.GetString() ?? string.Empty;
         return ObfuscationHelper.TryDeobfuscate(text, out var obfuscated)

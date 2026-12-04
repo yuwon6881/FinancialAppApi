@@ -1112,6 +1112,25 @@ public class SavingsGoalServiceTests
         };
     }
 
+    [Fact]
+    public async Task CompleteGoalAsync_ExposesPreviousEarmarkedAmountAsCompletedAmount()
+    {
+        await using var context = NewContext(rewardsBalance: 4000m);
+        var goal = NewGoal("Camera", 3000m, new DateOnly(2026, 9, 20), earmarked: 2240m);
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+
+        var complete = await service.CompleteGoalAsync(goal.Id, "acct-rewards");
+
+        Assert.Equal(SavingsGoalMutationStatus.Success, complete.Status);
+        Assert.Equal(2240m, complete.Goal!.CompletedAmount);
+
+        var loaded = await service.GetGoalsAsync();
+        var completed = Assert.Single(loaded);
+        Assert.Equal(2240m, completed.CompletedAmount);
+    }
+
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => utcNow;

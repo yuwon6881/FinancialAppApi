@@ -1,3 +1,4 @@
+using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.Investments;
 using Microsoft.EntityFrameworkCore;
@@ -17,6 +18,8 @@ public partial class InvestmentsController
         if (account is null || account.IsArchived) return (null, "Select an active investment account.");
         if (!ValidCurrency(dto.Currency)) return (null, "Select a supported currency from the list.");
         if (dto.Amount <= 0) return (null, "Enter a positive amount.");
+        if (dto.Amount > FinancialConstants.MaxInvestmentAmount)
+            return (null, $"Amount cannot exceed {FinancialConstants.MaxInvestmentAmount:N2}.");
         if (dto.Date == default || dto.Date > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)))
             return (null, "Enter a valid date.");
 
@@ -40,6 +43,8 @@ public partial class InvestmentsController
                 return (null, "A conversion must use two different currencies.");
             if (dto.ToAmount is not > 0)
                 return (null, "Enter a positive converted amount.");
+            if (dto.ToAmount.Value > FinancialConstants.MaxInvestmentAmount)
+                return (null, $"Converted amount cannot exceed {FinancialConstants.MaxInvestmentAmount:N2}.");
             toAmount = dto.ToAmount.Value;
         }
 
@@ -73,16 +78,32 @@ public partial class InvestmentsController
             return (null, "Enter a valid trade date.");
         if (dto.Fees < 0 || dto.Taxes < 0)
             return (null, "Fees and taxes cannot be negative.");
+        if (dto.Fees > FinancialConstants.MaxInvestmentAmount || dto.Taxes > FinancialConstants.MaxInvestmentAmount)
+            return (null, "Fees and taxes exceed the maximum allowed amount.");
         decimal units = dto.Units ?? 0;
         decimal? unitPrice = dto.UnitPrice;
         decimal? cash = dto.CashAmount;
+        if (units > FinancialConstants.MaxInvestmentAmount
+            || unitPrice > FinancialConstants.MaxInvestmentAmount
+            || cash > FinancialConstants.MaxInvestmentAmount)
+            return (null, "Trade values exceed the maximum allowed amount.");
         if (type is "Buy" or "Sell")
         {
             var supplied = new[] { dto.Units is > 0, dto.UnitPrice is > 0, dto.CashAmount is > 0 }.Count(value => value);
             if (supplied < 2) return (null, "Enter any two of units, unit price, and gross amount.");
             if (units <= 0) units = cash!.Value / unitPrice!.Value;
             else if (unitPrice is null or <= 0) unitPrice = cash!.Value / units;
-            else if (cash is null or <= 0) cash = units * unitPrice.Value;
+            else if (cash is null or <= 0)
+            {
+                if (units > decimal.MaxValue / unitPrice.Value)
+                    return (null, "Trade values exceed the maximum allowed amount.");
+                cash = units * unitPrice.Value;
+            }
+            if (units > FinancialConstants.MaxInvestmentAmount
+                || unitPrice.Value > FinancialConstants.MaxInvestmentAmount
+                || cash.Value > FinancialConstants.MaxInvestmentAmount
+                || units > decimal.MaxValue / unitPrice.Value)
+                return (null, "Trade values exceed the maximum allowed amount.");
             var expected = units * unitPrice.Value;
             if (Math.Abs(expected - cash.Value) > Math.Max(0.01m, cash.Value * 0.000001m))
                 return (null, "Units, unit price, and gross amount do not agree.");

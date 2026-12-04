@@ -53,6 +53,7 @@ public class BootstrapController : ControllerBase
     private readonly DocumentVaultService _documentVaultService;
     private readonly DocumentRetentionService _documentRetentionService;
     private readonly Services.Accounts.LedgerAccountService? _accountService;
+    private readonly AiClient? _aiClient;
 
     public BootstrapController(
         FinancialService financialService,
@@ -66,7 +67,8 @@ public class BootstrapController : ControllerBase
         InvestmentPortfolioService investmentPortfolioService,
         DocumentVaultService documentVaultService,
         DocumentRetentionService documentRetentionService,
-        Services.Accounts.LedgerAccountService? accountService = null)
+        Services.Accounts.LedgerAccountService? accountService = null,
+        AiClient? aiClient = null)
     {
         _savingsGoalService = savingsGoalService;
         _loanService = loanService;
@@ -80,6 +82,7 @@ public class BootstrapController : ControllerBase
         _documentVaultService = documentVaultService;
         _documentRetentionService = documentRetentionService;
         _accountService = accountService;
+        _aiClient = aiClient;
     }
 
     // GET: api/bootstrap?month=Jul&year=2026
@@ -166,6 +169,7 @@ public class BootstrapController : ControllerBase
             autocomplete,
             walletBalance,
             accounts = accounts.Select(account => LedgerAccountsController.MapToDto(account, accountBalances, cardStatements)).ToList(),
+            aiConfigured = _aiClient?.IsConfigured ?? false,
         });
     }
 

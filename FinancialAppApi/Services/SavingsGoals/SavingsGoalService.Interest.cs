@@ -29,6 +29,12 @@ public partial class SavingsGoalService
                 SavingsGoalMutationStatus.ContributionInvalid,
                 Message: "Interest amount must be greater than zero.");
         }
+        if (amount > FinancialConstants.MaxMoneyAmount)
+        {
+            return new SavingsGoalResult(
+                SavingsGoalMutationStatus.ContributionInvalid,
+                Message: $"Interest amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
+        }
 
         if (string.IsNullOrWhiteSpace(operationId)
             || operationId.Length > 100

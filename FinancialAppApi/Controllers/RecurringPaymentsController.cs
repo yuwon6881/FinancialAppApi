@@ -68,6 +68,11 @@ public class RecurringPaymentsController : ControllerBase
         {
             return BadRequest(new { message = "Amount must be a valid non-zero value." });
         }
+        var roundedAmount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
+        if (Math.Abs(roundedAmount) > FinancialConstants.MaxMoneyAmount)
+        {
+            return BadRequest(new { message = $"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}." });
+        }
         if (!TryNormalizePaymentMode(dto.PaymentMode, out var paymentMode))
         {
             return BadRequest(new { message = "Payment mode must be AutoDeduct or Manual." });
@@ -77,7 +82,7 @@ public class RecurringPaymentsController : ControllerBase
         {
             Id = string.IsNullOrWhiteSpace(dto.Id) ? $"rec-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}" : dto.Id,
             Name = dto.Name,
-            Amount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero),
+            Amount = roundedAmount,
             Frequency = frequency,
             Category = dto.Category,
             LedgerCategory = dto.LedgerCategory,
@@ -137,6 +142,11 @@ public class RecurringPaymentsController : ControllerBase
         {
             return BadRequest(new { message = "Amount must be a valid non-zero value." });
         }
+        var roundedAmount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
+        if (Math.Abs(roundedAmount) > FinancialConstants.MaxMoneyAmount)
+        {
+            return BadRequest(new { message = $"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}." });
+        }
         if (!TryNormalizePaymentMode(dto.PaymentMode, out var paymentMode))
         {
             return BadRequest(new { message = "Payment mode must be AutoDeduct or Manual." });
@@ -146,7 +156,7 @@ public class RecurringPaymentsController : ControllerBase
         {
             Id = dto.Id,
             Name = dto.Name,
-            Amount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero),
+            Amount = roundedAmount,
             Frequency = frequency,
             Category = dto.Category,
             LedgerCategory = dto.LedgerCategory,
@@ -287,7 +297,12 @@ public class RecurringPaymentsController : ControllerBase
             {
                 return BadRequest(new { message = "Amount must be a valid positive number of at least 0.01." });
             }
-            requestedAmount = parsedAmount;
+            var roundedSettlementAmount = Math.Round(parsedAmount, 2, MidpointRounding.AwayFromZero);
+            if (roundedSettlementAmount > FinancialConstants.MaxMoneyAmount)
+            {
+                return BadRequest(new { message = $"Settlement amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}." });
+            }
+            requestedAmount = roundedSettlementAmount;
         }
 
         var result = await _settlementService.SettleAsync(

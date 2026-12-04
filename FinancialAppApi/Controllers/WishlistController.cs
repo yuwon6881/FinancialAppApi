@@ -183,7 +183,7 @@ public class WishlistController : ControllerBase
         return price.ValueKind switch
         {
             JsonValueKind.String => ObfuscationHelper.Deobfuscate(price.GetString() ?? string.Empty),
-            JsonValueKind.Number when price.TryGetDecimal(out var value) => value,
+            JsonValueKind.Number => price.TryGetDecimal(out var value) ? value : FinancialConstants.MaxMoneyAmount + 1m,
             _ => 0m
         };
     }

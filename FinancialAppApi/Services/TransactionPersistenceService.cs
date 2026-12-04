@@ -131,6 +131,8 @@ public partial class TransactionPersistenceService
         if (request.StabilityRepaymentCycles is < 1 or > FinancialConstants.MaxStabilityRepaymentCycles)
             return InvalidAmount("Choose a Stability repayment term from 1 to 24 months.");
         var amount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
+        if (Math.Abs(amount) > FinancialConstants.MaxMoneyAmount)
+            return InvalidAmount($"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
         if (!TryDecodeRecoveryTopUp(request.StabilityRecoveryTopUpAmount, out var requestedRecoveryTopUp))
             return InvalidAmount("The Stability reimbursement amount is invalid.");
         var ledgerValidation = ValidateAndNormalizeLedgerCategory(request.Category, request.LedgerCategory, amount);
@@ -399,6 +401,8 @@ public partial class TransactionPersistenceService
         if (request.StabilityRepaymentCycles is < 1 or > FinancialConstants.MaxStabilityRepaymentCycles)
             return InvalidAmount("Choose a Stability repayment term from 1 to 24 months.");
         var amount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
+        if (Math.Abs(amount) > FinancialConstants.MaxMoneyAmount)
+            return InvalidAmount($"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
         if (!TryDecodeRecoveryTopUp(request.StabilityRecoveryTopUpAmount, out var requestedRecoveryTopUp))
             return InvalidAmount("The Stability reimbursement amount is invalid.");
         var ledgerValidation = ValidateAndNormalizeLedgerCategory(request.Category, request.LedgerCategory, amount);

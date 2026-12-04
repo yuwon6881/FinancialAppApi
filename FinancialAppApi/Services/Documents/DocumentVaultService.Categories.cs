@@ -1,3 +1,4 @@
+using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using Microsoft.EntityFrameworkCore;
 using System.Text;
@@ -125,7 +126,7 @@ public partial class DocumentVaultService
     {
         normalizedName = name?.Trim() ?? string.Empty;
         return normalizedName.Length is > 0 and <= 120 &&
-               limit is >= 0 and <= 9_999_999_999_999_999.99m;
+               limit is > 0 and <= FinancialConstants.MaxMoneyAmount;
     }
 
     private static string CreateCategoryId(

@@ -15,9 +15,14 @@ public partial class LoanRepaymentService
         DateTime? postedAt = null,
         CancellationToken cancellationToken = default)
     {
+        lenderQuoteAmount = Math.Round(lenderQuoteAmount, 2, MidpointRounding.AwayFromZero);
         if (lenderQuoteAmount < 0.01m)
         {
             return new LoanRepaymentActionResult(LoanRepaymentStatus.Invalid, Message: "Settlement amount must be at least 0.01.");
+        }
+        if (lenderQuoteAmount > FinancialConstants.MaxMoneyAmount)
+        {
+            return new LoanRepaymentActionResult(LoanRepaymentStatus.Invalid, Message: $"Settlement amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
         }
 
         await using var paymentLease = await AcquireLoanPaymentLockAsync(loanId, cancellationToken);

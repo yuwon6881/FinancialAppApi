@@ -497,6 +497,8 @@ public class WishlistService
         {
             return new WishlistItemResult(WishlistMutationStatus.NameRequired, Message: "Item name is required.");
         }
+        if (item.Price > FinancialConstants.MaxMoneyAmount)
+            return new WishlistItemResult(WishlistMutationStatus.PriceInvalid, Message: $"Item price cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
         if (item.Price <= 0)
         {
             return new WishlistItemResult(WishlistMutationStatus.PriceInvalid, Message: "Item price must be greater than zero.");
