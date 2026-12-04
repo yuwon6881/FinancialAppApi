@@ -23,6 +23,7 @@ public partial class SavingsGoalsController : ControllerBase
 
     // GET: api/savings-goals
     [HttpGet]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<IEnumerable<SavingsGoalDto>>> GetGoals()
     {
         var goals = await _savingsGoalService.GetGoalsAsync(HttpContext.RequestAborted);
@@ -32,6 +33,7 @@ public partial class SavingsGoalsController : ControllerBase
     // GET: api/savings-goals/pool
     // The one-balance view: what the Rewards pool holds, what goals have claimed, what is free.
     [HttpGet("pool")]
+    [AllowPersonalApiToken]
     public async Task<IActionResult> GetPool()
     {
         var summary = await _savingsGoalService.GetPoolSummaryAsync(HttpContext.RequestAborted);

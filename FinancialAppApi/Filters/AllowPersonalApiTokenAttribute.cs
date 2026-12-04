@@ -1,0 +1,94 @@
+using System.Security.Cryptography;
+using System.Text;
+using FinancialAppApi.Database;
+using FinancialAppApi.Services;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.EntityFrameworkCore;
+
+namespace FinancialAppApi.Filters;
+
+public enum PersonalApiAccess
+{
+    Read,
+    SimulateForecast,
+    AddInvestmentActivity
+}
+
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class AllowPersonalApiTokenAttribute(PersonalApiAccess access = PersonalApiAccess.Read) : Attribute
+{
+    public PersonalApiAccess Access { get; } = access;
+    internal const string Prefix = "fin_pat_";
+    internal const string TokenIdKey = "PersonalApiTokenId";
+
+    internal static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
+
+    internal static async Task AuthenticateAsync(
+        string secret, ActionExecutingContext context, ActionExecutionDelegate next, AppDbContext db)
+    {
+        var http = context.HttpContext;
+        http.Response.Headers.CacheControl = "no-store";
+        var limits = http.RequestServices.GetRequiredService<PersonalApiAccessLimits>();
+        if (!limits.AllowAddress(http))
+        {
+            context.Result = new StatusCodeResult(StatusCodes.Status429TooManyRequests);
+            return;
+        }
+        var grant = context.ActionDescriptor.EndpointMetadata.OfType<AllowPersonalApiTokenAttribute>().SingleOrDefault();
+        if (!http.Request.Headers.ContainsKey("Authorization") || secret.Length != Prefix.Length + 64)
+        {
+            context.Result = new UnauthorizedResult();
+            return;
+        }
+
+        var ct = http.RequestAborted;
+        var now = DateTime.UtcNow;
+        // Resolve the owner from the credential before binding the tenant filter.
+        var token = await db.PersonalApiTokens.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(
+            x => x.Hash == Hash(secret) && (x.ExpiresAt == null || x.ExpiresAt > now), ct);
+        if (token is null)
+        {
+            context.Result = new UnauthorizedObjectResult(new { message = "Invalid or expired personal API token." });
+            return;
+        }
+        var allowed = grant?.Access switch
+        {
+            PersonalApiAccess.Read => HttpMethods.IsGet(http.Request.Method),
+            PersonalApiAccess.SimulateForecast => HttpMethods.IsPost(http.Request.Method),
+            PersonalApiAccess.AddInvestmentActivity => HttpMethods.IsPost(http.Request.Method) && token.CanAddInvestmentActivity,
+            _ => false
+        };
+        if (!allowed)
+        {
+            context.Result = new ObjectResult(new { message = "This personal API token cannot access this operation." })
+                { StatusCode = StatusCodes.Status403Forbidden };
+            return;
+        }
+
+        if (!limits.AllowToken(http, token.Id))
+        {
+            context.Result = new StatusCodeResult(StatusCodes.Status429TooManyRequests);
+            return;
+        }
+
+        db.SetCurrentUser(token.UserId);
+        http.Items["UserId"] = token.UserId;
+        http.Items[TokenIdKey] = token.Id;
+        var cutoff = now.AddHours(-1);
+        if (db.Database.IsRelational() && (token.LastUsedAt is null || token.LastUsedAt < cutoff))
+        {
+            await db.PersonalApiTokens.Where(x => x.Id == token.Id && (x.LastUsedAt == null || x.LastUsedAt < cutoff))
+                .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.LastUsedAt, now), ct);
+        }
+
+        using var amountFormat = grant?.Access == PersonalApiAccess.Read ? ObfuscationHelper.ReadableAmounts() : null;
+        var result = await next();
+        if (grant?.Access == PersonalApiAccess.AddInvestmentActivity && result.Result is ObjectResult { StatusCode: StatusCodes.Status201Created } created)
+        {
+            var logger = http.RequestServices.GetRequiredService<ILogger<AllowPersonalApiTokenAttribute>>();
+            logger.LogInformation("Personal API token {TokenId} added investment activity at {ActivityLocation}.",
+                token.Id, (created as CreatedResult)?.Location);
+        }
+    }
+}

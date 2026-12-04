@@ -25,6 +25,7 @@ builder.Services
 
 builder.Services.AddProblemDetails();
 
+builder.Services.AddSingleton<PersonalApiAccessLimits>();
 var app = builder.Build();
 
 // Resolve once at startup so an unknown or incapable active provider fails deployment before
@@ -72,6 +73,7 @@ app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.Health
 {
     Predicate = check => check.Tags.Contains("ready")
 });
+app.MapGet(PersonalApiSpecification.Path, PersonalApiSpecification.Get);
 app.MapControllers();
 
 var migrateOnStartup = app.Configuration.GetValue("Database:MigrateOnStartup", false);

@@ -26,6 +26,7 @@ public sealed class LoansController : ControllerBase
     }
 
     [HttpGet]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<IEnumerable<LoanDto>>> GetLoans()
     {
         var loans = await _loanService.GetLoansAsync(HttpContext.RequestAborted);
@@ -33,6 +34,7 @@ public sealed class LoansController : ControllerBase
     }
 
     [HttpGet("{id}/schedule")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<IEnumerable<LoanScheduleDto>>> GetLoanSchedule(string id)
     {
         var loan = await _loanService.GetLoanAsync(id, HttpContext.RequestAborted);

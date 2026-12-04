@@ -18,6 +18,10 @@ public class QueryFilterBypassAuditTests
         "FinancialAppApi/Services/LedgerRetentionService.cs",
         "FinancialAppApi/Services/Push/PushDispatchService.cs",
         "FinancialAppApi/Services/Push/PushDispatchService.CategoryAlerts.cs",
+        // Before sign-in, resolve only the owner of an exact, active personal token hash.
+        "FinancialAppApi/Filters/AllowPersonalApiTokenAttribute.cs",
+        // Periodic background maintenance can remove expired credentials across accounts.
+        "FinancialAppApi/Services/ReceiptScanCleanupBackgroundService.cs",
     ];
 
     [Fact]

@@ -25,6 +25,12 @@ public class AuthorizeTokenAttribute : Attribute, IAsyncActionFilter
             return;
         }
 
+        if (token.StartsWith(AllowPersonalApiTokenAttribute.Prefix, StringComparison.Ordinal))
+        {
+            await AllowPersonalApiTokenAttribute.AuthenticateAsync(token, context, next, dbContext);
+            return;
+        }
+
         // Check token in database
         var session = await dbContext.UserSessions
             .FirstOrDefaultAsync(s => s.Token == token);

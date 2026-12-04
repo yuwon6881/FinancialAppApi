@@ -91,6 +91,10 @@ public partial class AppDbContext
         ConfigureUserOwnership(modelBuilder.Entity<LoanRepaymentAction>(), applyQueryFilter: true);
         ConfigureUserOwnership(modelBuilder.Entity<CycleBalance>(), applyQueryFilter: true);
         ConfigureUserOwnership(modelBuilder.Entity<StabilityPlanRevision>(), applyQueryFilter: true);
+        var personalToken = modelBuilder.Entity<PersonalApiToken>();
+        ConfigureUserOwnership(personalToken, applyQueryFilter: true);
+        personalToken.HasIndex(x => x.Hash).IsUnique();
+        personalToken.HasIndex(x => x.ExpiresAt);
         ConfigureUserOwnership(modelBuilder.Entity<UserSession>(), applyQueryFilter: false);
         ConfigureUserOwnership(modelBuilder.Entity<WebAuthnCredential>(), applyQueryFilter: false);
         ConfigureUserOwnership(modelBuilder.Entity<WebAuthnChallenge>(), applyQueryFilter: false);

@@ -27,6 +27,7 @@ public class TransactionsController : ControllerBase
 
     // GET: api/transactions
     [HttpGet]
+    [AllowPersonalApiToken]
     public async Task<IActionResult> GetTransactions(
         [FromQuery(Name = "month")] string? queryMonth = null,
         [FromQuery(Name = "year")] int? queryYear = null,
@@ -100,6 +101,7 @@ public class TransactionsController : ControllerBase
 
     // GET: api/transactions/{id}
     [HttpGet("{id}")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<TransactionDto>> GetTransaction(string id)
     {
         var transaction = await _transactionQueryService.GetTransactionByIdAsync(id, HttpContext.RequestAborted);

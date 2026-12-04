@@ -14,6 +14,7 @@ public sealed class InvestmentAllocationController(
     InvestmentAllocationService allocationService) : ControllerBase
 {
     [HttpGet("allocation")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<InvestmentAllocationOverviewDto>> GetAllocation()
         => Ok(await portfolioService.GetAllocationAsync(HttpContext.RequestAborted));
 

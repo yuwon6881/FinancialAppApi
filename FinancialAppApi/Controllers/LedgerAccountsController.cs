@@ -24,6 +24,7 @@ public sealed class LedgerAccountsController : ControllerBase
     }
 
     [HttpGet]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<IReadOnlyList<LedgerAccountDto>>> GetAccounts()
     {
         var accounts = await _accountService.GetAccountsAsync(HttpContext.RequestAborted);

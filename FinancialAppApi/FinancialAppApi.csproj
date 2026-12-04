@@ -39,4 +39,7 @@
     <PackageReference Include="Google.Apis.Auth" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="PersonalApi.openapi.json" LogicalName="PersonalApi.openapi.json" />
+  </ItemGroup>
 </Project>

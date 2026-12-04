@@ -32,6 +32,7 @@ public class TransactionCategoriesController : ControllerBase
 
     // GET: api/categories
     [HttpGet]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<IEnumerable<object>>> GetCategories()
     {
         var categories = await _categoryService.GetCategoriesAsync(HttpContext.RequestAborted);

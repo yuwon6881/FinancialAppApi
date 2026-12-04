@@ -23,6 +23,7 @@ public class WishlistController : ControllerBase
 
     // GET: api/wishlist
     [HttpGet]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<IEnumerable<WishlistItemDto>>> GetWishlist()
     {
         var items = await _wishlistService.GetWishlistAsync(HttpContext.RequestAborted);

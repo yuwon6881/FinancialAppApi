@@ -29,6 +29,7 @@ public class RecurringPaymentsController : ControllerBase
 
     // GET: api/recurring-payments
     [HttpGet]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<IEnumerable<RecurringPaymentDto>>> GetRecurringPayments()
     {
         return Ok(await BuildRecurringPaymentDtosAsync(

@@ -1,20 +1,38 @@
+using FinancialAppApi.Filters;
 using FinancialAppApi.Models;
+using FinancialAppApi.Services;
 using FinancialAppApi.Services.Investments;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace FinancialAppApi.Controllers;
 
 public partial class InvestmentsController
 {
+    private Task<IAsyncDisposable> LockInvestmentActivityAsync()
+        => PostgresAdvisoryLock.AcquireAsync(context,
+            "investment-activity:" + context.RequireCurrentUserId(), HttpContext.RequestAborted);
+
     [HttpPost("transactions")]
+    [AllowPersonalApiToken(PersonalApiAccess.AddInvestmentActivity)]
     public async Task<ActionResult<InvestmentTransactionDto>> CreateTransaction(InvestmentTransactionMutationDto dto)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
+        var agent = HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey);
+        if (agent && (dto.Id.GetValueOrDefault() == Guid.Empty || dto.CreatedAt is not null))
+            return BadRequest(new { message = "Provide an activity id and leave createdAt unset. Reuse the id for retries." });
+        if (agent && InvestmentKinds.CanonicalTransactionType(dto.Type) is ("Buy" or "Sell") &&
+            (dto.Units is <= 0 || dto.UnitPrice is <= 0 || dto.CashAmount is <= 0))
+            return BadRequest(new { message = "Any supplied units, unit price, or gross amount must be positive." });
         if (dto.Id is Guid requestedId)
         {
             var existing = await context.InvestmentTransactions.AsNoTracking()
                 .FirstOrDefaultAsync(value => value.Id == requestedId, HttpContext.RequestAborted);
-            if (existing is not null) return Ok(InvestmentPortfolioService.ToDto(existing));
+            if (existing is not null)
+                return agent && !MatchesInvestmentRetry(existing, dto)
+                    ? Conflict(new { message = "This activity id is already in use." })
+                    : Ok(InvestmentPortfolioService.ToDto(existing));
         }
         var result = await BuildTransactionAsync(dto, null);
         if (result.Error is not null) return BadRequest(new { message = result.Error });
@@ -27,7 +45,15 @@ public partial class InvestmentsController
             return BadRequest(new { message = validation.PositionError });
         if (validation.CashError is not null)
             return BadRequest(new { message = validation.CashError });
-        await context.SaveChangesAsync(HttpContext.RequestAborted);
+        try
+        {
+            await context.SaveChangesAsync(HttpContext.RequestAborted);
+        }
+        catch (DbUpdateException ex) when (agent && ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_InvestmentTransactions" })
+        {
+            return Conflict(new { message = "This activity id is already in use." });
+        }
         return Created(
             $"/api/investments/transactions/{transaction.Id}",
             InvestmentPortfolioService.ToDto(transaction));
@@ -36,6 +62,7 @@ public partial class InvestmentsController
     [HttpPut("transactions/{id:guid}")]
     public async Task<IActionResult> UpdateTransaction(Guid id, InvestmentTransactionMutationDto dto)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var existing = await context.InvestmentTransactions
             .Include(value => value.Instrument)
             .FirstOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
@@ -55,6 +82,7 @@ public partial class InvestmentsController
     [HttpDelete("transactions/{id:guid}")]
     public async Task<ActionResult<DeletedTransactionsSnapshot>> DeleteTransaction(Guid id)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var transaction = await context.InvestmentTransactions
             .FirstOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
         if (transaction is null) return NotFound();
@@ -75,6 +103,7 @@ public partial class InvestmentsController
     [HttpPost("transactions/restore")]
     public async Task<IActionResult> RestoreTransactions(DeletedTransactionsSnapshot snapshot)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         if (snapshot.Transactions.Count != 1)
             return BadRequest(new { message = "The activity snapshot is invalid." });
         var snapshotError = ValidateTransactionSnapshot(snapshot.Transactions);
@@ -129,13 +158,21 @@ public partial class InvestmentsController
     }
 
     [HttpPost("cash-flows")]
+    [AllowPersonalApiToken(PersonalApiAccess.AddInvestmentActivity)]
     public async Task<ActionResult<InvestmentCashFlowDto>> CreateCashFlow(CashFlowMutationDto dto)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
+        var agent = HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey);
+        if (agent && (dto.Id.GetValueOrDefault() == Guid.Empty || dto.CreatedAt is not null))
+            return BadRequest(new { message = "Provide an activity id and leave createdAt unset. Reuse the id for retries." });
         if (dto.Id is Guid requestedId)
         {
             var existing = await context.InvestmentCashFlows.AsNoTracking()
                 .FirstOrDefaultAsync(value => value.Id == requestedId, HttpContext.RequestAborted);
-            if (existing is not null) return Ok(InvestmentPortfolioService.ToDto(existing));
+            if (existing is not null)
+                return agent && !MatchesCashFlowRetry(existing, dto)
+                    ? Conflict(new { message = "This activity id is already in use." })
+                    : Ok(InvestmentPortfolioService.ToDto(existing));
         }
         var (flow, error) = await BuildCashFlowAsync(dto);
         if (error is not null) return BadRequest(new { message = error });
@@ -143,13 +180,22 @@ public partial class InvestmentsController
         flow!.Id = dto.Id ?? Guid.NewGuid();
         var validation = await historyValidationService.ValidateCashHistoryAsync(HttpContext.RequestAborted);
         if (validation is not null) return BadRequest(new { message = validation });
-        await context.SaveChangesAsync(HttpContext.RequestAborted);
+        try
+        {
+            await context.SaveChangesAsync(HttpContext.RequestAborted);
+        }
+        catch (DbUpdateException ex) when (agent && ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_InvestmentCashFlows" })
+        {
+            return Conflict(new { message = "This activity id is already in use." });
+        }
         return Created($"/api/investments/cash-flows/{flow!.Id}", InvestmentPortfolioService.ToDto(flow));
     }
 
     [HttpPut("cash-flows/{id:guid}")]
     public async Task<ActionResult<InvestmentCashFlowDto>> UpdateCashFlow(Guid id, CashFlowMutationDto dto)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var existing = await context.InvestmentCashFlows
             .FirstOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
         if (existing is null) return NotFound();
@@ -164,6 +210,7 @@ public partial class InvestmentsController
     [HttpDelete("cash-flows/{id:guid}")]
     public async Task<ActionResult<InvestmentCashFlowDto>> DeleteCashFlow(Guid id)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var flow = await context.InvestmentCashFlows
             .SingleOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
         if (flow is null) return NotFound();
@@ -182,6 +229,7 @@ public partial class InvestmentsController
     [HttpPost("cash-flows/restore")]
     public async Task<IActionResult> RestoreCashFlow(InvestmentCashFlowDto snapshot)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var restoringConversion = snapshot.Type.Equals("Conversion", StringComparison.OrdinalIgnoreCase);
         if (!CurrencyCatalog.Contains(snapshot.Currency) ||
             !InvestmentKinds.CashFlowTypes.Contains(snapshot.Type) ||
@@ -227,6 +275,36 @@ public partial class InvestmentsController
     // The provider quota is a globally shared pool, so the freshness gate is applied to every
     // user-initiated refresh. It used to hang off a client-supplied `automatic` query flag,
     // which let any authenticated caller loop this endpoint and drain the ceiling for everyone.
+    private static bool MatchesInvestmentRetry(InvestmentTransaction existing, InvestmentTransactionMutationDto dto)
+    {
+        if (existing.AccountId != dto.AccountId || existing.InstrumentId != dto.InstrumentId ||
+            existing.TradeDate != dto.TradeDate || !existing.Type.Equals(dto.Type, StringComparison.OrdinalIgnoreCase) ||
+            !SameRecordedAmount(existing.Fees, dto.Fees) || !SameRecordedAmount(existing.Taxes, dto.Taxes))
+            return false;
+
+        if (existing.Type is not ("Buy" or "Sell"))
+            return SameRecordedAmount(existing.CashAmount, dto.CashAmount);
+
+        var specified = new[] { dto.Units, dto.UnitPrice, dto.CashAmount }.Count(value => value is > 0);
+        return specified >= 2 &&
+            (!(dto.Units is > 0) || SameRecordedAmount(existing.Units, dto.Units)) &&
+            (!(dto.UnitPrice is > 0) || SameRecordedAmount(existing.UnitPrice, dto.UnitPrice)) &&
+            (!(dto.CashAmount is > 0) || SameRecordedAmount(existing.CashAmount, dto.CashAmount));
+    }
+
+    private static bool MatchesCashFlowRetry(InvestmentCashFlow existing, CashFlowMutationDto dto)
+        => existing.AccountId == dto.AccountId && existing.Date == dto.Date &&
+           existing.Type.Equals(dto.Type, StringComparison.OrdinalIgnoreCase) &&
+           existing.Currency.Equals(dto.Currency.Trim(), StringComparison.OrdinalIgnoreCase) &&
+           SameRecordedAmount(Math.Abs(existing.Amount), dto.Amount) &&
+           (existing.Type != "Conversion" ||
+            (string.Equals(existing.ToCurrency, dto.ToCurrency?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+             SameRecordedAmount(existing.ToAmount, dto.ToAmount)));
+
+    private static bool SameRecordedAmount(decimal? left, decimal? right)
+        => (left is decimal stored ? decimal.Round(stored, 10, MidpointRounding.AwayFromZero) : (decimal?)null) ==
+           (right is decimal provided ? decimal.Round(provided, 10, MidpointRounding.AwayFromZero) : (decimal?)null);
+
     [HttpPost("market-data/refresh")]
     public async Task<ActionResult<MarketRefreshResponse>> RefreshMarketData()
         => Ok(await marketDataService.RefreshAsync(HttpContext.RequestAborted));

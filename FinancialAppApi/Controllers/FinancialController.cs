@@ -21,6 +21,7 @@ public class FinancialController : ControllerBase
 
     // GET: api/financial/wallet-balance
     [HttpGet("wallet-balance")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<object>> GetWalletBalance()
     {
         return Ok(await _financialService.GetWalletBalanceAsync(HttpContext.RequestAborted));
@@ -28,6 +29,7 @@ public class FinancialController : ControllerBase
 
     // GET: api/financial/dashboard
     [HttpGet("dashboard")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<object>> GetDashboardData(
         [FromQuery(Name = "month")] string? queryMonth = null,
         [FromQuery(Name = "year")] int? queryYear = null,
@@ -39,13 +41,14 @@ public class FinancialController : ControllerBase
         return Ok(await _financialService.GetDashboardDataAsync(
             queryMonth,
             queryYear,
-            persistSelection,
+            persistSelection && !HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey),
             summaryOnly,
             HttpContext.RequestAborted));
     }
 
     // GET: api/financial/dashboard/insights
     [HttpGet("dashboard/insights")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<object>> GetDashboardInsights(
         [FromQuery(Name = "month")] string? queryMonth = null,
         [FromQuery(Name = "year")] int? queryYear = null)

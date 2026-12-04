@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+
 namespace FinancialAppApi.Services;
 
 /// <summary>
@@ -28,6 +30,12 @@ public sealed class ReceiptScanCleanupBackgroundService : BackgroundService
             try
             {
                 using var scope = _scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<Database.AppDbContext>();
+                var now = DateTime.UtcNow;
+                if (db.Database.IsRelational())
+                {
+                    await db.PersonalApiTokens.IgnoreQueryFilters().Where(x => x.ExpiresAt <= now).ExecuteDeleteAsync(stoppingToken);
+                }
                 var cleanup = scope.ServiceProvider.GetRequiredService<ReceiptScanJobCleanupService>();
                 var result = await cleanup.PruneExpiredJobsAsync(stoppingToken);
                 if (result.DeletedObjects > 0 || result.DeletedJobs > 0)

@@ -34,6 +34,7 @@ public partial class AppDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<TransactionCategory> TransactionCategories => Set<TransactionCategory>();
     public DbSet<CategorySpendingGuide> CategorySpendingGuides => Set<CategorySpendingGuide>();
     public DbSet<AppUser> AppUsers => Set<AppUser>();
+    public DbSet<PersonalApiToken> PersonalApiTokens => Set<PersonalApiToken>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
 
     public DbSet<WishlistItem> WishlistItems => Set<WishlistItem>();

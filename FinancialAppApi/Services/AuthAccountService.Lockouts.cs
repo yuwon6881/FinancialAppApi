@@ -295,6 +295,18 @@ public partial class AuthAccountService
         });
     }
 
+    public async Task<IActionResult?> VerifyPersonalApiTokenCreationAsync(string? password, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(password))
+            return new BadRequestObjectResult(new { message = "Enter your account password." });
+
+        var userId = _context.RequireCurrentUserId();
+        var user = await _context.AppUsers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, cancellationToken);
+        return user is null
+            ? new UnauthorizedResult()
+            : await VerifyPasswordForSensitiveActionAsync(user, password, cancellationToken);
+    }
+
     private async Task<IActionResult?> VerifyPasswordForSensitiveActionAsync(
         AppUser user,
         string? password,

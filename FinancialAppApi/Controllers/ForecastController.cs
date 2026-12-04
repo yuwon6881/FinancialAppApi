@@ -33,6 +33,7 @@ public sealed class CashFlowScenarioDto
 public sealed class ForecastController(CashFlowForecastService forecastService) : ControllerBase
 {
     [HttpPost("cash-flow")]
+    [AllowPersonalApiToken(PersonalApiAccess.SimulateForecast)]
     public async Task<ActionResult<CashFlowForecastResponse>> CashFlow(CashFlowScenarioDto? dto)
     {
         var scenario = new CashFlowScenario(

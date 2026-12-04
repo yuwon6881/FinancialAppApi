@@ -24,6 +24,7 @@ public sealed partial class InvestmentsController(
     InvestmentSnapshotService snapshotService) : ControllerBase
 {
     [HttpGet("portfolio")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<InvestmentPortfolioDto>> GetPortfolio(
         [FromQuery] string range = "3m")
     {
@@ -33,6 +34,7 @@ public sealed partial class InvestmentsController(
     }
 
     [HttpGet("instruments/{id:guid}/history")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<InstrumentHistoryDto>> GetInstrumentHistory(
         Guid id,
         [FromQuery] string range = "1y",
@@ -45,14 +47,17 @@ public sealed partial class InvestmentsController(
     }
 
     [HttpGet("accounts")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<IReadOnlyList<InvestmentAccount>>> GetAccounts()
         => Ok(await queryService.GetAccountsAsync(HttpContext.RequestAborted));
 
     [HttpGet("currencies")]
+    [AllowPersonalApiToken]
     public ActionResult<IReadOnlyList<CurrencyCatalogItem>> GetCurrencies()
         => Ok(CurrencyCatalog.Items);
 
     [HttpGet("transactions")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<PagedResult<InvestmentTransactionDto>>> GetTransactions(
         [FromQuery] Guid? accountId,
         [FromQuery] Guid? instrumentId,
@@ -68,6 +73,7 @@ public sealed partial class InvestmentsController(
     }
 
     [HttpGet("cash-flows")]
+    [AllowPersonalApiToken]
     public async Task<ActionResult<PagedResult<InvestmentCashFlowDto>>> GetCashFlows(
         [FromQuery] Guid? accountId,
         [FromQuery] string? type,
