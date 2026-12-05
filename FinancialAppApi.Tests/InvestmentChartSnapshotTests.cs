@@ -1,6 +1,7 @@
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services;
+using FinancialAppApi.Services.AI.Tools;
 using FinancialAppApi.Services.Investments;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -57,6 +58,19 @@ public sealed class InvestmentChartSnapshotTests
             .GetPortfolioAsync("3m", CancellationToken.None);
 
         Assert.NotEmpty(portfolio.Chart);
+        Assert.Empty(context.InvestmentPeriodSnapshots);
+    }
+
+    [Fact]
+    public async Task TheInvestmentToolDoesNotBuildTheMonthEndChartCache()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedAsync(context);
+        var tool = new GetInvestmentsTool(PortfolioService(context, new ChartProvider(), withSnapshots: true));
+        var toolContext = new AiToolContext(false, 1, "SGD", Today, _ => Task.FromResult(false));
+
+        await tool.ExecuteAsync(AiToolArgs.Parse("""{"range":"all"}"""), toolContext, CancellationToken.None);
+
         Assert.Empty(context.InvestmentPeriodSnapshots);
     }
 

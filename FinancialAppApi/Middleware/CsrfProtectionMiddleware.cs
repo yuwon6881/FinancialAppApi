@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using FinancialAppApi.Database;
+using FinancialAppApi.Extensions;
+using FinancialAppApi.Filters;
 using FinancialAppApi.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -37,7 +39,7 @@ public sealed class CsrfProtectionMiddleware
         var hasAuthCookie = request.Cookies.TryGetValue(AuthCookieService.AuthCookieName, out var authCookie)
             && !string.IsNullOrWhiteSpace(authCookie);
 
-        if (hasAuthCookie && !SafeMethods.Contains(request.Method))
+        if (hasAuthCookie && !SafeMethods.Contains(request.Method) && !UsesPersonalToolBearer(context))
         {
             var cookieToken = request.Cookies[AuthCookieService.CsrfCookieName];
             var headerToken = request.Headers[AuthCookieService.CsrfHeaderName].ToString();
@@ -70,4 +72,12 @@ public sealed class CsrfProtectionMiddleware
 
         await _next(context);
     }
+
+    private static bool UsesPersonalToolBearer(HttpContext context) =>
+        HttpMethods.IsPost(context.Request.Method) &&
+        context.GetEndpoint()?.Metadata.GetMetadata<AllowPersonalApiTokenAttribute>()?.Access == PersonalApiAccess.RunTool &&
+        context.Request.Headers.ContainsKey("Authorization") &&
+        // The authorization filter validates this explicit bearer and never falls back to the cookie.
+        context.Request.TryGetBearerToken(out var token) == BearerTokenResult.Ok &&
+        token.StartsWith(AllowPersonalApiTokenAttribute.Prefix, StringComparison.Ordinal);
 }

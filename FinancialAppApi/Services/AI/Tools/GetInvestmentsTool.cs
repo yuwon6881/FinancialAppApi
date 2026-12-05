@@ -45,7 +45,7 @@ public sealed class GetInvestmentsTool : IAiTool
                 : throw new AiToolArgumentException("instrumentId must be an id returned by get_investments.");
         }
 
-        var portfolio = await _portfolio.GetPortfolioAsync(range, cancellationToken);
+        var portfolio = await _portfolio.GetPortfolioAsync(range, cancellationToken, includeChart: false);
         var holdings = portfolio.Holdings
             .Where(holding => instrumentId == null || holding.InstrumentId == instrumentId)
             .OrderByDescending(holding => holding.ValueApp.HasValue)

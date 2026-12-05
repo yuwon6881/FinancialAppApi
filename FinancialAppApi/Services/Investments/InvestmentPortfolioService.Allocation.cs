@@ -4,8 +4,9 @@ namespace FinancialAppApi.Services.Investments;
 
 public sealed partial class InvestmentPortfolioService
 {
-    public Task<InvestmentPortfolioDto> GetPortfolioAsync(string range, CancellationToken cancellationToken) =>
-        BuildPortfolioAsync(range, includeChart: true, cancellationToken);
+    public Task<InvestmentPortfolioDto> GetPortfolioAsync(
+        string range, CancellationToken cancellationToken, bool includeChart = true) =>
+        BuildPortfolioAsync(range, includeChart, cancellationToken);
 
     public async Task<InvestmentAllocationOverviewDto> GetAllocationAsync(CancellationToken cancellationToken) =>
         (await BuildPortfolioAsync("1m", includeChart: false, cancellationToken)).Allocation;

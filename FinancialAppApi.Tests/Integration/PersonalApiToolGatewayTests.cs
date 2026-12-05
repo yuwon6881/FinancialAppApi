@@ -159,6 +159,23 @@ public sealed class PersonalApiToolGatewayTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task AnExplicitPersonalBearerCanRunAToolWithASessionCookieAndNoCsrfHeader()
+    {
+        var session = await SeedUserAndSessionAsync();
+        using var owner = CreateAuthenticatedClient(session);
+        using var agent = await CreateTokenClientAsync(owner);
+        agent.DefaultRequestHeaders.Add("Cookie", $"auth_token={session}");
+
+        using var run = await agent.PostAsync($"{ToolsPath}/get_accounts", null);
+        Assert.Equal(HttpStatusCode.OK, run.StatusCode);
+
+        using var unknown = CreateAuthenticatedClient("fin_pat_" + new string('b', 64));
+        unknown.DefaultRequestHeaders.Add("Cookie", $"auth_token={session}");
+        using var refused = await unknown.PostAsync($"{ToolsPath}/get_accounts", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+    }
+
+    [Fact]
     public async Task MissingOrUnknownCredentials_AreUnauthorized()
     {
         using var anonymous = CreateClient();
