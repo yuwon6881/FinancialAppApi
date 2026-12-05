@@ -6,7 +6,27 @@ using FinancialAppApi.Diagnostics;
 
 namespace FinancialAppApi.Services.AI.Tools;
 
-public sealed record AiToolExecution(string ToolName, string Label, string Output, bool Succeeded, bool Truncated, bool Approximate);
+// Why a call failed, so a caller that is not a model (the personal API tool gateway) can pick an
+// HTTP status without parsing the model-readable message.
+public enum AiToolFailureKind
+{
+    None,
+    UnknownTool,
+    InvalidArguments,
+    TooLarge,
+    BudgetExhausted,
+    Hidden,
+    ServerError
+}
+
+public sealed record AiToolExecution(
+    string ToolName,
+    string Label,
+    string Output,
+    bool Succeeded,
+    bool Truncated,
+    bool Approximate,
+    AiToolFailureKind FailureKind = AiToolFailureKind.None);
 
 // Runs one model-requested call. Every failure becomes a model-readable error result rather than
 // an exception, so a bad argument or an exhausted budget costs one round, never the whole turn.
@@ -40,7 +60,8 @@ public sealed class AiToolExecutor
         if (tool == null)
         {
             return Failure(call.Name, "Checking your data",
-                $"Unknown tool '{call.Name}'. Available tools: {string.Join(", ", _registry.Tools.Select(t => t.Name))}.");
+                $"Unknown tool '{call.Name}'. Available tools: {string.Join(", ", _registry.Tools.Select(t => t.Name))}.",
+                AiToolFailureKind.UnknownTool);
         }
 
         AiToolArgs args;
@@ -50,7 +71,7 @@ public sealed class AiToolExecutor
         }
         catch (AiToolArgumentException ex)
         {
-            return Failure(tool.Name, tool.ProgressLabel(AiToolArgs.Empty), ex.Message);
+            return Failure(tool.Name, tool.ProgressLabel(AiToolArgs.Empty), ex.Message, AiToolFailureKind.InvalidArguments);
         }
 
         var label = SafeLabel(tool, args);
@@ -62,13 +83,13 @@ public sealed class AiToolExecutor
         if (!context.Budget.TryReserveCall())
         {
             return Failure(tool.Name, label,
-                "The tool-call budget for this answer is used up. Answer from the results you already have and say what is missing.");
+                "The tool-call budget for this answer is used up. Answer from the results you already have and say what is missing.", AiToolFailureKind.BudgetExhausted);
         }
 
         if (context.SensitiveMode && tool.Sensitivity == AiToolSensitivity.HiddenWhenSensitive)
         {
             return Remember(cacheKey, Failure(tool.Name, label,
-                "Hidden by sensitive mode. Tell the user to unhide balances to see this."));
+                "Hidden by sensitive mode. Tell the user to unhide balances to see this.", AiToolFailureKind.Hidden));
         }
 
         using var activity = Telemetry.ActivitySource.StartActivity("AiTool.Execute");
@@ -81,12 +102,14 @@ public sealed class AiToolExecutor
         }
         catch (AiToolArgumentException ex)
         {
-            return Remember(cacheKey, Failure(tool.Name, label, ex.Message));
+            return Remember(cacheKey, Failure(tool.Name, label, ex.Message, AiToolFailureKind.InvalidArguments));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "AI tool {Tool} failed.", tool.Name);
-            return Failure(tool.Name, label, "This lookup failed on the server. Do not guess the answer; tell the user it could not be checked.");
+            return Failure(tool.Name, label,
+                "This lookup failed on the server. Do not guess the answer; tell the user it could not be checked.",
+                AiToolFailureKind.ServerError);
         }
 
         var data = JsonSerializer.SerializeToNode(result.Data, SerializerOptions);
@@ -95,7 +118,7 @@ public sealed class AiToolExecutor
         if (context.SensitiveMode && tool.Sensitivity == AiToolSensitivity.HiddenWhenSensitive)
         {
             return Remember(CacheKey(), Failure(tool.Name, label,
-                "Hidden by sensitive mode. Tell the user to unhide balances to see this."));
+                "Hidden by sensitive mode. Tell the user to unhide balances to see this.", AiToolFailureKind.Hidden));
         }
         if (context.SensitiveMode) AiSensitiveMasker.Mask(data, tool.AmountProperties);
 
@@ -117,7 +140,7 @@ public sealed class AiToolExecutor
         if (!context.Budget.TryConsumeCharacters(output.Length))
         {
             return Failure(tool.Name, label,
-                "That result was too large to use. Narrow the request (a shorter date range, a smaller limit, or a specific search) and try again.");
+                "That result was too large to use. Narrow the request (a shorter date range, a smaller limit, or a specific search) and try again.", AiToolFailureKind.TooLarge);
         }
 
         return Remember(CacheKey(), new AiToolExecution(tool.Name, label, output, true, result.Truncated, result.Approximate));
@@ -141,6 +164,7 @@ public sealed class AiToolExecutor
         }
     }
 
-    private static AiToolExecution Failure(string toolName, string label, string message) =>
-        new(toolName, label, new JsonObject { ["ok"] = false, ["error"] = message }.ToJsonString(), false, false, false);
+    private static AiToolExecution Failure(
+        string toolName, string label, string message, AiToolFailureKind kind) =>
+        new(toolName, label, new JsonObject { ["ok"] = false, ["error"] = message }.ToJsonString(), false, false, false, kind);
 }

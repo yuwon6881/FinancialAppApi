@@ -1,0 +1,395 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "analyze_transactions",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "anomalies",
+              "duplicates",
+              "review"
+            ]
+          },
+          "cycleKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 6
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ]
+      }
+    },
+    {
+      "name": "compare_cycles",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cycleKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 12
+          },
+          "lastN": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 12
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "forecast_cash_flow",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cycles": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "incomePerCycle": {
+            "type": "number",
+            "minimum": 0
+          },
+          "everydaySpendingPerCycle": {
+            "type": "number",
+            "minimum": 0
+          },
+          "whatIfs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "bucket": {
+                  "type": "string",
+                  "enum": [
+                    "Essentials",
+                    "Growth",
+                    "Stability",
+                    "Rewards"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "date",
+                "amount",
+                "label"
+              ]
+            },
+            "maxItems": 50
+          },
+          "skipBills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "forecast_ledger_balance",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ledgerCategory": {
+            "type": "string",
+            "enum": [
+              "Essentials",
+              "Growth",
+              "Stability",
+              "Rewards"
+            ]
+          },
+          "targetAmount": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ledgerCategory",
+          "targetAmount"
+        ]
+      }
+    },
+    {
+      "name": "get_accounts",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_budget_plan",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "extraWithdrawal": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_category_limits",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cycleKey": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_cycle_summary",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cycleKey": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_goals_and_rewards",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "rewardName": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_investments",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "range": {
+            "type": "string",
+            "enum": [
+              "1m",
+              "3m",
+              "6m",
+              "1y",
+              "3y",
+              "5y",
+              "all"
+            ]
+          },
+          "instrumentId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_loans",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "loanId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_purchase_pattern",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ]
+      }
+    },
+    {
+      "name": "get_recurring",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "all",
+              "active",
+              "paused"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_spending_breakdown",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "groupBy": {
+            "type": "string",
+            "enum": [
+              "category",
+              "ledgerCategory",
+              "merchant",
+              "account",
+              "weekday",
+              "day"
+            ]
+          },
+          "txType": {
+            "type": "string",
+            "enum": [
+              "outflow",
+              "inflow",
+              "income"
+            ]
+          },
+          "cycleKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 12
+          },
+          "startDate": {
+            "type": "string"
+          },
+          "endDate": {
+            "type": "string"
+          },
+          "top": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 25
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_transactions",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "startDate": {
+            "type": "string"
+          },
+          "endDate": {
+            "type": "string"
+          },
+          "cycleKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 12
+          },
+          "category": {
+            "type": "string"
+          },
+          "ledgerCategory": {
+            "type": "string",
+            "enum": [
+              "Essentials",
+              "Growth",
+              "Stability",
+              "Rewards",
+              "Income"
+            ]
+          },
+          "txType": {
+            "type": "string",
+            "enum": [
+              "outflow",
+              "inflow",
+              "income",
+              "transfer"
+            ]
+          },
+          "minAmount": {
+            "type": "number",
+            "minimum": 0
+          },
+          "maxAmount": {
+            "type": "number",
+            "minimum": 0
+          },
+          "accountId": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "newest",
+              "oldest",
+              "largest",
+              "smallest"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "contains",
+              "whole-word"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

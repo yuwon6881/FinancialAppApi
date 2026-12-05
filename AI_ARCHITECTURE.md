@@ -60,3 +60,15 @@ Conversation memory is server-owned once a client sends a `clientTurnId`. Prior 
 - the round limit stops a turn;
 - the stream's `done` event is authoritative and the fallback path works;
 - retention prunes aged and abandoned turns.
+
+## Relationship to personal API tokens
+
+Personal API tokens (SEC-19) are a separate surface from Ask AI tools. The in-app model loop calls tools directly; token routes are ordinary controller actions opted in with `[AllowPersonalApiToken]`. `/api/ai/*` carries no token marker, so a token cannot reach the assistant. A token can still run the read-only tools themselves through a gateway: `GET /api/personal-api/tools` lists the allowlisted tools and `POST /api/personal-api/tools/{name}` runs one (token only; a browser session gets 403).
+
+- Parity comes from shared services, not a shared adapter. Where a tool and a route call the same service (accounts, portfolio, loans, forecast, savings goals), their figures agree; where a tool owns its own query or shaping (budget plan, category limits, goals and rewards, recurring, spending breakdown), they can drift. Put new calculation in a service both can call, not in a tool class.
+- The gateway (`PersonalApiToolGateway`, allowlist in `PersonalApiToolAllowlist`) runs one tool per request through the same `AiToolExecutor`, with a fresh context from `AiToolContextFactory.CreateForPersonalTokenAsync`: never sensitive (its refresh delegate never turns sensitive mode on, so hidden-when-sensitive tools such as forecasts and investments still run), a one-call, 100,000-character budget, cycle day and currency from settings with defaults and no settings row ever created, and evidence discarded. Failures use `AiToolFailureKind` to become 404, 400, 422 or 500 with a `{ message }` body. Every registered tool must be allowed or excluded with a reason (a test enforces it), and a golden file pins each exposed tool name and parameter schema; descriptions can be tuned freely.
+- Tools never mutate, and the gateway only runs them. Token writes (investment activity) stay ordinary controller actions with their own grant, idempotency, lock and audit trail.
+- Tool results record ids in `AiToolContext.Evidence`, which gates proposed actions. That side effect stays in the tool layer when logic moves into a service.
+- Tokens ignore sensitive mode by design (`ObfuscationHelper.ReadableAmounts` stays active for tool runs too); the in-app tools mask by property name. A new money property needs an `AmountProperties` entry on every tool that emits it.
+
+The tool-by-route inventory, known drift and the alignment plan live in the workspace `PERSONAL_API_TOOL_ALIGNMENT_PLAN.md`.

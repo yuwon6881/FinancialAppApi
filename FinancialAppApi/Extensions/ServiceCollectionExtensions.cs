@@ -290,6 +290,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<Services.AI.AiUsageMeter>();
         services.AddScoped<Services.AI.Tools.AiToolRegistry>();
         services.AddScoped<Services.AI.Tools.AiToolExecutor>();
+        services.AddScoped<Services.AI.PersonalApiToolGateway>();
         services.AddSingleton<ReceiptScanQueue>();
         services.AddHostedService<ReceiptScanBackgroundService>();
         services.AddHostedService<ReceiptScanCleanupBackgroundService>();

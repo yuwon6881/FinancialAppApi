@@ -29,6 +29,23 @@ public sealed class AiToolContextFactory
             ReadSensitiveSettingAsync);
     }
 
+    // A personal API token ignores the app's privacy setting by owner decision, so this context is
+    // never sensitive and its refresh delegate never turns sensitive mode on (the default delegate
+    // would re-read HideSensitive and hide forecasts and investments from the token). Cycle day and
+    // currency still follow the settings; with no settings row the defaults apply and, unlike the
+    // dashboard reads, nothing is created.
+    public async Task<AiToolContext> CreateForPersonalTokenAsync(CancellationToken cancellationToken)
+    {
+        var setting = await _context.FinancialSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
+        return new AiToolContext(
+            sensitiveMode: false,
+            setting?.CycleDay ?? FinancialConstants.DefaultCycleDay,
+            setting?.Currency ?? "USD",
+            _clock.Today,
+            _ => Task.FromResult(false),
+            new AiTurnBudget(maxToolCalls: 1, maxResultCharacters: 100_000, maxCharactersPerResult: 100_000));
+    }
+
     private async Task<bool> ReadSensitiveSettingAsync(CancellationToken cancellationToken) =>
         await _context.FinancialSettings.AsNoTracking().Select(setting => (bool?)setting.HideSensitive).FirstOrDefaultAsync(cancellationToken) ?? true;
 }

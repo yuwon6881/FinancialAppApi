@@ -12,6 +12,8 @@ public enum PersonalApiAccess
 {
     Read,
     SimulateForecast,
+    // POST /api/personal-api/tools/{name}: run one allowlisted read-only Ask AI tool.
+    RunTool,
     // Add, correct, or delete investment activity; requires the token's CanAddInvestmentActivity grant.
     WriteInvestmentActivity
 }
@@ -56,7 +58,7 @@ public sealed class AllowPersonalApiTokenAttribute(PersonalApiAccess access = Pe
         var allowed = grant?.Access switch
         {
             PersonalApiAccess.Read => HttpMethods.IsGet(http.Request.Method),
-            PersonalApiAccess.SimulateForecast => HttpMethods.IsPost(http.Request.Method),
+            PersonalApiAccess.SimulateForecast or PersonalApiAccess.RunTool => HttpMethods.IsPost(http.Request.Method),
             PersonalApiAccess.WriteInvestmentActivity => token.CanAddInvestmentActivity &&
                 (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method) ||
                  HttpMethods.IsDelete(http.Request.Method)),
@@ -85,7 +87,8 @@ public sealed class AllowPersonalApiTokenAttribute(PersonalApiAccess access = Pe
                 .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.LastUsedAt, now), ct);
         }
 
-        using var amountFormat = grant?.Access == PersonalApiAccess.Read ? ObfuscationHelper.ReadableAmounts() : null;
+        // Tools call services that obfuscate amounts for the browser wire format, so a tool run needs plain amounts too.
+        using var amountFormat = grant?.Access is PersonalApiAccess.Read or PersonalApiAccess.RunTool ? ObfuscationHelper.ReadableAmounts() : null;
         var result = await next();
         if (grant?.Access != PersonalApiAccess.WriteInvestmentActivity) return;
         var logger = http.RequestServices.GetRequiredService<ILogger<AllowPersonalApiTokenAttribute>>();
