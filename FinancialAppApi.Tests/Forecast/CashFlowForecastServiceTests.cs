@@ -194,6 +194,137 @@ public sealed class CashFlowForecastServiceTests
         Assert.Equal(before, context.ChangeTracker.Entries().Count());
     }
 
+    private static void AddLoan(AppDbContext context, string interestMethod, decimal principal, decimal rate, int term, decimal billAmount)
+    {
+        context.RecurringPayments.Add(new RecurringPayment
+        {
+            Id = "loan-bill",
+            UserId = TestHelpers.DefaultUserId,
+            Name = "Car loan",
+            Amount = billAmount,
+            Frequency = "Monthly",
+            Category = "Transport",
+            LedgerCategory = "Essentials",
+            AccountId = TestHelpers.AccountIdFor("Essentials"),
+            DueDate = 1,
+            StartDate = "2026-11-01",
+            Active = true,
+        });
+        context.Loans.Add(new Loan
+        {
+            Id = "loan",
+            UserId = TestHelpers.DefaultUserId,
+            Name = "Car loan",
+            RecurringPaymentId = "loan-bill",
+            OpeningPrincipal = principal,
+            TrackingStartDate = new DateOnly(2026, 11, 1),
+            AnnualRatePercent = rate,
+            TermPeriods = term,
+            InterestMethod = interestMethod,
+            ScheduleStatus = LoanScheduleStatus.Complete,
+            ScheduleFrequency = "Monthly",
+            ScheduleDueDay = 1,
+            ScheduleStartDate = new DateOnly(2026, 11, 1),
+        });
+    }
+
+    private static void AddLoanPayment(AppDbContext context, DateOnly occurrence, decimal amount)
+    {
+        context.Transactions.Add(new Transaction
+        {
+            Id = $"loan-paid-{occurrence:yyyyMMdd}",
+            UserId = TestHelpers.DefaultUserId,
+            Date = occurrence.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+            PostedAt = occurrence.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+            Description = "Car loan",
+            Category = "Transport",
+            LedgerCategory = "Essentials",
+            Amount = -amount,
+            AccountId = TestHelpers.AccountIdFor("Essentials"),
+            RecurringPaymentId = "loan-bill",
+            RecurringOccurrenceDate = occurrence,
+        });
+    }
+
+    [Fact]
+    public async Task LoanInstalments_EndWithTheLoansOwnFinalPayment_AndStopOncePaidOff()
+    {
+        await using var context = Seed();
+        // 1,000 over three interest-free instalments of 333.33; paying 500 first leaves 500, so the
+        // loan ends with 166.67 on 1 January even though the bill itself has no end date.
+        AddLoan(context, LoanInterestMethod.ReducingBalance, 1000m, 0m, 3, 333.33m);
+        AddLoanPayment(context, new DateOnly(2026, 11, 1), 500m);
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context).ForecastAsync(Scenario(cycles: 4), CancellationToken.None);
+
+        var loanLines = response.Forecast.Cycles
+            .SelectMany(cycle => cycle.Lines)
+            .Where(line => line.SourceId?.StartsWith("loan-bill:", StringComparison.Ordinal) == true)
+            .ToList();
+        Assert.Equal(
+            [(new DateOnly(2026, 12, 1), -333.33m), (new DateOnly(2027, 1, 1), -166.67m)],
+            loanLines.Select(line => (line.Date, line.Amount)).ToList());
+    }
+
+    [Fact]
+    public async Task InterestOnlyLoan_ForecastsItsRemainingBalance_OnTheLastInstalment()
+    {
+        await using var context = Seed();
+        // 1,200 at 12% interest-only over three months: 12 a month, then the 1,200 itself is due.
+        AddLoan(context, LoanInterestMethod.InterestOnly, 1200m, 12m, 3, 12m);
+        AddLoanPayment(context, new DateOnly(2026, 11, 1), 12m);
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context).ForecastAsync(Scenario(cycles: 4), CancellationToken.None);
+
+        var loanLines = response.Forecast.Cycles
+            .SelectMany(cycle => cycle.Lines)
+            .Where(line => line.SourceId?.StartsWith("loan-bill:", StringComparison.Ordinal) == true)
+            .ToList();
+        Assert.Equal(
+            [
+                (new DateOnly(2026, 12, 1), -12m, "Car loan"),
+                (new DateOnly(2027, 1, 1), -12m, "Car loan"),
+                (new DateOnly(2027, 1, 1), -1200m, "Car loan final balance"),
+            ],
+            loanLines.Select(line => (line.Date, line.Amount, line.Label)).OrderBy(line => line.Date).ThenBy(line => line.Label).ToList());
+        var final = loanLines.Single(line => line.Amount == -1200m);
+        Assert.Equal(CashFlowForecastService.FinalBalanceKey("loan-bill", new DateOnly(2027, 1, 1)), final.SourceId);
+
+        // The final balance is a bill like any other: it can be skipped from the scenario.
+        var skipped = await NewService(context).ForecastAsync(
+            Scenario(cycles: 4, skipped: [final.SourceId!]), CancellationToken.None);
+        Assert.Equal(-1200m, Assert.Single(skipped.SkippedBills).Amount);
+    }
+
+    [Fact]
+    public async Task LoanWithoutACompleteSchedule_KeepsTheBillAmount()
+    {
+        await using var context = Seed();
+        AddLoan(context, LoanInterestMethod.ReducingBalance, 1000m, 0m, 3, 333.33m);
+        context.Loans.Local.Single().ScheduleStatus = LoanScheduleStatus.Incomplete;
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context).ForecastAsync(Scenario(cycles: 4), CancellationToken.None);
+
+        var loanLines = response.Forecast.Cycles.SelectMany(cycle => cycle.Lines)
+            .Where(line => line.SourceId?.StartsWith("loan-bill:", StringComparison.Ordinal) == true)
+            .ToList();
+        Assert.Equal(4, loanLines.Count);
+        Assert.All(loanLines, line => Assert.Equal(-333.33m, line.Amount));
+    }
+
+    [Theory]
+    [InlineData(-1, "Income must be zero or more.")]
+    [InlineData(100_000_001, "Income must be 100,000,000 or less.")]
+    public void Validate_NamesTheRuleAnIncomeBreaks(int income, string message)
+    {
+        Assert.Equal(message, CashFlowForecastService.Validate(new CashFlowScenario(4, income, null, [], [])));
+        Assert.Equal(message.Replace("Income", "Everyday spending"),
+            CashFlowForecastService.Validate(new CashFlowScenario(4, null, income, [], [])));
+    }
+
     [Theory]
     [InlineData(0, null, null)]
     [InlineData(13, null, null)]

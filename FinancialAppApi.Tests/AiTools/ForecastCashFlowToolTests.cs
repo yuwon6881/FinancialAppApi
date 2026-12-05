@@ -135,6 +135,29 @@ public sealed class ForecastCashFlowToolTests
     }
 
     [Fact]
+    public async Task AMoveBetweenBuckets_KeepsBothHalves_WhileIncomeReadsAsOneLine()
+    {
+        await using var db = Seed();
+
+        var data = Parse(await RunAsync(NewExecutor(new ForecastCashFlowTool(NewService(db))), Context(), "forecast_cash_flow",
+            """
+            {"cycles":1,"incomePerCycle":1000,
+             "whatIfs":[{"date":"2026-12-10","amount":-300,"bucket":"Rewards","label":"Move"},
+                        {"date":"2026-12-10","amount":300,"bucket":"Essentials","label":"Move"}]}
+            """)).GetProperty("data");
+
+        var lines = data.GetProperty("cycles")[1].GetProperty("lines").EnumerateArray().ToList();
+        var move = lines.Where(line => line.GetProperty("label").GetString() == "Move")
+            .Select(line => (line.GetProperty("bucket").GetString(), line.GetProperty("amount").GetDecimal()))
+            .OrderBy(line => line.Item2)
+            .ToList();
+        Assert.Equal([("Rewards", -300m), ("Essentials", 300m)], move);
+        var income = Assert.Single(lines, line => line.GetProperty("label").GetString() == "Income");
+        Assert.Equal("Split across buckets", income.GetProperty("bucket").GetString());
+        Assert.Equal(1000m, income.GetProperty("amount").GetDecimal());
+    }
+
+    [Fact]
     public async Task OutOfRangeScenario_IsACorrectableArgumentError()
     {
         await using var db = Seed();

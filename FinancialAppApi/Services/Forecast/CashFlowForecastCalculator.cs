@@ -52,7 +52,16 @@ public sealed record CashFlowForecastInput(
     decimal? EverydaySpendingPerCycle,
     IReadOnlyList<ForecastItem> Items);
 
-public sealed record ForecastLine(DateOnly Date, string Label, string? Bucket, decimal Amount, string Kind, string? SourceId);
+public sealed record ForecastLine(
+    DateOnly Date,
+    string Label,
+    string? Bucket,
+    decimal Amount,
+    string Kind,
+    string? SourceId,
+    // Shared by the per-bucket shares of one income split, so a reader can show the split as a
+    // single movement; null on every other line. Name and date alone cannot tell a split from two moves.
+    string? IncomeGroup = null);
 
 public sealed record ForecastCycle(
     DateOnly Start,
@@ -93,6 +102,7 @@ public static class CashFlowForecastCalculator
             bucket => MoneyRounding.RoundMoney(input.OpeningBalances.GetValueOrDefault(bucket)));
         var cycles = new List<ForecastCycle>(input.Periods.Count);
         DateOnly? reachedOn = null;
+        var incomeSplits = 0;
         var targetSet = input.StabilityTarget > 0m;
         var reachedBeforeStart = targetSet && balances[ForecastBuckets.Stability] >= input.StabilityTarget;
 
@@ -112,13 +122,13 @@ public static class CashFlowForecastCalculator
                 }
             }
 
-            void Apply(DateOnly date, string label, string bucket, decimal amount, string kind, string? sourceId)
+            void Apply(DateOnly date, string label, string bucket, decimal amount, string kind, string? sourceId, string? incomeGroup = null)
             {
                 amount = MoneyRounding.RoundMoney(amount);
                 if (amount == 0m) return;
                 balances[bucket] += amount;
                 if (amount > 0m) moneyIn[bucket] += amount; else moneyOut[bucket] += -amount;
-                lines.Add(new ForecastLine(date, label, bucket, amount, kind, sourceId));
+                lines.Add(new ForecastLine(date, label, bucket, amount, kind, sourceId, incomeGroup));
                 if (targetSet && !reachedBeforeStart && reachedOn is null
                     && balances[ForecastBuckets.Stability] >= input.StabilityTarget)
                 {
@@ -141,9 +151,10 @@ public static class CashFlowForecastCalculator
                     0m);
                 var cents = IncomeSplitPlanner.AllocateCents(decimal.ToInt64(amount * 100m),
                     [split.Essentials, split.Growth, split.Stability, split.Rewards]);
+                var group = $"income-{++incomeSplits}";
                 for (var index = 0; index < cents.Length; index++)
                 {
-                    Apply(date, label, ForecastBuckets.All[index], cents[index] / 100m, kind, sourceId);
+                    Apply(date, label, ForecastBuckets.All[index], cents[index] / 100m, kind, sourceId, group);
                 }
             }
 

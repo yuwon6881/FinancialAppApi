@@ -125,17 +125,34 @@ public sealed class ForecastCashFlowTool(CashFlowForecastService forecast) : IAi
     }
 
     // Income is split into one line per bucket; the model needs the movement, not its four shares.
-    private static List<ForecastLine> Collapse(IReadOnlyList<ForecastLine> lines) =>
-        lines
-            .GroupBy(line => (line.Date, line.Label, line.Kind, line.SourceId))
-            .Select(group =>
+    // Only a split's own shares combine: two halves of a move share a name and date but must stay
+    // apart, or they would cancel into a zero line with no bucket.
+    private static List<ForecastLine> Collapse(IReadOnlyList<ForecastLine> lines)
+    {
+        var result = new List<ForecastLine>(lines.Count);
+        var splits = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var line in lines)
+        {
+            if (line.IncomeGroup is null)
             {
-                var buckets = group.Select(line => line.Bucket).Distinct().ToList();
-                return new ForecastLine(
-                    group.Key.Date, group.Key.Label, buckets.Count == 1 ? buckets[0] : null,
-                    group.Sum(line => line.Amount), group.Key.Kind, group.Key.SourceId);
-            })
-            .ToList();
+                result.Add(line);
+                continue;
+            }
+            if (!splits.TryGetValue(line.IncomeGroup, out var index))
+            {
+                splits[line.IncomeGroup] = result.Count;
+                result.Add(line);
+                continue;
+            }
+            var total = result[index];
+            result[index] = total with
+            {
+                Bucket = total.Bucket == line.Bucket ? total.Bucket : null,
+                Amount = total.Amount + line.Amount,
+            };
+        }
+        return result;
+    }
 
     private static string? PaymentId(string? billKey)
     {

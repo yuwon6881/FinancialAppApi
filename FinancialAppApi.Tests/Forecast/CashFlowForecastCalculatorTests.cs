@@ -115,6 +115,35 @@ public sealed class CashFlowForecastCalculatorTests
     }
 
     [Fact]
+    public void IncomeSplitLines_ShareOneGroup_AndOtherLinesHaveNone()
+    {
+        var date = new DateOnly(2027, 1, 5);
+        // Two moves under one name on one day: their halves must never read as one split income.
+        ForecastItem[] items =
+        [
+            new(date, -100m, "Rewards", "Move", ForecastItemKinds.Scenario),
+            new(date, 100m, "Essentials", "Move", ForecastItemKinds.Scenario),
+            new(date, -50m, "Rewards", "Move", ForecastItemKinds.Scenario),
+            new(date, 50m, "Essentials", "Move", ForecastItemKinds.Scenario),
+            new(date, 915m, null, "Rebate", ForecastItemKinds.Scenario),
+        ];
+
+        var result = CashFlowForecastCalculator.Project(Input(items: items));
+
+        var salary = result.Cycles[1].Lines.Where(line => line.Label == "Income").ToList();
+        Assert.True(salary.Count > 1);
+        Assert.Single(salary.Select(line => line.IncomeGroup).Distinct());
+        Assert.NotNull(salary[0].IncomeGroup);
+
+        var january = result.Cycles[2].Lines;
+        Assert.All(january.Where(line => line.Label == "Move"), line => Assert.Null(line.IncomeGroup));
+        var rebate = january.Where(line => line.Label == "Rebate").ToList();
+        Assert.Single(rebate.Select(line => line.IncomeGroup).Distinct());
+        Assert.NotNull(rebate[0].IncomeGroup);
+        Assert.NotEqual(salary[0].IncomeGroup, rebate[0].IncomeGroup);
+    }
+
+    [Fact]
     public void EverydaySpending_ComesOutOfEssentials_InFutureCyclesOnly()
     {
         var result = CashFlowForecastCalculator.Project(Input(everyday: 600m));

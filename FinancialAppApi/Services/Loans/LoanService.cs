@@ -79,6 +79,23 @@ public sealed class LoanService
         return (await BuildViewsAsync([loan], previewScheduleLength: null, cancellationToken)).Single();
     }
 
+    /// <summary>The loans behind these bills, each with its whole future schedule, keyed by bill.</summary>
+    public async Task<IReadOnlyDictionary<string, LoanView>> GetLoansForBillsAsync(
+        IReadOnlyCollection<string> paymentIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (paymentIds.Count == 0) return new Dictionary<string, LoanView>(StringComparer.Ordinal);
+        var loans = await _context.Loans
+            .AsNoTracking()
+            .Where(loan => paymentIds.Contains(loan.RecurringPaymentId))
+            .OrderBy(loan => loan.Id)
+            .ToListAsync(cancellationToken);
+        if (loans.Count == 0) return new Dictionary<string, LoanView>(StringComparer.Ordinal);
+        return (await BuildViewsAsync(loans, previewScheduleLength: null, cancellationToken))
+            .GroupBy(view => view.Loan.RecurringPaymentId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+    }
+
     public async Task<LoanResult> CreateLoanAsync(
         Loan loan,
         CancellationToken cancellationToken = default)

@@ -1,6 +1,7 @@
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.Accounts;
+using FinancialAppApi.Services.Loans;
 using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Services.Forecast;
@@ -34,7 +35,8 @@ public sealed class CashFlowForecastService(
     AppDbContext context,
     LedgerAccountService accounts,
     RecurringOccurrenceService occurrences,
-    FinancialClock clock)
+    FinancialClock clock,
+    LoanService? loanService = null)
 {
     public const int MinCycles = 1;
     public const int MaxCycles = 12;
@@ -42,17 +44,24 @@ public sealed class CashFlowForecastService(
     public const int MaxSkippedBills = 200;
     public const decimal MaxAmount = 100_000_000m;
 
+    private readonly LoanService _loans = loanService ?? new LoanService(context, clock: clock);
+
     public static string BillKey(string paymentId, DateOnly date) => $"{paymentId}:{date:yyyy-MM-dd}";
+
+    /// <summary>
+    /// The balance an interest-only loan still owes after its last instalment. The suffix keeps it
+    /// apart from that instalment while the text before the last colon is still the bill's id.
+    /// </summary>
+    public static string FinalBalanceKey(string paymentId, DateOnly date) => $"{BillKey(paymentId, date)}~final";
 
     /// <summary>Returns an error message when the scenario is out of range, otherwise null.</summary>
     public static string? Validate(CashFlowScenario scenario)
     {
         if (scenario.Cycles is < MinCycles or > MaxCycles)
             return $"Choose between {MinCycles} and {MaxCycles} cycles.";
-        if (scenario.IncomePerCycle is < 0m or > MaxAmount)
-            return "Income must be zero or more.";
-        if (scenario.EverydaySpendingPerCycle is < 0m or > MaxAmount)
-            return "Everyday spending must be zero or more.";
+        var amountError = AmountError("Income", scenario.IncomePerCycle)
+            ?? AmountError("Everyday spending", scenario.EverydaySpendingPerCycle);
+        if (amountError is not null) return amountError;
         if (scenario.Items.Count > MaxItems)
             return $"Add at most {MaxItems} what-if items.";
         if (scenario.SkippedBills.Count > MaxSkippedBills)
@@ -61,8 +70,10 @@ public sealed class CashFlowForecastService(
         {
             if (string.IsNullOrWhiteSpace(item.Label) || item.Label.Trim().Length > 80)
                 return "Each what-if item needs a name of up to 80 characters.";
-            if (item.Amount == 0m || Math.Abs(item.Amount) > MaxAmount)
+            if (item.Amount == 0m)
                 return "Each what-if item needs a non-zero amount.";
+            if (Math.Abs(item.Amount) > MaxAmount)
+                return "Each what-if item must be 100,000,000 or less.";
             if (item.Bucket is null && item.Amount < 0m)
                 return "Extra income must be a positive amount.";
             if (item.Bucket is not null && ForecastBuckets.Normalize(item.Bucket) is null)
@@ -70,6 +81,13 @@ public sealed class CashFlowForecastService(
         }
         return null;
     }
+
+    private static string? AmountError(string name, decimal? amount) => amount switch
+    {
+        < 0m => $"{name} must be zero or more.",
+        > MaxAmount => $"{name} must be 100,000,000 or less.",
+        _ => null,
+    };
 
     public async Task<CashFlowForecastResponse> ForecastAsync(CashFlowScenario scenario, CancellationToken ct)
     {
@@ -131,7 +149,9 @@ public sealed class CashFlowForecastService(
     /// Every bill still to be paid between today and the horizon. Tracked occurrences supply what
     /// is still owed (a partial owes only its remainder; a resolved one owes nothing, and an
     /// overdue unresolved occurrence remains due across cycle boundaries). Untracked future dates come from the
-    /// schedule at the bill's current amount. Paused bills are left out, as in committed totals.
+    /// schedule at the bill's current amount, except that a loan's own schedule decides its last
+    /// instalment, when it is repaid, and the balance an interest-only loan owes at the end of its
+    /// term. Paused bills are left out, as in committed totals.
     /// </summary>
     private async Task<List<ForecastItem>> LoadBillsAsync(
         IReadOnlyList<LedgerAccount> ledgerAccounts,
@@ -167,10 +187,17 @@ public sealed class CashFlowForecastService(
             .GroupBy(occurrence => (occurrence.RecurringPaymentId, occurrence.OccurrenceDate))
             .ToDictionary(group => group.Key, group => group.First());
         var trackedDates = tracked.ToLookup(occurrence => occurrence.RecurringPaymentId, occurrence => occurrence.OccurrenceDate);
+        var loans = await _loans.GetLoansForBillsAsync(activeIds, ct);
 
         var items = new List<ForecastItem>();
         foreach (var payment in payments)
         {
+            string? BucketOf(string? accountId) =>
+                accountId is not null && bucketByAccount.TryGetValue(accountId, out var accountBucket)
+                    ? ForecastBuckets.Normalize(accountBucket)
+                    : ForecastBuckets.Normalize(payment.LedgerCategory);
+
+            var loan = loans.TryGetValue(payment.Id, out var loanView) ? LoanBillSchedule.From(loanView) : null;
             var dates = occurrences
                 .GetOccurrencesInRange(payment, today.ToDateTime(TimeOnly.MinValue), horizonEnd.ToDateTime(TimeOnly.MinValue), cycleDay)
                 .Select(DateOnly.FromDateTime)
@@ -188,13 +215,11 @@ public sealed class CashFlowForecastService(
                 }
                 else
                 {
-                    owed = Math.Abs(payment.Amount);
+                    owed = loan?.Owed(date, Math.Abs(payment.Amount)) ?? Math.Abs(payment.Amount);
                 }
                 if (owed <= 0m) continue;
 
-                var bucket = accountId is not null && bucketByAccount.TryGetValue(accountId, out var accountBucket)
-                    ? ForecastBuckets.Normalize(accountBucket)
-                    : ForecastBuckets.Normalize(payment.LedgerCategory);
+                var bucket = BucketOf(accountId);
                 if (bucket is null) continue;
 
                 // An overdue bill is still owed now, so it lands on the first forecast day.
@@ -205,6 +230,17 @@ public sealed class CashFlowForecastService(
                     payment.Name,
                     ForecastItemKinds.Bill,
                     BillKey(payment.Id, date)));
+            }
+
+            if (loan?.FinalBalance() is { } final && final.Date <= horizonEnd && BucketOf(payment.AccountId) is { } finalBucket)
+            {
+                items.Add(new ForecastItem(
+                    final.Date < today ? today : final.Date,
+                    -final.Amount,
+                    finalBucket,
+                    $"{payment.Name} final balance",
+                    ForecastItemKinds.Bill,
+                    FinalBalanceKey(payment.Id, final.Date)));
             }
         }
         return items;
