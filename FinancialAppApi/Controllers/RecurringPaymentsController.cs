@@ -45,12 +45,17 @@ public class RecurringPaymentsController : ControllerBase
     {
         var list = await recurringPaymentService.GetRecurringPaymentsAsync(cancellationToken);
         var nextUnpaid = await payEarlyService.GetNextUnpaidOccurrencesAsync(list, cancellationToken);
+        var recent = list.Any(x => x.AmountMode != RecurringPaymentAmountMode.Fixed)
+            ? await recurringPaymentService.RecentAsync(cancellationToken) : null;
         var result = new List<RecurringPaymentDto>(list.Count);
         foreach (var payment in list)
         {
             var dto = MapToDto(payment);
             if (nextUnpaid.TryGetValue(payment.Id, out var occurrence))
                 dto.NextDueDate = occurrence.ToString("yyyy-MM-dd");
+            if (payment.AmountMode != RecurringPaymentAmountMode.Fixed)
+                dto.RecentBills = recent![payment.Id]
+                    .ToDictionary(x => x.Date.ToString("yyyy-MM-dd"), x => ObfuscationHelper.Obfuscate(x.Amount));
             result.Add(dto);
         }
         return result;
@@ -68,6 +73,8 @@ public class RecurringPaymentsController : ControllerBase
         {
             return BadRequest(new { message = "Amount must be a valid non-zero value." });
         }
+        if (!RecurringPaymentAmountMode.IsSupported(dto.AmountMode))
+            return BadRequest(new { message = "Choose a supported billing amount." });
         var roundedAmount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
         if (Math.Abs(roundedAmount) > FinancialConstants.MaxMoneyAmount)
         {
@@ -82,6 +89,7 @@ public class RecurringPaymentsController : ControllerBase
         {
             Id = string.IsNullOrWhiteSpace(dto.Id) ? $"rec-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}" : dto.Id,
             Name = dto.Name,
+            AmountMode = dto.AmountMode,
             Amount = roundedAmount,
             Frequency = frequency,
             Category = dto.Category,
@@ -142,6 +150,8 @@ public class RecurringPaymentsController : ControllerBase
         {
             return BadRequest(new { message = "Amount must be a valid non-zero value." });
         }
+        if (!RecurringPaymentAmountMode.IsSupported(dto.AmountMode))
+            return BadRequest(new { message = "Choose a supported billing amount." });
         var roundedAmount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
         if (Math.Abs(roundedAmount) > FinancialConstants.MaxMoneyAmount)
         {
@@ -156,6 +166,7 @@ public class RecurringPaymentsController : ControllerBase
         {
             Id = dto.Id,
             Name = dto.Name,
+            AmountMode = dto.AmountMode,
             Amount = roundedAmount,
             Frequency = frequency,
             Category = dto.Category,
@@ -315,7 +326,7 @@ public class RecurringPaymentsController : ControllerBase
             dto.TransactionId,
             dto.PostedAt,
             dto.AccountId,
-            requestedAmount);
+            requestedAmount, dto.ConfirmVariable);
         return result.Status switch
         {
             RecurringSettlementStatus.NotFound => NotFound(),
@@ -356,6 +367,7 @@ public class RecurringPaymentsController : ControllerBase
     {
         Id = rp.Id,
         Name = rp.Name,
+        AmountMode = rp.AmountMode,
         Amount = ObfuscationHelper.Obfuscate(rp.Amount),
         Frequency = rp.Frequency,
         Category = rp.Category,
@@ -387,6 +399,7 @@ public class RecurringPaymentsController : ControllerBase
         LinkedLoanName = linkedLoanName,
         Id = rp.Id,
         Name = rp.Name,
+        AmountMode = rp.AmountMode,
         Amount = ObfuscationHelper.Obfuscate(rp.Amount),
         Frequency = rp.Frequency,
         Category = rp.Category,
@@ -459,6 +472,7 @@ public class PayEarlyRequestDto
 
 public class RecurringOccurrenceSettlementDto
 {
+    public bool ConfirmVariable { get; set; }
     public string Status { get; set; } = string.Empty;
     public string? Amount { get; set; }
     public string? PaidDate { get; set; }
@@ -470,6 +484,8 @@ public class RecurringOccurrenceSettlementDto
 
 public class RecurringPaymentDto
 {
+    public string AmountMode { get; set; } = RecurringPaymentAmountMode.Fixed;
+    public Dictionary<string, string>? RecentBills { get; set; }
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Amount { get; set; } = string.Empty;

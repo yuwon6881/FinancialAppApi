@@ -405,15 +405,20 @@ public sealed class LoanService
         CancellationToken cancellationToken,
         bool allowMissingExistingLink = false)
     {
-        var paymentExists = await _context.RecurringPayments
+        var amountMode = await _context.RecurringPayments
             .AsNoTracking()
-            .AnyAsync(payment => payment.Id == recurringPaymentId, cancellationToken);
-        if (!paymentExists && !allowMissingExistingLink)
+            .Where(payment => payment.Id == recurringPaymentId)
+            .Select(payment => payment.AmountMode)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (amountMode is null && !allowMissingExistingLink)
         {
             return new LoanResult(
                 LoanMutationStatus.RecurringPaymentNotFound,
                 Message: "Choose an existing recurring bill for this loan.");
         }
+        // A variable bill re-estimates its amount, but the loan replays against that amount.
+        if (amountMode is not null && amountMode != RecurringPaymentAmountMode.Fixed)
+            return Invalid("Loan payments follow their repayment schedule. Set this bill to a fixed amount first.");
 
         var linked = await _context.Loans
             .AsNoTracking()

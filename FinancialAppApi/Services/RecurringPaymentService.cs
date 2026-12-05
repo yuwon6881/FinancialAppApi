@@ -91,7 +91,10 @@ public sealed record RecurringPaymentProjection(
     string PaymentMode,
     string? LinkedLoanId,
     string? LinkedLoanName,
-    string AccountId = "");
+    string AccountId = "",
+    string AmountMode = RecurringPaymentAmountMode.Fixed);
+
+public sealed record BillSample(DateOnly Date, decimal Amount);
 
 public enum DeleteRecurringPaymentStatus
 {
@@ -133,6 +136,19 @@ public class RecurringPaymentService
             _clock);
     }
 
+    public async Task<ILookup<string, BillSample>> RecentAsync(CancellationToken token)
+    {
+        var rows = await _context.RecurringPayments.AsNoTracking()
+            .Where(p => p.AmountMode != RecurringPaymentAmountMode.Fixed)
+            .SelectMany(p => _context.RecurringPaymentOccurrences
+                .Where(x => x.RecurringPaymentId == p.Id && x.Status == RecurringOccurrenceStatus.Paid && x.ScheduledAmount > 0)
+                .OrderByDescending(x => x.OccurrenceDate).Take(3))
+            .Select(x => new { x.RecurringPaymentId, x.OccurrenceDate, x.ScheduledAmount })
+            .ToListAsync(token);
+        return rows.ToLookup(x => x.RecurringPaymentId,
+            x => new BillSample(x.OccurrenceDate, x.ScheduledAmount!.Value));
+    }
+
     public async Task<List<RecurringPaymentProjection>> GetRecurringPaymentsAsync(CancellationToken cancellationToken = default)
     {
         // Read-only: results are mapped to DTOs by the controller and never mutated, so skip
@@ -163,7 +179,7 @@ public class RecurringPaymentService
                 payment.PaymentMode,
                 linkedLoan == null ? null : linkedLoan.Id,
                 linkedLoan == null ? null : linkedLoan.Name,
-                payment.AccountId))
+                payment.AccountId, payment.AmountMode))
             .ToListAsync(cancellationToken);
     }
 
@@ -306,6 +322,9 @@ public class RecurringPaymentService
             .FirstOrDefaultAsync(loan => loan.RecurringPaymentId == id, cancellationToken);
         if (linkedLoan != null)
         {
+            if (updated.AmountMode != RecurringPaymentAmountMode.Fixed)
+                return new UpdateRecurringPaymentResult(UpdateRecurringPaymentStatus.InvalidLoanTerm,
+                    Message: "Loan payments follow their repayment schedule.");
             if (!string.IsNullOrWhiteSpace(updated.EndDate))
             {
                 if (!DateOnly.TryParseExact(updated.EndDate, "yyyy-MM-dd", out var endDate)
@@ -329,7 +348,9 @@ public class RecurringPaymentService
         if (!wasActive && updated.Active) existing.OccurrenceTrackingStartDate = _clock.Today;
 
         existing.Name = updated.Name;
+        existing.AmountMode = updated.AmountMode;
         existing.Amount = updated.Amount;
+        await VariableBills.RefreshAsync(_context, existing, cancellationToken);
         existing.Frequency = updated.Frequency;
         existing.Category = updated.Category;
         existing.LedgerCategory = updated.LedgerCategory;

@@ -1748,6 +1748,11 @@ namespace FinancialAppApi.Migrations
                     b.Property<decimal>("Amount")
                         .HasColumnType("numeric(12,2)");
 
+                    b.Property<string>("AmountMode")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<string>("Category")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -1815,6 +1820,8 @@ namespace FinancialAppApi.Migrations
                     b.ToTable("RecurringPayments", t =>
                         {
                             t.HasCheckConstraint("ck_recurringpayments_amount_nonzero", "\"Amount\" <> 0");
+
+                            t.HasCheckConstraint("ck_recurringpayments_amountmode", "\"AmountMode\" IN ('Fixed', 'Manual', 'Last', 'Average')");
 
                             t.HasCheckConstraint("ck_recurringpayments_paymentmode", "\"PaymentMode\" IN ('AutoDeduct', 'Manual')");
 

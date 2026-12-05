@@ -125,6 +125,7 @@ public partial class AppDbContext
                 t.HasCheckConstraint("ck_recurringpayments_amount_nonzero", "\"Amount\" <> 0");
                 t.HasCheckConstraint("ck_recurringpayments_pushremindermode", "\"PushReminderMode\" IN ('Once', 'Daily')");
                 t.HasCheckConstraint("ck_recurringpayments_pushreminderleaddays", "\"PushReminderLeadDays\" IN (1, 2, 3, 7)");
+                t.HasCheckConstraint("ck_recurringpayments_amountmode", "\"AmountMode\" IN ('Fixed', 'Manual', 'Last', 'Average')");
                 t.HasCheckConstraint("ck_recurringpayments_paymentmode", "\"PaymentMode\" IN ('AutoDeduct', 'Manual')");
             });
         });

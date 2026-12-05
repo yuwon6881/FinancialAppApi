@@ -88,6 +88,26 @@ public sealed class LoanServiceTests
         Assert.Equal(LoanMutationStatus.RecurringPaymentAlreadyLinked, result.Status);
     }
 
+    [Theory]
+    [InlineData(RecurringPaymentAmountMode.Manual)]
+    [InlineData(RecurringPaymentAmountMode.Last)]
+    [InlineData(RecurringPaymentAmountMode.Average)]
+    public async Task CreateLoanAsync_RejectsAVariableBill(string amountMode)
+    {
+        // A variable bill re-estimates its amount from paid history, but a loan's bill amount is
+        // its replay threshold, so loan schedules stay fixed (LOAN-16).
+        await using var context = TestHelpers.NewInMemoryContext();
+        var payment = NewPayment();
+        payment.AmountMode = amountMode;
+        context.RecurringPayments.Add(payment);
+        await context.SaveChangesAsync();
+
+        var result = await new LoanService(context).CreateLoanAsync(NewLoan());
+
+        Assert.Equal(LoanMutationStatus.Invalid, result.Status);
+        Assert.Empty(context.Loans);
+    }
+
     [Fact]
     public async Task CreateLoanAsync_CapturesTheBillCadence()
     {

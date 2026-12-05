@@ -146,6 +146,21 @@ public partial class TransactionPersistenceService
         await _cycleBalanceService.InvalidateFromAsync(year, monthIndex, cancellationToken);
     }
 
+    private async Task SaveWithBillEstimatesAsync(CancellationToken token)
+    {
+        // Read the new paid history inside the ledger transaction, including reversals.
+        var ids = _context.ChangeTracker.Entries<RecurringPaymentOccurrence>()
+            .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .Select(e => e.Entity.RecurringPaymentId).Distinct().ToArray();
+        await _context.SaveChangesAsync(token);
+        if (ids.Length == 0) return;
+        var bills = await _context.RecurringPayments
+            .Where(x => ids.Contains(x.Id) && x.AmountMode != RecurringPaymentAmountMode.Fixed).ToListAsync(token);
+        foreach (var bill in bills)
+            await VariableBills.RefreshAsync(_context, bill, token);
+        if (bills.Count != 0) await _context.SaveChangesAsync(token);
+    }
+
     private async Task SaveAndInvalidateCycleBalancesAsync(
         DateTime earliestAffectedDate,
         CancellationToken cancellationToken)
@@ -157,7 +172,7 @@ public partial class TransactionPersistenceService
         if (_context.Database.CurrentTransaction is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await _context.SaveChangesAsync(cancellationToken);
+            await SaveWithBillEstimatesAsync(cancellationToken);
             await InvalidateCycleBalancesFromAsync(earliestAffectedDate, cancellationToken);
             return;
         }
@@ -167,7 +182,7 @@ public partial class TransactionPersistenceService
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
-            await _context.SaveChangesAsync(cancellationToken);
+            await SaveWithBillEstimatesAsync(cancellationToken);
             await InvalidateCycleBalancesFromAsync(earliestAffectedDate, cancellationToken);
             await dbTransaction.CommitAsync(cancellationToken);
         });

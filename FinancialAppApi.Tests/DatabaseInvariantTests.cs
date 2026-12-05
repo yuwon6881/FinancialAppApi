@@ -146,6 +146,7 @@ public class DatabaseInvariantTests
             (typeof(LedgerAccount), "ck_ledgeraccounts_bucket", "\"Bucket\" IN ('Essentials', 'Growth', 'Stability', 'Rewards')"),
             (typeof(LedgerAccount), "ck_ledgeraccounts_kind", "\"Kind\" IN ('Bank', 'EWallet', 'Cash', 'Card', 'CreditCard', 'Other')"),
             (typeof(RecurringPayment), "ck_recurringpayments_paymentmode", "\"PaymentMode\" IN ('AutoDeduct', 'Manual')"),
+            (typeof(RecurringPayment), "ck_recurringpayments_amountmode", "\"AmountMode\" IN ('Fixed', 'Manual', 'Last', 'Average')"),
             (typeof(RecurringPayment), "ck_recurringpayments_pushremindermode", "\"PushReminderMode\" IN ('Once', 'Daily')"),
             (typeof(RecurringPaymentOccurrence), "ck_recurringpaymentoccurrences_status", "\"Status\" IN ('Pending', 'PartiallyPaid', 'Paid', 'Discarded', 'SettledByLoanPayoff')"),
             (typeof(PushReminderDelivery), "ck_pushreminderdeliveries_kind", "\"Kind\" IN ('Reminder', 'Shortfall')"),

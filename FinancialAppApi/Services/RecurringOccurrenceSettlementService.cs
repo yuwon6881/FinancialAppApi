@@ -56,7 +56,7 @@ public sealed class RecurringOccurrenceSettlementService
         string? transactionId = null,
         DateTime? postedAt = null,
         string? accountId = null,
-        decimal? requestedAmount = null)
+        decimal? requestedAmount = null, bool confirmVariable = false)
     {
         if (status is not (RecurringOccurrenceStatus.Paid or RecurringOccurrenceStatus.Discarded))
         {
@@ -190,6 +190,16 @@ public sealed class RecurringOccurrenceSettlementService
                     RecurringSettlementStatus.AutomaticPayment,
                     Message: "This bill is deducted automatically, so it can't be paid ahead of time.");
             }
+        }
+
+        if (confirmVariable)
+        {
+            if (payment.AmountMode == RecurringPaymentAmountMode.Fixed || status != RecurringOccurrenceStatus.Paid ||
+                requestedAmount is null or <= 0 || await _context.Loans.AnyAsync(x => x.RecurringPaymentId == paymentId, cancellationToken))
+                return new RecurringSettlementResult(RecurringSettlementStatus.Invalid, Message: "Check the variable bill amount and try again.");
+            remainingAmount = requestedAmount.Value;
+            scheduledAmount = paidSoFar + remainingAmount;
+            occurrence.ScheduledAmount = scheduledAmount;
         }
 
         decimal amountToPay;

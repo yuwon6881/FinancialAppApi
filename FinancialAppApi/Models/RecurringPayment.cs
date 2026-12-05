@@ -16,6 +16,10 @@ public class RecurringPayment : IUserOwnedEntity
     [Required]
     public decimal Amount { get; set; }
 
+    // How the bill amount is set: as entered, or re-estimated from paid history (see VariableBills).
+    [MaxLength(16)]
+    public string AmountMode { get; set; } = RecurringPaymentAmountMode.Fixed;
+
     [Required]
     public string Frequency { get; set; } = string.Empty; // "Monthly" | "Annually"
 
@@ -87,4 +91,17 @@ public static class RecurringPaymentMode
 {
     public const string AutoDeduct = "AutoDeduct";
     public const string Manual = "Manual";
+}
+
+// Stored as a string with a database check constraint, like RecurringPaymentMode above. Fixed is
+// the amount as entered; Manual is an entered estimate the user confirms when paying; Last and
+// Average re-estimate from the last paid bill or the mean of up to three.
+public static class RecurringPaymentAmountMode
+{
+    public const string Fixed = "Fixed";
+    public const string Manual = "Manual";
+    public const string Last = "Last";
+    public const string Average = "Average";
+
+    public static bool IsSupported(string? mode) => mode is Fixed or Manual or Last or Average;
 }

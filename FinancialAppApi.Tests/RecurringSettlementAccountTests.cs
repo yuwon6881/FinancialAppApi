@@ -21,6 +21,52 @@ public sealed class RecurringSettlementAccountTests
     private static readonly DateOnly DueDate = new(2026, 8, 1);
 
     [Fact]
+    public async Task AverageUsesThreeWholeBillsIncludingEarlierPartPayments()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedAsync(context, "acc-main");
+        var bill = await context.RecurringPayments.SingleAsync();
+        bill.AmountMode = "Average";
+        for (var month = 1; month <= 3; month++)
+            context.RecurringPaymentOccurrences.Add(new RecurringPaymentOccurrence
+            {
+                Id = $"old-{month}", UserId = bill.UserId, RecurringPaymentId = bill.Id,
+                OccurrenceDate = DueDate.AddMonths(-month), ScheduledAmount = month * 100,
+                Status = RecurringOccurrenceStatus.Paid, Name = bill.Name
+            });
+        await context.SaveChangesAsync();
+        var service = CreateSettlement(context);
+        await service.SettleAsync(bill.Id, DueDate, RecurringOccurrenceStatus.Paid, DueDate,
+            "part", accountId: "acc-main", requestedAmount: 40m);
+        var result = await service.SettleAsync(bill.Id, DueDate, RecurringOccurrenceStatus.Paid, DueDate,
+            "finish", accountId: "acc-main", requestedAmount: 41m, confirmVariable: true);
+        Assert.Equal(RecurringSettlementStatus.Success, result.Status);
+        Assert.Equal(127m, Math.Abs(bill.Amount));
+        var history = await new RecurringPaymentService(context).RecentAsync(default);
+        Assert.Equal(new decimal[] { 81, 100, 200 }, history[bill.Id].OrderByDescending(x => x.Date).Select(x => x.Amount));
+    }
+
+    [Theory]
+    [InlineData(65)]
+    [InlineData(145)]
+    public async Task VariableFinalPaymentReplacesEstimate(decimal actual)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedAsync(context, "acc-main");
+        var bill = await context.RecurringPayments.SingleAsync();
+        bill.AmountMode = "Last";
+        await context.SaveChangesAsync();
+        var result = await CreateSettlement(context).SettleAsync("bill-1", DueDate,
+            RecurringOccurrenceStatus.Paid, DueDate, "final", accountId: "acc-main",
+            requestedAmount: actual, confirmVariable: true);
+        Assert.Equal(RecurringSettlementStatus.Success, result.Status);
+        var row = await context.RecurringPaymentOccurrences.SingleAsync(x => x.OccurrenceDate == DueDate);
+        Assert.Equal(actual, row.ScheduledAmount);
+        Assert.Equal(RecurringOccurrenceStatus.Paid, row.Status);
+        Assert.Equal(actual, Math.Abs(bill.Amount));
+    }
+
+    [Fact]
     public async Task BillWithNoAccount_SettlesIntoAnOpenAccountInItsBucket()
     {
         await using var context = TestHelpers.NewInMemoryContext();
