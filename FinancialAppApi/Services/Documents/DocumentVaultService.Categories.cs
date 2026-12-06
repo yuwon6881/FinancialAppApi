@@ -75,6 +75,23 @@ public partial class DocumentVaultService
         return (inherited, true);
     }
 
+    public async Task<Dictionary<int, TaxReliefCategoryDefinition[]>> GetCategoryBatchAsync(int[] years, CancellationToken ct)
+    {
+        var requested = years.Distinct().ToArray();
+        var configured = await ConfiguredTaxYears().Where(y => y <= requested.Max()).ToListAsync(ct);
+        var archived = requested.Where(y => !IsAllowedTaxYear(y) && (y > _financialClock.Today.Year || !configured.Any(c => c <= y))).ToArray();
+        var filed = archived.Length == 0 ? Array.Empty<int>() : await _context.VaultDocuments
+            .Where(doc => archived.Contains(doc.TaxYear)).Select(doc => doc.TaxYear).Distinct().ToArrayAsync(ct);
+        var sources = requested.Where(y => !archived.Contains(y) || filed.Contains(y))
+            .ToDictionary(y => y, y => configured.Where(c => c <= y).DefaultIfEmpty().Max());
+        var needed = sources.Values.Distinct().ToArray();
+        var rows = await _context.TaxReliefCategoryLimits.AsNoTracking()
+            .Where(row => needed.Contains(row.TaxYear)).OrderBy(row => row.Id).ToListAsync(ct);
+        var byYear = rows.ToLookup(row => row.TaxYear);
+        return sources.ToDictionary(pair => pair.Key, pair => byYear[pair.Value]
+            .Select(row => ToDefinition(row, pair.Key != pair.Value)).ToArray());
+    }
+
     private IQueryable<int> ConfiguredTaxYears() => _context.TaxReliefCategoryLimits
         .Select(row => row.TaxYear)
         .Union(_context.TaxReliefEmptyYears.Select(row => row.TaxYear));

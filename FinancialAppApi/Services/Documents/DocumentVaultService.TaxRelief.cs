@@ -80,16 +80,23 @@ public partial class DocumentVaultService
 
     public bool IsTaxYearAllowed(int taxYear) => IsAllowedTaxYear(taxYear);
 
-    /// <summary>
-    /// The year the tracker describes when the client has not chosen one: the newest year holding a
-    /// document, or the current tax year for a vault that is still empty. An empty vault must still
-    /// name a year, because relief categories are set up per year and an upload requires one.
-    /// </summary>
-    public int ResolveDefaultTaxYear(IReadOnlyList<int> availableYears) =>
-        availableYears.Count > 0 ? availableYears[0] : _financialClock.Today.Year;
+    public int ResolveDefaultTaxYear(IReadOnlyList<int> availableYears) => _financialClock.Today.Year;
+
+    // Freeze the next year's effective rules before changing history. Every later
+    // inheriting year then keeps its previous values, even across gaps of many years.
+    private async Task PreserveFollowingYearAsync(int year, IReadOnlyList<TaxReliefCategoryLimit> rows, CancellationToken ct)
+    {
+        if (year >= _financialClock.Today.Year || await ConfiguredTaxYears().ContainsAsync(year + 1, ct)) return;
+        if (rows.Count > 0) CopyTaxYearCategories(rows, year + 1);
+        else _context.TaxReliefEmptyYears.Add(new TaxReliefEmptyYear
+        {
+            UserId = _context.RequireCurrentUserId(), TaxYear = year + 1,
+        });
+    }
 
     public async Task<bool> CanReadTaxYearAsync(int taxYear, CancellationToken ct = default) =>
         IsAllowedTaxYear(taxYear)
+        || (taxYear <= _financialClock.Today.Year && await ConfiguredTaxYears().AnyAsync(y => y <= taxYear, ct))
         || await _context.VaultDocuments.AsNoTracking().AnyAsync(document => document.TaxYear == taxYear, ct);
 
     /// <summary>The wording every caller uses when a tax year is out of range, so they cannot differ.</summary>
@@ -116,6 +123,7 @@ public partial class DocumentVaultService
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
         }
 
+        await PreserveFollowingYearAsync(taxYear, rows, ct);
         var category = new TaxReliefCategoryLimit
         {
             CategoryId = CreateCategoryId(normalizedName, rows),
@@ -169,6 +177,7 @@ public partial class DocumentVaultService
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
         }
 
+        await PreserveFollowingYearAsync(taxYear, rows, ct);
         category.Name = normalizedName;
         category.Limit = limit;
         await _context.SaveChangesAsync(ct);
@@ -212,6 +221,7 @@ public partial class DocumentVaultService
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.InUse);
         }
 
+        await PreserveFollowingYearAsync(taxYear, effective, ct);
         if (isInherited)
         {
             CopyTaxYearCategories(effective.Where(row => row.CategoryId != categoryId), taxYear);

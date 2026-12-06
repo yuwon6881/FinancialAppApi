@@ -165,7 +165,7 @@ public class DocumentVaultServiceTests
     }
 
     [Fact]
-    public async Task GetAvailableTaxYearsAsync_ReturnsOnlyYearsWithDocuments()
+    public async Task GetAvailableTaxYearsAsync_IncludesArchivedLimitsWithoutDocuments()
     {
         await using var context = TestHelpers.NewInMemoryContext("test-user");
         context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
@@ -177,8 +177,16 @@ public class DocumentVaultServiceTests
 
         var service = NewService(context, new FakeDocumentVaultStore());
 
+        AddTestCategory(context, 2009);
+        await context.SaveChangesAsync();
+        Assert.True(await service.CanReadTaxYearAsync(2009));
         var years = await service.GetAvailableTaxYearsAsync();
-        Assert.Equal([2026, 2025], years);
+        Assert.Contains(2009, years);
+        Assert.Contains(2015, years);
+        Assert.Contains(2026, years);
+        var batch = await service.GetCategoryBatchAsync([2009, 2015, 2026], default);
+        Assert.True(Assert.Single(batch[2015]).IsInherited);
+        Assert.False(Assert.Single(batch[2009]).IsInherited);
         Assert.DoesNotContain(2000, years);
     }
 
@@ -250,6 +258,19 @@ public class DocumentVaultServiceTests
         Assert.Equal(TaxReliefCategoryMutationStatus.Saved, add.Status);
         Assert.Single(await service.GetReliefCategoriesAsync(2025));
         Assert.Collection(await service.GetReliefCategoriesAsync(2026), _ => { }, _ => { });
+    }
+
+    [Fact]
+    public async Task EditingPriorYearPreservesInheritedLimits()
+    {
+        await using var context = TestHelpers.NewInMemoryContext("test-user");
+        AddTestCategory(context, 2025);
+        await context.SaveChangesAsync();
+        var service = NewService(context, new FakeDocumentVaultStore());
+        var original = Assert.Single(await service.GetReliefCategoriesAsync(2026));
+        await service.UpdateReliefCategoryAsync(2025, original.Id, "Revised", 123m);
+        Assert.Equal(original.Name, Assert.Single(await service.GetReliefCategoriesAsync(2026)).Name);
+        Assert.Equal("Revised", Assert.Single(await service.GetReliefCategoriesAsync(2025)).Name);
     }
 
     [Fact]

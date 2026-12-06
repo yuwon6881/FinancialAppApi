@@ -282,8 +282,7 @@ public sealed class DocumentsControllerTests : IntegrationTestBase
 
         var configured = await client.GetFromJsonAsync<JsonElement>("/api/documents/overview");
         Assert.Equal(2026, configured.GetProperty("selectedTaxYear").GetInt32());
-        // The year filter still lists only years that hold a document.
-        Assert.Empty(configured.GetProperty("availableYears").EnumerateArray());
+        Assert.Equal(2026, Assert.Single(configured.GetProperty("availableYears").EnumerateArray()).GetInt32());
         var category = Assert.Single(configured.GetProperty("reliefCategories").EnumerateArray());
         Assert.Equal(categoryId, category.GetProperty("id").GetString());
 

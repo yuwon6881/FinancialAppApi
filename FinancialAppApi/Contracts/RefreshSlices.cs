@@ -83,4 +83,4 @@ public sealed record BootstrapDocumentsRefreshDto(
     DocumentRetentionReview Retention,
     int? SelectedTaxYear,
     TaxYearReliefSummary? Summary,
-    IReadOnlyList<TaxReliefCategoryDefinition> ReliefCategories);
+    IReadOnlyList<TaxReliefCategoryDefinition> ReliefCategories, int? CurrentTaxYear = null);

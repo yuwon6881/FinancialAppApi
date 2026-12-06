@@ -380,17 +380,15 @@ public sealed partial class DocumentVaultService
         return (items, totalCount);
     }
 
-    public Task<List<int>> GetAvailableTaxYearsAsync(CancellationToken ct = default)
+    public async Task<List<int>> GetAvailableTaxYearsAsync(CancellationToken ct = default)
     {
-        // The Vault filter should only offer years that can return a document. Keeping this as a
-        // distinct database projection avoids transferring every configurable year or making the
-        // client infer availability from a paged document response.
-        return _context.VaultDocuments
-            .AsNoTracking()
-            .Select(document => document.TaxYear)
-            .Distinct()
-            .OrderByDescending(year => year)
-            .ToListAsync(ct);
+        var years = await _context.VaultDocuments.AsNoTracking()
+            .Select(document => document.TaxYear).Distinct().ToListAsync(ct);
+        // Include inherited years even after their final document is removed.
+        var first = await ConfiguredTaxYears().Select(y => (int?)y).MinAsync(ct);
+        if (first is > 0 && first <= _financialClock.Today.Year)
+            years.AddRange(Enumerable.Range(first.Value, _financialClock.Today.Year - first.Value + 1));
+        return years.Distinct().OrderDescending().ToList();
     }
 
     public async Task<DocumentVaultUsage> GetUsageAsync(CancellationToken ct = default)

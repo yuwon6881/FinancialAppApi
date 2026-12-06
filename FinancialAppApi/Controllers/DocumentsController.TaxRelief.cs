@@ -27,6 +27,7 @@ public partial class DocumentsController
         {
             usage,
             availableYears,
+            currentTaxYear = _service.ResolveDefaultTaxYear(availableYears),
             retention,
             selectedTaxYear = (int?)selectedTaxYear,
             summary,
@@ -36,6 +37,13 @@ public partial class DocumentsController
 
     [HttpGet("constraints")]
     public IActionResult GetConstraints() => Ok(_service.GetConstraints());
+
+    [HttpGet("relief-categories/batch")]
+    public async Task<IActionResult> GetCategoryBatch([FromQuery] int[] years, CancellationToken ct)
+    {
+        if (years.Length is 0 or > 100) return BadRequest();
+        return Ok(await _service.GetCategoryBatchAsync(years, ct));
+    }
 
     [HttpGet("relief-categories")]
     public async Task<IActionResult> GetReliefCategories([FromQuery] int taxYear, CancellationToken ct)

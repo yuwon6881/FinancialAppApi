@@ -289,7 +289,7 @@ public class BootstrapController : ControllerBase
                 await _documentRetentionService.GetReviewAsync(cancellationToken),
                 selectedYear,
                 await _documentVaultService.GetTaxYearSummaryAsync(selectedYear, cancellationToken),
-                await _documentVaultService.GetReliefCategoriesAsync(selectedYear, cancellationToken));
+                await _documentVaultService.GetReliefCategoriesAsync(selectedYear, cancellationToken), selectedYear);
         }
 
         return Ok(response);
