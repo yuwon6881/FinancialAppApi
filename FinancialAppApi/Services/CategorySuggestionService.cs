@@ -22,7 +22,13 @@ public sealed record CategoryCleanupSuggestion(
     int AffectedTransactionCount,
     double Confidence,
     string? SourceFlow = null,
-    string? TargetFlow = null);
+    string? TargetFlow = null,
+    // AffectedTransactionCount is the lifetime number of entries the change moves or relabels;
+    // this is how many of them fall in the recent sample the review read.
+    int RecentTransactionCount = 0,
+    int AffectedRecurringPaymentCount = 0,
+    // Categories whose spending limit stops being tracked if the suggestion is applied.
+    IReadOnlyList<string>? SpendingGuideCategories = null);
 
 public sealed record CategoryCleanupReview(IReadOnlyList<CategoryCleanupSuggestion> Suggestions);
 public sealed record CategoryCleanupAction(
@@ -34,7 +40,10 @@ public sealed record CategoryCleanupAction(
     IReadOnlyList<string>? RecurringPaymentIds = null,
     string? CategoryId = null,
     string? CategoryType = null,
-    decimal? CycleLimit = null);
+    decimal? CycleLimit = null,
+    // restoreGuides only: past-cycle limits as they were before a merge restated them.
+    string? CycleKey = null,
+    IReadOnlyList<CategoryGuideSnapshot>? Guides = null);
 
 public sealed record CategoryCleanupApplyResult(int AppliedCount, IReadOnlyList<CategoryCleanupAction> UndoActions);
 
@@ -70,6 +79,8 @@ public sealed partial class CategorySuggestionService
     // the same description field, which is common while filling out a transaction form.
     private const string SuggestCachePrefix = "ai-category-suggest:";
     private static readonly TimeSpan SuggestCacheTtl = TimeSpan.FromMinutes(15);
+    internal const int MaxCleanupActions = 100;
+    internal const int MaxReviewSuggestions = 10;
     private const string CleanupCachePrefix = "ai-category-cleanup:";
     private static readonly TimeSpan CleanupCacheTtl = TimeSpan.FromMinutes(10);
 
@@ -286,26 +297,34 @@ Rules:
             .Select(t => new CategoryReviewTransaction(t.Id, t.Description, t.Category, t.LedgerCategory, t.Amount))
             .ToListAsync(cancellationToken);
 
+        var impact = await LoadCategoryImpactAsync(categories.Where(c => !TransactionCategoryService.IsReservedName(c.Name)), cancellationToken);
+        var flowByName = visibleCategoryDetails.ToDictionary(c => c.Name, c => c.Flow, StringComparer.OrdinalIgnoreCase);
+        var recent = recentTransactions.Select(t => (t.Category, t.Amount)).ToList();
         var usage = visibleCategoryDetails
             .Select(category =>
             {
                 var matches = recentTransactions
                     .Where(t => string.Equals(t.Category, category.Name, StringComparison.OrdinalIgnoreCase))
-                    .Take(8)
                     .ToList();
+                var lifetime = impact.GetValueOrDefault(category.Name, CategoryImpact.None);
                 return new
                 {
                     category = category.Name,
                     flow = category.Flow,
-                    count = recentTransactions.Count(t => string.Equals(t.Category, category.Name, StringComparison.OrdinalIgnoreCase)),
-                    inflowCount = recentTransactions.Count(t => string.Equals(t.Category, category.Name, StringComparison.OrdinalIgnoreCase) && t.Amount > 0),
-                    outflowCount = recentTransactions.Count(t => string.Equals(t.Category, category.Name, StringComparison.OrdinalIgnoreCase) && t.Amount < 0),
-                    examples = matches.Select(t => new { t.Description, txType = t.Amount < 0 ? "outflow" : "inflow" })
+                    count = matches.Count,
+                    inflowCount = matches.Count(t => t.Amount > 0),
+                    outflowCount = matches.Count(t => t.Amount < 0),
+                    lifetimeCount = lifetime.Transactions,
+                    recurringPaymentCount = lifetime.RecurringPayments,
+                    hasSpendingLimit = lifetime.HasSpendingGuide,
+                    examples = matches.Take(8).Select(t => new { t.Description, txType = t.Amount < 0 ? "outflow" : "inflow" })
                         .Distinct().Take(5).ToList()
                 };
             })
             .ToList();
 
+        // Lifetime counts are part of the prompt, so they are part of the cache key: a change to an
+        // old record or a bill refreshes the review instead of serving a stale recommendation.
         var content = $@"Existing categories JSON array: {JsonSerializer.Serialize(visibleCategoryDetails)}
 Recent usage JSON array: {JsonSerializer.Serialize(usage)}";
 
@@ -319,12 +338,13 @@ Recent usage JSON array: {JsonSerializer.Serialize(usage)}";
         Telemetry.CacheMissesCounter.Add(1, new KeyValuePair<string, object?>("cache_type", "ai-category-cleanup"));
 
         var deterministicSuggestions = usage
-            .Where(item => item.count == 0)
+            // Never used anywhere, and not kept for a spending limit the user set on purpose.
+            .Where(item => item.lifetimeCount == 0 && item.recurringPaymentCount == 0 && !item.hasSpendingLimit)
             .Select(item => new CategoryCleanupSuggestion(
                 $"cleanup-unused-{item.category.ToLowerInvariant()}",
                 "delete",
                 $"Remove {item.category}",
-                "This category has no recent transactions.",
+                "Nothing has ever been filed under this category, and no bill uses it.",
                 [item.category],
                 null,
                 null,
@@ -336,13 +356,15 @@ Recent usage JSON array: {JsonSerializer.Serialize(usage)}";
                     $"cleanup-low-use-{item.category.ToLowerInvariant()}",
                     "consolidate",
                     $"Consolidate {item.category}",
-                    $"This category has only {item.count} recent transaction{(item.count == 1 ? "" : "s")}.",
+                    $"Used {item.count} time{(item.count == 1 ? "" : "s")} recently.",
                     [item.category],
                     null,
                     null,
                     item.count,
                     0.95)))
-            .Take(5)
+            .Select(suggestion => WithLifetimeImpact(suggestion, impact, flowByName, recent))
+            .OfType<CategoryCleanupSuggestion>()
+            .Take(MaxReviewSuggestions)
             .ToList();
 
         if (!_aiClient.IsConfigured)
@@ -374,6 +396,8 @@ Recent usage JSON array: {JsonSerializer.Serialize(usage)}";
 
         var aiReview = ParseCategoryCleanupReview(text, visibleCategoryDetails, recentTransactions);
         var combined = aiReview.Suggestions
+            .Select(suggestion => WithLifetimeImpact(suggestion, impact, flowByName, recent))
+            .OfType<CategoryCleanupSuggestion>()
             .OrderByDescending(suggestion => suggestion.Type == "changeFlow")
             .ThenByDescending(suggestion => suggestion.Confidence)
             .Concat(deterministicSuggestions)
@@ -383,7 +407,9 @@ Recent usage JSON array: {JsonSerializer.Serialize(usage)}";
                 suggestion => $"{suggestion.Type}:{string.Join('|', suggestion.Categories)}:{suggestion.TargetCategory}:{suggestion.NewCategoryName}",
                 StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
-            .Take(5)
+            // More than the panel shows at once, so dismissing one surfaces the next instead of an
+            // empty slot.
+            .Take(MaxReviewSuggestions)
             .ToList();
         var review = new CategoryCleanupReview(combined);
         _cache.Set(cleanupCacheKey, review, CleanupCacheTtl);
@@ -394,74 +420,12 @@ Recent usage JSON array: {JsonSerializer.Serialize(usage)}";
 Rules:
 - Return at most 5 suggestions. An empty suggestions array is a completely valid and often correct answer when the existing categories already look healthy -- never invent a suggestion just to have something to say.
 - Never suggest moving, recategorizing, or swapping an individual transaction. Every suggestion must act on a whole category, not a single entry -- that kind of change is out of scope here.
-- For delete, only choose existing categories with zero recent transactions.
+- For delete, only choose categories whose lifetimeCount and recurringPaymentCount are both zero. Never delete a category with hasSpendingLimit true; the user set that limit on purpose.
+- count is recent usage only. lifetimeCount is every entry ever filed there, and is what a merge or consolidate would move.
 - For merge, only propose it when the two categories are genuinely duplicative in overall purpose across most of their usage (e.g. two categories that mean the same thing, like ""Streaming"" and ""Subscriptions""). Do not propose a merge just because one transaction in a category could also fit under another category -- a single overlapping entry is never sufficient reason to fold an entire category into another one.
-- For consolidate, use this instead of merge when a category has very few recent transactions (roughly 1-3) so it's a candidate for cleanup, but you are not confident every transaction in it belongs in one specific other category. Always leave targetCategory null for consolidate -- never guess a destination category; the app will ask the user to manually pick where those few transactions should go.
+- For consolidate, use this instead of merge when a category has very few recent transactions (roughly 1-3) and a small lifetimeCount so it's a candidate for cleanup, but you are not confident every transaction in it belongs in one specific other category. Always leave targetCategory null for consolidate -- never guess a destination category; the app will ask the user to manually pick where those few transactions should go.
 - For add, newCategoryName must not already exist and should be broadly useful.
 - For changeFlow, use exactly one existing category, set sourceFlow to its current flow and targetFlow to both, inflow, or outflow. Only propose it with confidence of at least 0.8 when the category name and/or recent transaction directions strongly show that its saved flow is wrong. Use both for genuinely mixed use. Do not propose a no-op.
 - Never suggest Transfer or Adjustment.
 - Prefer conservative cleanup. If unsure, return fewer suggestions or none at all.";
-
-    public async Task<CategoryCleanupApplyOutcome> ApplyCategoryCleanupAsync(IReadOnlyList<CategoryCleanupAction> actions)
-    {
-        if (actions.Count == 0)
-        {
-            return CategoryCleanupApplyOutcome.Ok(new CategoryCleanupApplyResult(0, []));
-        }
-
-        var appliedCount = 0;
-        var undoActions = new List<CategoryCleanupAction>();
-        string? conflictMessage = null;
-        var strategy = _context.Database.CreateExecutionStrategy();
-
-        await strategy.ExecuteAsync(async () =>
-        {
-            // CreateExecutionStrategy retries this whole delegate on a transient DB failure,
-            // so state mutated by a previous (failed) attempt must be reset here -- otherwise
-            // a retry after a partial run would double-count appliedCount/undoActions.
-            appliedCount = 0;
-            undoActions.Clear();
-            conflictMessage = null;
-            _context.ChangeTracker.Clear();
-
-            await using var transaction = await _context.Database.BeginTransactionAsync();
-
-            foreach (var action in actions.Take(20))
-            {
-                var step = await _cleanupApplier.ApplySingleCleanupActionAsync(action, undoActions);
-                if (step.ConflictMessage != null)
-                {
-                    conflictMessage = step.ConflictMessage;
-                    await transaction.RollbackAsync();
-                    return;
-                }
-
-                appliedCount += step.AppliedCount;
-            }
-
-            _context.SuppressCategoryLimitAlertCapture = true;
-            try
-            {
-                await _context.SaveChangesAsync();
-            }
-            finally
-            {
-                _context.SuppressCategoryLimitAlertCapture = false;
-            }
-            await transaction.CommitAsync();
-        });
-
-        if (conflictMessage != null)
-        {
-            return CategoryCleanupApplyOutcome.Conflict(conflictMessage);
-        }
-
-        if (appliedCount > 0)
-        {
-            _categoryService.InvalidateCache();
-        }
-
-        return CategoryCleanupApplyOutcome.Ok(new CategoryCleanupApplyResult(appliedCount, undoActions));
-    }
-
 }

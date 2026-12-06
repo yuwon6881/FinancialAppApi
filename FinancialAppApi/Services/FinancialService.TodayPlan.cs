@@ -113,78 +113,44 @@ public partial class FinancialService
             .AsNoTracking()
             .Where(guide => string.Compare(guide.EffectiveFromCycleKey, cycleKey) <= 0)
             .ToListAsync(cancellationToken);
-        var effectiveGuides = allGuideVersions
-            .GroupBy(guide => guide.CategoryName, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.OrderByDescending(guide => guide.EffectiveFromCycleKey).First())
-            .Where(guide => guide.LimitAmount.HasValue)
-            // A current/future guide is valid only while its category accepts outflows.
-            // Earlier cycles retain their historical guide even if the category later changes
-            // flow type or is removed.
-            .Where(guide => string.CompareOrdinal(cycleKey, currentCycleKey) < 0 ||
-                (categoryTypes.TryGetValue(guide.CategoryName, out var type) &&
-                 CategoryFlowType.AllowsSpendingGuide(type)))
-            .OrderBy(guide => guide.CategoryName)
-            .ToList();
+        var effectiveGuides = CategoryLimitProjection.EffectiveGuides(allGuideVersions, categoryTypes, cycleKey, currentCycleKey);
 
         if (effectiveGuides.Count == 0) return [];
 
+        var start = DateOnly.FromDateTime(rangeStart);
+        var end = DateOnly.FromDateTime(rangeEnd);
+        var today = _financialClock.Today;
         var expenseTransactions = activeCycleTxs
             .Where(transaction =>
                 transaction.Amount < 0 &&
                 TransactionReportSemantics.IsReportableOutflow(transaction))
             .ToList();
-        var spentByCategory = expenseTransactions
-            .GroupBy(transaction => transaction.Category, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => Math.Abs(group.Sum(transaction => transaction.Amount)), StringComparer.OrdinalIgnoreCase);
-        var recurringSpentByCategory = expenseTransactions
-            .Where(transaction => !string.IsNullOrWhiteSpace(transaction.RecurringPaymentId))
-            .GroupBy(transaction => transaction.Category, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => Math.Abs(group.Sum(transaction => transaction.Amount)), StringComparer.OrdinalIgnoreCase);
-        var nonRecurringSpentByCategory = expenseTransactions
-            .Where(transaction => string.IsNullOrWhiteSpace(transaction.RecurringPaymentId))
-            .GroupBy(transaction => transaction.Category, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => Math.Abs(group.Sum(transaction => transaction.Amount)), StringComparer.OrdinalIgnoreCase);
         var pendingByCategory = pendingRecurring
             .GroupBy(item => item.Category, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.Sum(item => item.Amount), StringComparer.OrdinalIgnoreCase);
-
-        var start = DateOnly.FromDateTime(rangeStart);
-        var end = DateOnly.FromDateTime(rangeEnd);
-        var today = _financialClock.Today;
-        var totalDays = end.DayNumber - start.DayNumber + 1;
-        var elapsedDays = today < start
-            ? 0
-            : today > end
-                ? totalDays
-                : today.DayNumber - start.DayNumber + 1;
-        var isEnded = today > end;
+        var spendByCategory = CategorySpendBuilder.Build(
+            expenseTransactions.Select(t => new CategorySpendRow(
+                TransactionDate.ToDateOnly(t.Date), t.Category, t.Amount, t.RecurringPaymentId)),
+            pendingByCategory,
+            today);
 
         return effectiveGuides.Select(guide =>
         {
             var limit = guide.LimitAmount!.Value;
-            var spent = spentByCategory.GetValueOrDefault(guide.CategoryName);
-            var recurringSpent = recurringSpentByCategory.GetValueOrDefault(guide.CategoryName);
-            var nonRecurringSpent = nonRecurringSpentByCategory.GetValueOrDefault(guide.CategoryName);
-            var pending = pendingByCategory.GetValueOrDefault(guide.CategoryName);
-            var projected = isEnded
-                ? spent
-                : recurringSpent + pending + (elapsedDays > 0 ? nonRecurringSpent / elapsedDays * totalDays : 0m);
-            var status = spent > limit
-                ? "Exceeded"
-                : projected > limit
-                    ? "Watch"
-                    : "OnTrack";
+            var outcome = CategoryLimitProjection.Project(
+                limit, spendByCategory.GetValueOrDefault(guide.CategoryName, CategorySpendBuilder.Empty), start, end, today);
 
             return (object)new
             {
                 category = guide.CategoryName,
                 limit = ObfuscationHelper.Obfuscate(limit),
-                spent = ObfuscationHelper.Obfuscate(spent),
-                remaining = ObfuscationHelper.Obfuscate(limit - spent),
-                pendingCommitted = ObfuscationHelper.Obfuscate(pending),
-                projectedSpend = ObfuscationHelper.Obfuscate(projected),
-                percentUsed = limit > 0 ? (double)(spent / limit) : 0d,
-                status
+                spent = ObfuscationHelper.Obfuscate(outcome.Spent),
+                remaining = ObfuscationHelper.Obfuscate(limit - outcome.Spent),
+                pendingCommitted = ObfuscationHelper.Obfuscate(outcome.Committed),
+                projectedSpend = ObfuscationHelper.Obfuscate(outcome.Projected),
+                percentUsed = limit > 0 ? (double)(outcome.Spent / limit) : 0d,
+                status = outcome.Status,
+                confidence = outcome.Confidence
             };
         }).ToList();
     }

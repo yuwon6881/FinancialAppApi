@@ -60,7 +60,20 @@ public class TransactionCategoriesController : ControllerBase
     [RefreshSlices(RefreshSliceNames.Categories)]
     public async Task<ActionResult<TransactionCategory>> PostCategory(TransactionCategoryMutationDto dto)
     {
-        var category = new TransactionCategory { Id = dto.Id, Name = dto.Name, Type = CategoryFlowType.Normalize(dto.Type) };
+        decimal? limit = null;
+        if (!string.IsNullOrWhiteSpace(dto.CycleLimit))
+        {
+            try
+            {
+                limit = ObfuscationHelper.Deobfuscate(dto.CycleLimit);
+            }
+            catch (FormatException)
+            {
+                return BadRequest(new { message = "Cycle spending guide is invalid." });
+            }
+        }
+
+        var category = new TransactionCategory { Id = dto.Id, Name = dto.Name, Type = CategoryFlowType.Normalize(dto.Type), CycleLimit = limit };
         var result = await _categoryService.CreateCategoryAsync(category);
         if (result.Status == CreateTransactionCategoryStatus.Existing)
         {
@@ -324,6 +337,8 @@ public class TransactionCategoryMutationDto
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? Type { get; set; }
+    // Obfuscated like every other amount. Undo of a deletion sends the old limit back.
+    public string? CycleLimit { get; set; }
 }
 
 public class UpdateCategoryDto

@@ -28,6 +28,21 @@ public class CategoryLimitAlertProcessorTests
     }
 
     [Fact]
+    public async Task ProcessPendingAsync_MatchesAGuideWhoseNameDiffersOnlyInCase()
+    {
+        // The dashboard groups names case-insensitively; an alert must track the same guide.
+        var dbName = NewDbName();
+        await SeedAsync(dbName, ("Dining", 100m, 70m));
+        await using var context = NewContext(dbName, authenticated: true);
+        var sender = new FakeSender();
+
+        await AddExpenseAsync(context, "tx-lower", "dining", 35m);
+        await NewProcessor(context, sender).ProcessPendingAsync();
+
+        Assert.Single(sender.Sent);
+    }
+
+    [Fact]
     public async Task ProcessPendingAsync_SendsNearAndTerminalOnce_WithoutRepeatingWhileOver()
     {
         var dbName = NewDbName();

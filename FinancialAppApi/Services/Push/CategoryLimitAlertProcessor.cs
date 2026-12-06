@@ -135,15 +135,18 @@ public sealed class CategoryLimitAlertProcessor
         }
 
         var categoryNames = deltas.Keys.ToList();
+        // Stored names can differ in case from the name on a transaction. PostgreSQL compares
+        // exactly, so match on the lowered name or a guide the dashboard tracks would never alert.
+        var loweredNames = categoryNames.Select(name => name.ToLowerInvariant()).Distinct().ToList();
         var categoryTypes = (await _context.TransactionCategories
                 .AsNoTracking()
-                .Where(category => categoryNames.Contains(category.Name))
+                .Where(category => loweredNames.Contains(category.Name.ToLower()))
                 .Select(category => new { category.Name, category.Type })
                 .ToListAsync(cancellationToken))
             .ToDictionary(category => category.Name, category => category.Type, StringComparer.OrdinalIgnoreCase);
         var guideVersions = await _context.CategorySpendingGuides
             .AsNoTracking()
-            .Where(guide => categoryNames.Contains(guide.CategoryName) &&
+            .Where(guide => loweredNames.Contains(guide.CategoryName.ToLower()) &&
                 string.Compare(guide.EffectiveFromCycleKey, cycleKey) <= 0)
             .ToListAsync(cancellationToken);
         var limits = guideVersions

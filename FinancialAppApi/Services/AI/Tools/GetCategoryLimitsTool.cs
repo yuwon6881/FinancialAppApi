@@ -22,7 +22,8 @@ public sealed class GetCategoryLimitsTool : IAiTool
     public string Description =>
         "Progress against the user's category spending limits for a cycle (default current): limit, spent so far, " +
         "remaining, bills still due in that category, projected end-of-cycle spend, and status OnTrack, Watch " +
-        "(projected to go over), or Exceeded. For an unfinished cycle, projected figures are forecasts.";
+        "(projected to go over), LimitReached (spent exactly the limit, nothing left), or Exceeded. For an unfinished cycle, " +
+        "projected figures are forecasts; confidence Low means too little of the cycle has passed to trust the pace.";
 
     public JsonObject ParametersSchema { get; } = AiToolSchema.Object(
     [

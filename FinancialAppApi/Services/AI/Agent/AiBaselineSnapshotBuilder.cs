@@ -79,7 +79,7 @@ public sealed class AiBaselineSnapshotBuilder
 
         var limits = await ToolPartAsync("get_category_limits", "{}", context, cancellationToken);
         var attention = (limits?["limits"] as JsonArray)?
-            .Where(item => item?["status"]?.GetValue<string>() is "Watch" or "Exceeded")
+            .Where(item => item?["status"]?.GetValue<string>() is "Watch" or "LimitReached" or "Exceeded")
             .Select(item => item?.DeepClone())
             .ToArray();
         if (attention is { Length: > 0 }) snapshot["categoryLimitsNeedingAttention"] = new JsonArray(attention);

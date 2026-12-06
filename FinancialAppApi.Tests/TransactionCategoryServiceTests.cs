@@ -407,4 +407,47 @@ public class TransactionCategoryServiceTests
             Amount = -10m
         };
     }
+
+    [Fact]
+    public async Task CreateCategoryAsync_RestoringADeletedCategoryReopensItsGuide()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = NewService(context);
+        await service.CreateCategoryAsync(new TransactionCategory { Id = "coffee", Name = "Coffee", Type = CategoryFlowType.Outflow, CycleLimit = 150 });
+        await service.DeleteCategoryAsync("coffee");
+
+        // Undo of the delete posts the category back with its old limit.
+        var restored = await service.CreateCategoryAsync(new TransactionCategory { Id = "coffee", Name = "Coffee", Type = CategoryFlowType.Outflow, CycleLimit = 150 });
+
+        Assert.Equal(CreateTransactionCategoryStatus.Created, restored.Status);
+        var guide = await context.CategorySpendingGuides.SingleAsync();
+        Assert.Equal(150m, guide.LimitAmount);
+    }
+
+    [Fact]
+    public async Task CreateCategoryAsync_RefusesALimitOnAMoneyInCategory()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+
+        var result = await NewService(context).CreateCategoryAsync(new TransactionCategory { Name = "Salary", Type = CategoryFlowType.Inflow, CycleLimit = 10 });
+
+        Assert.Equal(CreateTransactionCategoryStatus.InvalidLimit, result.Status);
+        Assert.Empty(await context.TransactionCategories.ToListAsync());
+    }
+
+    [Fact]
+    public async Task DeleteCategoryAsync_RefusesAReplacementWhoseFlowWouldMisfileEntries()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.TransactionCategories.AddRange(
+            new TransactionCategory { Id = "coffee", Name = "Coffee", Type = CategoryFlowType.Outflow },
+            new TransactionCategory { Id = "salary", Name = "Salary", Type = CategoryFlowType.Inflow });
+        context.Transactions.Add(new Transaction { Id = "latte", Description = "Latte", Category = "Coffee", LedgerCategory = "Essentials", Amount = -12, Date = DateTime.UtcNow });
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context).DeleteCategoryAsync("coffee", "salary");
+
+        Assert.Equal(DeleteTransactionCategoryStatus.InvalidReplacement, result.Status);
+        Assert.Equal("Coffee", (await context.Transactions.SingleAsync()).Category);
+    }
 }

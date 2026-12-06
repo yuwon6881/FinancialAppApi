@@ -13,10 +13,12 @@ public sealed record AiCategoryLimitProgress(
     decimal PendingCommitted,
     decimal ProjectedSpend,
     double PercentUsed,
-    // OnTrack | Watch (projected to exceed) | Exceeded
+    // OnTrack | Watch (projected to exceed) | LimitReached (spent exactly the limit) | Exceeded
     string Status,
     bool IsComplete,
-    string? ObservedThrough);
+    string? ObservedThrough,
+    // Low while too little of the cycle has been seen for the pace to be meaningful.
+    string Confidence = "Normal");
 
 // Effective-dated category-limit progress. A limit version applies from its cycle onward; the
 // projection for an unfinished cycle adds bills still owed (at what they still owe) and the
@@ -40,51 +42,36 @@ public static class AiCategoryLimitCalculator
             var range = AiCycleResolver.Range(cycle, cycleDay);
             var start = range.FirstDate;
             var end = range.LastDate;
-            var effectiveGuides = guideVersions
-                .Where(guide => string.CompareOrdinal(guide.EffectiveFromCycleKey, key) <= 0)
-                .GroupBy(guide => guide.CategoryName, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.OrderByDescending(guide => guide.EffectiveFromCycleKey).First())
-                .Where(guide => guide.LimitAmount.HasValue)
-                .Where(guide => string.CompareOrdinal(guide.EffectiveFromCycleKey, currentCycleKey) < 0 ||
-                    (categoryTypes.TryGetValue(guide.CategoryName, out var type) &&
-                     CategoryFlowType.AllowsSpendingGuide(type)))
-                .OrderBy(guide => guide.CategoryName)
-                .ToList();
-
-            var totalDays = end.DayNumber - start.DayNumber + 1;
-            var elapsedDays = today < start ? 0 : today > end ? totalDays : today.DayNumber - start.DayNumber + 1;
+            // Same guide and projection rules as the dashboard (CategoryLimitProjection), so Ask AI
+            // never contradicts the figure on screen.
+            var effectiveGuides = CategoryLimitProjection.EffectiveGuides(guideVersions, categoryTypes, key, currentCycleKey);
             var isComplete = today > end;
             var observedThrough = today < start ? null : (today < end ? today : end).ToString("yyyy-MM-dd");
 
+            // Every bill that still owes something, counted at what it still owes: keyed on
+            // "Pending" alone a partly paid bill dropped out, and counted at its full amount it
+            // projected the part already spent a second time.
+            var pendingByCategory = billStatuses
+                .Where(item => RecurringOccurrenceStatus.IsUnresolved(item.Status) &&
+                    DateOnly.TryParse(item.DueDate, out var dueDate) && dueDate >= start && dueDate <= end)
+                .GroupBy(item => item.Category, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.Sum(item => item.Outstanding), StringComparer.OrdinalIgnoreCase);
+            var spendByCategory = CategorySpendBuilder.Build(
+                rows.Where(row => row.Date >= start && row.Date <= end && row.Amount < 0 &&
+                        TransactionReportSemantics.IsReportableCashMovement(row.Amount, row.Category, row.LedgerCategory))
+                    .Select(row => new CategorySpendRow(row.Date, row.Category, row.Amount, row.RecurringPaymentId)),
+                pendingByCategory,
+                today);
+
             foreach (var guide in effectiveGuides)
             {
-                var categoryRows = rows
-                    .Where(row => row.Date >= start && row.Date <= end && row.Amount < 0 &&
-                        TransactionReportSemantics.IsReportableCashMovement(row.Amount, row.Category, row.LedgerCategory) &&
-                        string.Equals(row.Category, guide.CategoryName, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-                var spent = Math.Abs(categoryRows.Sum(row => row.Amount));
-                var recurringSpent = Math.Abs(categoryRows
-                    .Where(row => !string.IsNullOrWhiteSpace(row.RecurringPaymentId))
-                    .Sum(row => row.Amount));
-                // Every bill that still owes something, counted at what it still owes: keyed on
-                // "Pending" alone a partly paid bill dropped out, and counted at its full amount it
-                // projected the part already spent a second time.
-                var pending = billStatuses
-                    .Where(item => RecurringOccurrenceStatus.IsUnresolved(item.Status) &&
-                        DateOnly.TryParse(item.DueDate, out var dueDate) && dueDate >= start && dueDate <= end &&
-                        string.Equals(item.Category, guide.CategoryName, StringComparison.OrdinalIgnoreCase))
-                    .Sum(item => item.Outstanding);
-                var nonRecurringSpent = Math.Max(0, spent - recurringSpent);
                 var limit = guide.LimitAmount!.Value;
-                var projected = isComplete
-                    ? spent
-                    : recurringSpent + pending + (elapsedDays > 0 ? nonRecurringSpent / elapsedDays * totalDays : 0m);
-                var status = spent > limit ? "Exceeded" : projected > limit ? "Watch" : "OnTrack";
+                var outcome = CategoryLimitProjection.Project(
+                    limit, spendByCategory.GetValueOrDefault(guide.CategoryName, CategorySpendBuilder.Empty), start, end, today);
 
                 results.Add(new AiCategoryLimitProgress(
-                    key, guide.CategoryName, limit, spent, limit - spent, pending, projected,
-                    limit > 0 ? (double)(spent / limit) : 0d, status, isComplete, observedThrough));
+                    key, guide.CategoryName, limit, outcome.Spent, limit - outcome.Spent, outcome.Committed, outcome.Projected,
+                    limit > 0 ? (double)(outcome.Spent / limit) : 0d, outcome.Status, isComplete, observedThrough, outcome.Confidence));
             }
         }
         return results;

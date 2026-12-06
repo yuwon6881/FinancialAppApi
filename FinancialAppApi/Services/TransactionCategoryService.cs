@@ -9,6 +9,7 @@ public enum CreateTransactionCategoryStatus
 {
     Created,
     Existing,
+    InvalidLimit,
     NameRequired,
     DuplicateName,
     ReservedName
@@ -151,8 +152,21 @@ public class TransactionCategoryService
         }
 
         category.Type = CategoryFlowType.Normalize(category.Type);
+        if (category.CycleLimit is <= 0m or > 9_999_999_999.99m
+            || category.CycleLimit.HasValue && !CategoryFlowType.AllowsSpendingGuide(category.Type))
+        {
+            return new CreateTransactionCategoryResult(
+                CreateTransactionCategoryStatus.InvalidLimit,
+                Message: "Cycle spending guide must be greater than zero, fit the supported range, and belong to a money-out category.");
+        }
 
         _context.TransactionCategories.Add(category);
+        // A limit is only tracked through its effective-dated guide. Restoring a deleted category
+        // (Undo) arrives here with its old limit, so the guide reopens from the current cycle.
+        if (category.CycleLimit.HasValue)
+        {
+            await UpsertCurrentCycleGuideAsync(category.Name, category.CycleLimit);
+        }
         await _context.SaveChangesAsync();
         _cache.Remove(CacheKey);
 
@@ -205,6 +219,17 @@ public class TransactionCategoryService
                     recurringPaymentMatches.Count);
             }
 
+            var flowConflict = CategoryCleanupApplier.FlowConflict(
+                CategoryFlowType.Normalize(replacement.Type), transactionMatches, recurringPaymentMatches.Count);
+            if (flowConflict != null)
+            {
+                return new DeleteTransactionCategoryResult(
+                    DeleteTransactionCategoryStatus.InvalidReplacement,
+                    $"{replacement.Name} only accepts {CategoryCleanupApplier.FlowLabel(CategoryFlowType.Normalize(replacement.Type))}, but {category.Name} has {flowConflict}. Choose a replacement that accepts both.",
+                    transactionMatches.Count,
+                    recurringPaymentMatches.Count);
+            }
+
             foreach (var transaction in transactionMatches)
             {
                 transaction.Category = replacement.Name;
@@ -214,6 +239,9 @@ public class TransactionCategoryService
             {
                 recurringPayment.Category = replacement.Name;
             }
+
+            // Past entries now sit under the replacement, so its past limits absorb this one's.
+            await CategorySpendingGuideWriter.FoldPastIntoAsync(_context, _financialClock, category.Name, replacement.Name);
         }
 
         // Category spending guides are keyed by the category name rather than a foreign key so

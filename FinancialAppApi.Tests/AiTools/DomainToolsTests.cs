@@ -46,7 +46,7 @@ public class DomainToolsTests
     }
 
     [Fact]
-    public async Task CategoryLimits_ProjectAnUnfinishedCycleFromItsPaceSoFar()
+    public async Task CategoryLimits_ProjectAnUnfinishedCycleButDoNotWarnFromOneEarlyPurchase()
     {
         await using var db = TestHelpers.NewInMemoryContext();
         db.CategorySpendingGuides.Add(new CategorySpendingGuide { Id = "g", CategoryName = "Food", LimitAmount = 300m, EffectiveFromCycleKey = "2026-01" });
@@ -61,9 +61,11 @@ public class DomainToolsTests
         Assert.Equal("2026-09", data.GetProperty("cycle").GetString());
         Assert.Equal(250m, food.GetProperty("spent").GetDecimal());
         Assert.Equal(50m, food.GetProperty("remaining").GetDecimal());
-        // 250 over 5 elapsed days stretched across a 30-day cycle projects 1500: over the limit, not yet exceeded.
+        // 250 over 5 elapsed days stretched across a 30-day cycle projects 1500. One purchase five days in is
+        // too little to trust that pace, so the status rests on what is spent: still within the limit.
         Assert.Equal(1500m, food.GetProperty("projectedSpend").GetDecimal());
-        Assert.Equal("Watch", food.GetProperty("status").GetString());
+        Assert.Equal("Low", food.GetProperty("confidence").GetString());
+        Assert.Equal("OnTrack", food.GetProperty("status").GetString());
     }
 
     [Fact]

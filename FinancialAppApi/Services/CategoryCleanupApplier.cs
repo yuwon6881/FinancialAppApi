@@ -22,6 +22,10 @@ public sealed class CategoryCleanupApplier
     // rather than applied with an undo that could only restore part of it.
     internal const int MaxUndoIds = 5000;
 
+    // How many categories one action may name. Larger requests are refused, never trimmed, so a
+    // merge or delete cannot silently skip a category the user selected.
+    internal const int MaxCategoriesPerAction = 20;
+
     private readonly AppDbContext _context;
     private readonly FinancialClock _clock;
 
@@ -41,6 +45,7 @@ public sealed class CategoryCleanupApplier
             "deletebyname" => await ApplyDeleteByNameAsync(action),
             "restoretransactions" => CleanupStepResult.Applied(await ApplyRestoreTransactionsAsync(action)),
             "restorerecurringpayments" => CleanupStepResult.Applied(await ApplyRestoreRecurringPaymentsAsync(action)),
+            "restoreguides" => CleanupStepResult.Applied(await ApplyRestoreGuidesAsync(action)),
             _ => CleanupStepResult.Applied(0)
         };
     }
@@ -75,6 +80,11 @@ public sealed class CategoryCleanupApplier
 
     private async Task<CleanupStepResult> ApplyDeleteCategoryAsync(CategoryCleanupAction action, List<CategoryCleanupAction> undoActions)
     {
+        if (CountActionCategories(action.Categories) > MaxCategoriesPerAction)
+        {
+            return CleanupStepResult.Conflict($"Remove at most {MaxCategoriesPerAction} categories at a time.");
+        }
+
         var applied = 0;
         foreach (var name in NormalizeActionCategories(action.Categories))
         {
@@ -113,6 +123,12 @@ public sealed class CategoryCleanupApplier
             return CleanupStepResult.Conflict("Replacement category no longer exists.");
         }
 
+        if (CountActionCategories(action.Categories) > MaxCategoriesPerAction)
+        {
+            return CleanupStepResult.Conflict($"Merge at most {MaxCategoriesPerAction} categories at a time.");
+        }
+
+        var targetFlow = CategoryFlowType.Normalize(target.Type);
         var applied = 0;
         foreach (var sourceName in NormalizeActionCategories(action.Categories))
         {
@@ -142,6 +158,16 @@ public sealed class CategoryCleanupApplier
                     $"{source.Name} has too many entries to merge in one step. Move them in smaller batches so the merge stays undoable.");
             }
 
+            // The destination's saved flow decides which side of the ledger its entries read on.
+            // Moving money in under a money-out category (or the reverse) would misfile them, so
+            // the merge is refused with the counts that conflict.
+            var flowConflict = FlowConflict(targetFlow, transactions, recurringPayments.Count);
+            if (flowConflict != null)
+            {
+                return CleanupStepResult.Conflict(
+                    $"{target.Name} only accepts {FlowLabel(targetFlow)}, but {source.Name} has {flowConflict}. Choose a destination that accepts both, or change its flow first.");
+            }
+
             var transactionIds = transactions.Select(t => t.Id).ToList();
             var recurringPaymentIds = recurringPayments.Select(rp => rp.Id).ToList();
 
@@ -155,9 +181,17 @@ public sealed class CategoryCleanupApplier
                 recurringPayment.Category = target.Name;
             }
 
+            var (guideCycleKey, guidesBefore) = await CategorySpendingGuideWriter.FoldPastIntoAsync(_context, _clock, source.Name, target.Name);
+            if (guidesBefore.Count > 0)
+            {
+                undoActions.Insert(0, new CategoryCleanupAction("restoreGuides", Categories: [source.Name, target.Name], CycleKey: guideCycleKey, Guides: guidesBefore));
+            }
+
             await RemoveCategoryAsync(source);
-            undoActions.Insert(0, new CategoryCleanupAction("restoreRecurringPayments", TargetCategory: source.Name, RecurringPaymentIds: recurringPaymentIds));
-            undoActions.Insert(0, new CategoryCleanupAction("restoreTransactions", TargetCategory: source.Name, TransactionIds: transactionIds));
+            // Categories carries the destination the rows moved into. Undo restores only rows that
+            // are still there, so a correction made after the merge is never overwritten.
+            undoActions.Insert(0, new CategoryCleanupAction("restoreRecurringPayments", Categories: [target.Name], TargetCategory: source.Name, RecurringPaymentIds: recurringPaymentIds));
+            undoActions.Insert(0, new CategoryCleanupAction("restoreTransactions", Categories: [target.Name], TargetCategory: source.Name, TransactionIds: transactionIds));
             undoActions.Insert(0, RestoreCategory(source));
             applied++;
         }
@@ -211,13 +245,17 @@ public sealed class CategoryCleanupApplier
             return 0;
         }
 
+        var movedInto = MovedInto(action);
         var transactions = await _context.Transactions.Where(t => ids.Contains(t.Id)).ToListAsync();
-        foreach (var transaction in transactions)
+        var restorable = transactions
+            .Where(t => movedInto == null || string.Equals(t.Category, movedInto, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var transaction in restorable)
         {
             transaction.Category = target;
         }
 
-        return transactions.Count;
+        return restorable.Count;
     }
 
     private async Task<int> ApplyRestoreRecurringPaymentsAsync(CategoryCleanupAction action)
@@ -229,14 +267,55 @@ public sealed class CategoryCleanupApplier
             return 0;
         }
 
+        var movedInto = MovedInto(action);
         var recurringPayments = await _context.RecurringPayments.Where(rp => ids.Contains(rp.Id)).ToListAsync();
-        foreach (var recurringPayment in recurringPayments)
+        var restorable = recurringPayments
+            .Where(rp => movedInto == null || string.Equals(rp.Category, movedInto, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var recurringPayment in restorable)
         {
             recurringPayment.Category = target;
         }
 
-        return recurringPayments.Count;
+        return restorable.Count;
     }
+
+    private async Task<int> ApplyRestoreGuidesAsync(CategoryCleanupAction action)
+    {
+        var names = NormalizeActionCategories(action.Categories);
+        if (names.Count == 0 || string.IsNullOrWhiteSpace(action.CycleKey) || action.Guides == null) return 0;
+        // The payload comes back from the client, so it may only describe the named categories with valid amounts.
+        if (action.Guides.Any(guide => !names.Contains(guide.CategoryName, StringComparer.OrdinalIgnoreCase)
+            || guide.EffectiveFromCycleKey.Length != 7 || string.CompareOrdinal(guide.EffectiveFromCycleKey, action.CycleKey) >= 0
+            || guide.LimitAmount is <= 0m or > 9_999_999_999.99m)) return 0;
+        await CategorySpendingGuideWriter.RestorePastAsync(_context, names, action.CycleKey, action.Guides);
+        return 1;
+    }
+
+    // Undo payloads written before the guard existed carry no destination; they restore as before.
+    private static string? MovedInto(CategoryCleanupAction action) =>
+        action.Categories is { Count: > 0 } names ? CategorySuggestionService.CleanCategoryName(names[0]) : null;
+
+    internal static string? FlowConflict(string targetFlow, IReadOnlyCollection<Transaction> transactions, int recurringPaymentCount)
+    {
+        if (targetFlow == CategoryFlowType.Both) return null;
+        // Recurring payments are bills, so they always read as money out.
+        var wrongSide = targetFlow == CategoryFlowType.Inflow
+            ? transactions.Count(t => t.Amount < 0) + recurringPaymentCount
+            : transactions.Count(t => t.Amount > 0);
+        if (wrongSide == 0) return null;
+        var noun = targetFlow == CategoryFlowType.Inflow ? "money-out entr" : "money-in entr";
+        return $"{wrongSide} {noun}{(wrongSide == 1 ? "y" : "ies")}";
+    }
+
+    internal static string FlowLabel(string flow) => flow == CategoryFlowType.Inflow ? "money in" : "money out";
+
+    private static int CountActionCategories(IEnumerable<string>? categories) =>
+        (categories ?? [])
+            .Select(CategorySuggestionService.CleanCategoryName)
+            .Where(name => name != null && !TransactionCategoryService.IsReservedName(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count();
 
     private static IReadOnlyList<string> NormalizeActionCategories(IEnumerable<string>? categories)
     {
@@ -245,7 +324,6 @@ public sealed class CategoryCleanupApplier
             .Where(name => name != null && !TransactionCategoryService.IsReservedName(name))
             .Select(name => name!)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(20)
             .ToList();
     }
 
