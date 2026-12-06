@@ -179,6 +179,25 @@ public class WishlistForecasterTests
         Assert.Equal(AiAssistantService.WishlistForecastStatus.AlreadyReached, Assert.Single(results).Status);
     }
 
+    [Fact]
+    public void FiniteCommitmentsMatchRewardsPage()
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Parity", "Fixtures", "reward-forecast.cases.json")));
+        foreach (var row in document.RootElement.GetProperty("commitmentCases").EnumerateArray())
+        {
+            var due = row.GetProperty("due").GetDecimal();
+            var policy = Policy([Item(1, "Reward", row.GetProperty("needed").GetDecimal())], [],
+                budgetedRewardsPerCycle: row.GetProperty("income").GetDecimal()) with
+            {
+                RequiredPerCycle = due,
+                Commitments = [new FinancialAppApi.Services.SavingsGoals.GoalPace(1, row.GetProperty("remaining").GetDecimal(),
+                    row.GetProperty("cycles").GetInt32(), due, 0m, due)]
+            };
+            var forecast = Assert.Single(AiAssistantService.ComputeWishlistForecast(policy));
+            Assert.Equal(policy.Today.AddDays(row.GetProperty("days").GetInt32()).ToString("yyyy-MM-dd"), forecast.EstimatedDate);
+        }
+    }
+
     public static IEnumerable<object?[]> ForecastDateCases()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Parity", "Fixtures", "reward-forecast.cases.json");

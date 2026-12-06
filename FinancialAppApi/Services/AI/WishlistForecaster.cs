@@ -13,7 +13,7 @@ namespace FinancialAppApi.Services;
 //   * when none of those cycles have positive Rewards, the current cycle's budget is the fallback;
 //   * "remaining" is the item price minus the current free Rewards balance (AvailableFunds),
 //     because wishlist goals are funded from unearmarked Rewards, not total net cash flow;
-//   * the target date is today + ceil(months * 30) days, exactly like the page;
+//   * projected income covers any deficit and finite goal shares in successive 30-day periods;
 //   * a wishlist reference that matches more than one open item returns a clarification
 //     marker instead of silently forecasting every item.
 public partial class AiAssistantService
@@ -29,8 +29,8 @@ public partial class AiAssistantService
     }
 
     // AvailableFunds is the current free Rewards balance (the pool's unassigned amount), matching
-    // the Wishlist page. RequiredPerCycle is removed from future Rewards inflow before projecting
-    // a wishlist date, so commitments cannot be spent twice. Today is the reference date for the
+    // the Wishlist page. Detailed commitments supersede the flat rate for date estimates.
+    // Today is the reference date for the
     // target date, and Cycles are the trailing cycles used to compute the gross savings rate.
     internal sealed record WishlistForecastPolicy(
         IReadOnlyList<AiWishlistRow> Wishlist,
@@ -42,7 +42,9 @@ public partial class AiAssistantService
         string? WishlistReference,
         decimal AvailableFunds = 0m,
         decimal RequiredPerCycle = 0m,
-        decimal? BudgetedRewardsPerCycle = null);
+        decimal? BudgetedRewardsPerCycle = null,
+        IReadOnlyList<SavingsGoals.GoalPace>? Commitments = null,
+        decimal CoverageDeficit = 0m);
 
     internal sealed record WishlistForecastResult(
         int WishlistItemId,
@@ -115,6 +117,10 @@ public partial class AiAssistantService
             ? $"Average positive Rewards saved across {perCycleRewards.Count} active cycle(s), less {policy.RequiredPerCycle:0.00} per cycle reserved for savings goals"
             : $"Budgeted Rewards per cycle, less {policy.RequiredPerCycle:0.00} per cycle reserved for savings goals";
 
+        var finite = policy.Commitments is { Count: > 0 };
+        if (finite)
+            rateAssumption = "Projected Rewards income covers existing shortages and current commitments until funded. Future renewals and optional transfers are excluded";
+
         return candidates.Select(w =>
         {
             var remaining = Math.Max(0m, w.Price - policy.AvailableFunds);
@@ -132,7 +138,7 @@ public partial class AiAssistantService
                     WishlistForecastStatus.InsufficientData, perCycleRewards,
                     "There is no Rewards history or current income budget to estimate a savings rate.");
             }
-            if (rate.Value <= 0m)
+            if ((finite ? grossRate : rate) <= 0m)
             {
                 return new WishlistForecastResult(
                     w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, rate, null, null,
@@ -142,7 +148,11 @@ public partial class AiAssistantService
                         : $"{rateAssumption} leaves no free Rewards to put toward this item; not currently on track.");
             }
 
-            if (EstimateThirtyDayProjection(policy.Today, remaining, rate.Value) is not { } estimate)
+            var needed = remaining + policy.CoverageDeficit;
+            var projection = finite
+                ? ProjectCommitments(policy.Today, needed, grossRate!.Value, policy.Commitments!)
+                : EstimateThirtyDayProjection(policy.Today, needed, rate.Value);
+            if (projection is not { } estimate)
             {
                 return new WishlistForecastResult(
                     w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, rate, null, null,
@@ -150,8 +160,6 @@ public partial class AiAssistantService
                     $"{rateAssumption} projects a date beyond the supported calendar range.");
             }
 
-            // Mirror the app: months = remaining / rate, target date = today + ceil(months*30)
-            // days. estimatedCycles is the whole-cycle ceiling of the same ratio.
             var (days, estimatedCycles) = estimate;
             var targetDate = policy.Today
                 .AddDays(days)
@@ -161,6 +169,30 @@ public partial class AiAssistantService
                 WishlistForecastStatus.Estimated, perCycleRewards,
                 $"{rateAssumption}; remaining = price minus free Rewards now; projected as today + {days} days, matching the Wishlist page.");
         }).ToList();
+    }
+
+    // Mirrors wishlist.ts. Reserve the unpaid share before spending this cycle's income.
+    private static (int Days, int Cycles)? ProjectCommitments(
+        DateTime today, decimal needed, decimal income, IReadOnlyList<SavingsGoals.GoalPace> goals)
+    {
+        var left = goals.Select(goal => goal.Remaining).ToArray();
+        var elapsed = 0;
+        while (left.Any(amount => amount > 0m))
+        {
+            for (var i = 0; i < goals.Count; i++)
+            {
+                var due = elapsed == 0 ? goals[i].OutstandingThisCycle
+                    : Math.Ceiling(left[i] * 100m / Math.Max(1, goals[i].CyclesRemaining - elapsed)) / 100m;
+                needed += due;
+                left[i] -= due;
+            }
+            if (needed <= income) break;
+            needed -= income;
+            elapsed++;
+            if ((DateTime.MaxValue - today).TotalDays < elapsed * 30) return null;
+        }
+        var tail = EstimateThirtyDayProjection(today.AddDays(elapsed * 30), needed, income);
+        return tail is { } rest ? (elapsed * 30 + rest.Days, elapsed + rest.Cycles) : null;
     }
 
     // Sum of positive Rewards-ledger attribution in a cycle, and whether the cycle had any

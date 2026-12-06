@@ -129,6 +129,8 @@ public class SavingsGoalServiceTests
             StartDate = "2026-01-27",
             NextDueDate = "2026-07-27",
             DueDate = 27,
+            // Tracked from this cycle, so no earlier month reads as an unpaid bill.
+            OccurrenceTrackingStartDate = new DateOnly(2026, 7, 1),
             Active = true
         });
         // A transaction for the next occurrence must not settle this month's bill merely because
@@ -153,6 +155,65 @@ public class SavingsGoalServiceTests
         Assert.Equal(100m, summary.TotalEarmarked);
         Assert.Equal(750m, summary.Unassigned);
     }
+
+    // Last cycle's bill is still owed from this bucket. Reserving only the current cycle's
+    // occurrence let a commitment or a reward claim take the money the arrears still need.
+    [Fact]
+    public async Task GetPoolSummaryAsync_HoldsPriorCycleUnpaidBillOutOfFreeBalance()
+    {
+        await using var context = NewContext(rewardsBalance: 2000m);
+        context.SavingsGoals.Add(NewGoal("Holiday", 3000m, earmarked: 1000m, targetDate: new DateOnly(2027, 1, 20)));
+        context.RecurringPayments.Add(new RecurringPayment
+        {
+            Id = "streaming",
+            Name = "Streaming bundle",
+            Amount = 400m,
+            Frequency = "Monthly",
+            Category = "Entertainment",
+            LedgerCategory = "Rewards",
+            AccountId = "acct-rewards",
+            StartDate = "2026-06-10",
+            NextDueDate = "2026-07-10",
+            DueDate = 10,
+            OccurrenceTrackingStartDate = new DateOnly(2026, 6, 1),
+            Active = true
+        });
+        context.RecurringPaymentOccurrences.Add(NewOccurrence("streaming", new DateOnly(2026, 6, 10), 400m, RecurringOccurrenceStatus.PartiallyPaid));
+        context.RecurringPaymentOccurrences.Add(NewOccurrence("streaming", new DateOnly(2026, 7, 10), 400m, RecurringOccurrenceStatus.Pending));
+        // Part of June's bill was paid this cycle; the other 300 is still owed.
+        context.Transactions.Add(new Transaction
+        {
+            Id = "streaming-june-part",
+            Date = new DateTime(2026, 7, 2),
+            Description = "Streaming bundle",
+            Category = "Entertainment",
+            LedgerCategory = "Rewards",
+            Amount = -100m,
+            AccountId = "acct-rewards",
+            RecurringPaymentId = "streaming",
+            RecurringOccurrenceDate = new DateOnly(2026, 6, 10)
+        });
+        await context.SaveChangesAsync();
+
+        var summary = await NewService(context).GetPoolSummaryAsync();
+
+        // 1900 on hand, less June's 300 remainder and July's 400.
+        Assert.Equal(1200m, summary.RewardsBalance);
+        Assert.Equal(200m, summary.Unassigned);
+    }
+
+    private static RecurringPaymentOccurrence NewOccurrence(string paymentId, DateOnly date, decimal amount, string status) => new()
+    {
+        Id = $"occ-{paymentId}-{date:yyyyMMdd}",
+        RecurringPaymentId = paymentId,
+        OccurrenceDate = date,
+        Name = paymentId,
+        ScheduledAmount = amount,
+        Category = "Entertainment",
+        LedgerCategory = "Rewards",
+        Status = status,
+        UserId = TestHelpers.DefaultUserId
+    };
 
     [Fact]
     public async Task GetPoolSummaryAsync_DoesNotHoldPausedPaymentOccurrenceOutOfFreeBalance()
@@ -912,6 +973,32 @@ public class SavingsGoalServiceTests
         var reversal = Assert.Single(context.SavingsGoalCompletions);
         Assert.NotNull(reversal.ReversedAt);
         Assert.Equal(transactionId, reversal.TransactionId);
+    }
+
+    [Theory]
+    [InlineData("Growth")]
+    public async Task DeletingCompletionCannotReopenAnUnsupportedFundingBucket(string formerBucket)
+    {
+        await using var context = NewContext(rewardsBalance: 3000m);
+        var goal = NewGoal("Car service", 1200m, new DateOnly(2026, 9, 20), earmarked: 1200m);
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+        var completed = await NewService(context).CompleteGoalAsync(goal.Id, "acct-rewards");
+        var id = completed.CompletionTransaction!.Id;
+        // Simulate a retained completion from before the funding policy changed.
+        context.SavingsGoals.Single().FundingBucket = formerBucket;
+        await context.SaveChangesAsync();
+        var balances = new CycleBalanceService(context);
+        var persistence = new TransactionPersistenceService(context, balances,
+            new RecurringOccurrenceService(Microsoft.Extensions.Logging.Abstractions.NullLogger<RecurringOccurrenceService>.Instance),
+            new Services.Stability.StabilityRecoveryService(context, balances));
+
+        var result = await persistence.DeleteTransactionAsync(id);
+
+        Assert.Equal(TransactionMutationStatus.Conflict, result.Status);
+        Assert.Equal(SavingsGoalStatus.Completed, context.SavingsGoals.Single().Status);
+        Assert.Null(context.SavingsGoalCompletions.Single().ReversedAt);
+        Assert.Contains(context.Transactions, transaction => transaction.Id == id);
     }
 
     [Fact]

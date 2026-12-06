@@ -1,6 +1,11 @@
 {
   "domain": "reward-forecast",
-  "version": 1,
+  "version": 2,
+  "commitmentCases": [
+    { "income": 1000, "needed": 2000, "remaining": 1600, "due": 800, "cycles": 2, "days": 108 },
+    { "income": 100, "needed": 100, "remaining": 200, "due": 200, "cycles": 1, "days": 90 },
+    { "income": 100, "needed": 50, "remaining": 100, "due": 0, "cycles": 2, "days": 15 }
+  ],
   "cases": [
     { "id": "date-with-fractional-cycle", "today": "2026-07-01", "remaining": 10, "rate": 90, "days": 4, "date": "2026-07-05" },
     { "id": "end-of-supported-calendar", "today": "9999-12-30", "remaining": 1, "rate": 30, "days": 1, "date": "9999-12-31" },

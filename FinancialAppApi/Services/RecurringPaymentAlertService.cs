@@ -36,25 +36,26 @@ public class RecurringPaymentAlertService
             .Where(r => r.Active)
             .ToListAsync(cancellationToken);
 
-        return await BuildAlertsAsync(setting.CycleDay, activeRecurring, cancellationToken);
+        return await GetSubscriptionAlertsAsync(setting.CycleDay, activeRecurring, cancellationToken);
     }
 
     // Overload for callers that already hold the cycle day and the active payments -- the dashboard
     // path loads both into its bootstrap snapshot, and re-reading them here cost /api/bootstrap two
     // round trips on every cold start and every post-drain reconciliation.
-    public Task<List<object>> GetSubscriptionAlertsAsync(
+    public async Task<List<object>> GetSubscriptionAlertsAsync(
         int cycleDay,
         List<RecurringPayment> activeRecurringPayments,
         CancellationToken cancellationToken = default) =>
-        BuildAlertsAsync(cycleDay, activeRecurringPayments, cancellationToken);
+        (await GetDashboardAlertsAsync(cycleDay, activeRecurringPayments, DateOnly.MinValue, cancellationToken)).Alerts;
 
-    private async Task<List<object>> BuildAlertsAsync(
+    internal async Task<(List<object> Alerts, decimal Essentials, decimal Rewards)> GetDashboardAlertsAsync(
         int cycleDay,
         List<RecurringPayment> activeRecurring,
+        DateOnly cycleStart,
         CancellationToken cancellationToken)
     {
         var occurrences = await _occurrenceLedger.GetPendingDueAsync(activeRecurring, cancellationToken);
-        if (occurrences.Count == 0) return [];
+        if (occurrences.Count == 0) return ([], 0m, 0m);
 
         var partiallyPaid = occurrences.Where(o => o.Status == RecurringOccurrenceStatus.PartiallyPaid).ToList();
         var transactionsByOcc = new Dictionary<(string PaymentId, DateOnly Date), List<Transaction>>();
@@ -82,7 +83,8 @@ public class RecurringPaymentAlertService
             payment => Math.Abs(payment.Amount),
             StringComparer.Ordinal);
 
-        return occurrences.Select(occurrence =>
+        decimal essentials = 0m, rewards = 0m;
+        var alerts = occurrences.Select(occurrence =>
         {
             var txs = transactionsByOcc.GetValueOrDefault((occurrence.RecurringPaymentId, occurrence.OccurrenceDate)) ?? [];
             // The shared helper, not a local copy: the discarded-marker rule and the compare-by-
@@ -90,6 +92,14 @@ public class RecurringPaymentAlertService
             var paidSoFar = RecurringOccurrenceAmounts.PaidSoFar(txs);
             var scheduled = Math.Abs(occurrence.ScheduledAmount ?? parentAmounts.GetValueOrDefault(occurrence.RecurringPaymentId));
             var remaining = RecurringOccurrenceAmounts.Remaining(scheduled, paidSoFar);
+
+            // Current occurrences already contribute through the dashboard cycle snapshot.
+            var owed = occurrence.Status == RecurringOccurrenceStatus.PartiallyPaid ? remaining : scheduled;
+            if (occurrence.OccurrenceDate < cycleStart && parentAmounts.ContainsKey(occurrence.RecurringPaymentId))
+            {
+                if (string.Equals(occurrence.LedgerCategory, "Essentials", StringComparison.OrdinalIgnoreCase)) essentials += owed;
+                if (string.Equals(occurrence.LedgerCategory, "Rewards", StringComparison.OrdinalIgnoreCase)) rewards += owed;
+            }
 
             var (month, year) = CategoryAttributionService.GetCycleMonthAndYearForDate(
                 occurrence.OccurrenceDate.ToDateTime(TimeOnly.MinValue), cycleDay);
@@ -100,7 +110,7 @@ public class RecurringPaymentAlertService
                 id = occurrence.Id,
                 recurringPaymentId = occurrence.RecurringPaymentId,
                 name = occurrence.Name,
-                amount = ObfuscationHelper.Obfuscate(occurrence.Status == RecurringOccurrenceStatus.PartiallyPaid ? remaining : scheduled),
+                amount = ObfuscationHelper.Obfuscate(owed),
                 scheduledAmount = ObfuscationHelper.Obfuscate(scheduled),
                 paidAmount = ObfuscationHelper.Obfuscate(paidSoFar),
                 remainingAmount = ObfuscationHelper.Obfuscate(remaining),
@@ -120,6 +130,7 @@ public class RecurringPaymentAlertService
                 cycleLabel
             };
         }).ToList();
+        return (alerts, essentials, rewards);
     }
 
 }

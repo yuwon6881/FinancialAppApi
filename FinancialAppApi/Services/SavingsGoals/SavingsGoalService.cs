@@ -64,6 +64,7 @@ public sealed record SavingsGoalPoolSummary(
     // accepts a bucket fills the same fields for an Essentials pool and labels it here.
     public string FundingBucket { get; init; } = SavingsGoalFundingBucket.Rewards;
     public decimal Balance => RewardsBalance;
+    internal decimal CoverageDeficit { get; init; }
     internal decimal UnfinishedRequiredPerCycle { get; init; }
 }
 
@@ -73,8 +74,8 @@ public sealed record SavingsGoalPoolSummary(
 /// Two rules hold everything together:
     /// 1. Earmarks are bookkeeping on money that already exists. Completing a goal consumes its
     ///    earmark through one linked bucket ledger expense; authoring and funding remain ledger-neutral.
-    /// 2. SUM(earmarked) can never exceed its bucket balance. Every mutation that grows an earmark
-    ///    re-checks this against a freshly computed balance while holding the shared user lock, so
+    /// 2. New reservations check available backing under the shared user lock. Subsequent ledger
+    ///    spending can leave existing earmarks underfunded. Funding is serialized, so
     ///    a stale client (or a replayed offline op) cannot over-commit the pool.
 /// </summary>
 public partial class SavingsGoalService
@@ -188,6 +189,7 @@ public partial class SavingsGoalService
             cycleKey)
         {
             FundingBucket = fundingBucket,
+            CoverageDeficit = Math.Max(0m, totalEarmarked + pendingBucket - bucketBalance),
             UnfinishedRequiredPerCycle = unfinishedRequiredPerCycle,
         };
     }

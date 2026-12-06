@@ -134,6 +134,11 @@ public partial class TransactionPersistenceService
         var goal = await _context.SavingsGoals.FindAsync([completion.SavingsGoalId], cancellationToken);
         if (goal != null)
         {
+            if (!SavingsGoals.SavingsGoalService.IsAllowedFundingBucket(goal.FundingBucket))
+            {
+                return "Deleting this entry would reopen a commitment in a bucket that no longer supports commitments.";
+            }
+
             var expectedStatus = completion.WasRecurring
                 ? SavingsGoalStatus.Active
                 : SavingsGoalStatus.Completed;

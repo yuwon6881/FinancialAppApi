@@ -413,6 +413,11 @@ public partial class FinancialService
             activeRange.start,
             activeRange.end);
 
+        var (pendingNotifications, earlierEssentials, earlierRewards) = summaryOnly
+            ? (new List<object>(), 0m, 0m)
+            : await _recurringPaymentAlertService.GetDashboardAlertsAsync(
+                cycleDay, allRecurring, DateOnly.FromDateTime(activeRange.start), cancellationToken);
+
         // Null under summaryOnly: that path deliberately skips EnsureComputedThroughAsync, and the
         // reload obligation is only trustworthy once the cache is complete.
         var stabilityRecovery = summaryOnly
@@ -424,9 +429,9 @@ public partial class FinancialService
                 activeCycleTxs,
                 selectedBudgetStability,
                 selectedRemStability,
-                unpaidEssentials,
+                unpaidEssentials + earlierEssentials,
                 cancellationToken,
-                rewardsRecurringCommitted: unpaidRewards);
+                rewardsRecurringCommitted: unpaidRewards + earlierRewards);
 
         var categoryLimitProgress = await BuildCategoryLimitProgressAsync(
             activeCycleTxs,
@@ -437,13 +442,6 @@ public partial class FinancialService
             activeRange.start,
             activeRange.end,
             cancellationToken);
-
-        var pendingNotifications = summaryOnly
-            ? new List<object>()
-            : await _recurringPaymentAlertService.GetSubscriptionAlertsAsync(
-                cycleDay,
-                allRecurring,
-                cancellationToken);
 
         var monthlyCategoryBreakdown = ReportMetricsCalculator.BuildBreakdown(activeCycleTxs);
 

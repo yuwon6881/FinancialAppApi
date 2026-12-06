@@ -113,8 +113,15 @@ public partial class SavingsGoalService
 
         var occurrences = await _recurringOccurrenceLedger.GetRangeAsync(
             payments, startOnly, endOnly, cancellationToken: cancellationToken);
+        // A bill left unpaid in an earlier cycle is still owed from this bucket. Counting only the
+        // current cycle's occurrences handed that money back as free, so a commitment or a reward
+        // claim could take it and leave the arrears unpayable.
+        var arrears = await _recurringOccurrenceLedger.GetPendingDueAsync(payments, cancellationToken);
         var activeIds = payments.Select(payment => payment.Id).ToHashSet(StringComparer.Ordinal);
-        var claimed = occurrences.Where(occurrence => activeIds.Contains(occurrence.RecurringPaymentId)).ToList();
+        var claimed = occurrences
+            .Concat(arrears.Where(occurrence => occurrence.OccurrenceDate < startOnly))
+            .Where(occurrence => activeIds.Contains(occurrence.RecurringPaymentId))
+            .ToList();
 
         // Only a partially paid occurrence needs its ledger rows read; every other status either
         // claims its full scheduled amount or claims nothing.
@@ -215,7 +222,7 @@ public partial class SavingsGoalService
         return null;
     }
 
-    private static bool IsAllowedFundingBucket(string? fundingBucket) =>
+    internal static bool IsAllowedFundingBucket(string? fundingBucket) =>
         fundingBucket is SavingsGoalFundingBucket.Essentials or SavingsGoalFundingBucket.Rewards;
 
     private static void EnsureFundingBucket(string fundingBucket)

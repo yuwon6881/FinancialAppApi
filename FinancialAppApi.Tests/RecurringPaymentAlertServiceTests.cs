@@ -8,6 +8,21 @@ namespace FinancialAppApi.Tests;
 public class RecurringPaymentAlertServiceTests
 {
     [Fact]
+    public async Task RecoveryReservesEarlierBillsWithoutCountingCurrentAlertsTwice()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var payment = MonthlyHousehold();
+        payment.LedgerCategory = "Rewards";
+        context.RecurringPayments.Add(payment);
+        await context.SaveChangesAsync();
+        var service = NewService(context, new DateTimeOffset(2026, 8, 28, 12, 0, 0, TimeSpan.Zero));
+        var result = await service.GetDashboardAlertsAsync(28, [payment], new DateOnly(2026, 8, 28), default);
+        Assert.Equal(2, result.Alerts.Count);
+        Assert.Equal(870m, result.Rewards);
+        Assert.Equal(0m, result.Essentials);
+    }
+
+    [Fact]
     public async Task GetSubscriptionAlertsAsync_DoesNotAlertForOccurrencePaidBeforeItsCycle()
     {
         await using var context = TestHelpers.NewInMemoryContext();

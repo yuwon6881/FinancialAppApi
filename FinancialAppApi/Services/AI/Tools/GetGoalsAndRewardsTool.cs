@@ -86,7 +86,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
             // A timeline is a function of balances; it is not offered while they are hidden.
             forecast = context.SensitiveMode || wishlist.All(item => item.IsPurchased)
                 ? null
-                : await ForecastAsync(wishlist, rewardName, rewardsPool, context, cancellationToken)
+                : await ForecastAsync(wishlist, rewardName, rewardsPool, goals, context, cancellationToken)
         });
     }
 
@@ -94,6 +94,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
         IReadOnlyList<AiAssistantService.AiWishlistRow> wishlist,
         string? rewardName,
         SavingsGoalPoolSummary rewardsPool,
+        IReadOnlyList<SavingsGoal> goals,
         AiToolContext context,
         CancellationToken cancellationToken)
     {
@@ -124,7 +125,11 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
             rewardName,
             rewardsPool.Unassigned,
             rewardsPool.UnfinishedRequiredPerCycle,
-            income > 0m ? income * rewardsAllocation : null));
+            income > 0m ? income * rewardsAllocation : null,
+            goals.Where(goal => goal.Status == SavingsGoalStatus.Active && goal.FundingBucket == SavingsGoalFundingBucket.Rewards)
+                .Select(goal => SavingsGoalPacing.ComputePace(goal, context.Today, context.CycleDay, rewardsPool.CurrentCycleKey))
+                .Where(pace => !pace.IsFunded).ToList(),
+            rewardsPool.CoverageDeficit));
 
         return results.Select(result => new
         {
