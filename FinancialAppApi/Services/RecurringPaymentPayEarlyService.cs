@@ -304,6 +304,12 @@ public class RecurringPaymentPayEarlyService
     /// </remarks>
     public async Task<Dictionary<string, DateOnly>> GetNextUnpaidOccurrencesAsync(
         IReadOnlyList<RecurringPaymentProjection> payments,
+        CancellationToken cancellationToken = default) =>
+        (await GetNextUnpaidRowsAsync(payments, cancellationToken))
+            .ToDictionary(pair => pair.Key, pair => pair.Value.OccurrenceDate, StringComparer.Ordinal);
+
+    internal async Task<Dictionary<string, RecurringPaymentOccurrence>> GetNextUnpaidRowsAsync(
+        IReadOnlyList<RecurringPaymentProjection> payments,
         CancellationToken cancellationToken = default)
     {
         // The recurrence engine reads only these five fields, and the list endpoints hold a
@@ -334,10 +340,7 @@ public class RecurringPaymentPayEarlyService
 
         var occurrences = await _occurrenceLedger.GetNextPendingAsync(
             active, today, includeFrom: true, cancellationToken);
-        return occurrences.ToDictionary(
-            pair => pair.Key,
-            pair => pair.Value.OccurrenceDate,
-            StringComparer.Ordinal);
+        return occurrences;
     }
 
     private static string BuildClientTransactionId(string clientKey)

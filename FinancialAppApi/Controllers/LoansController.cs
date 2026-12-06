@@ -241,12 +241,14 @@ public sealed class LoansController : ControllerBase
     {
         OccurrenceDate = payment.OccurrenceDate.ToString("yyyy-MM-dd"),
         Payment = ObfuscationHelper.Obfuscate(payment.Payment),
-        Interest = ObfuscationHelper.Obfuscate(payment.Interest),
-        Principal = ObfuscationHelper.Obfuscate(payment.Principal),
+        Interest = payment.IsSettlement ? null : ObfuscationHelper.Obfuscate(payment.Interest),
+        Principal = payment.IsSettlement ? null : ObfuscationHelper.Obfuscate(payment.Principal),
         BalanceBefore = ObfuscationHelper.Obfuscate(payment.BalanceBefore),
         BalanceAfter = ObfuscationHelper.Obfuscate(payment.BalanceAfter),
         Surplus = ObfuscationHelper.Obfuscate(payment.Surplus),
         PaymentDidNotCoverInterest = payment.PaymentDidNotCoverInterest,
+        PaidDate = payment.PaidDate?.ToString("yyyy-MM-dd"),
+        IsSettlement = payment.IsSettlement,
         TransactionId = payment.TransactionId
     };
 
@@ -346,10 +348,12 @@ public sealed class LoanSnapshotDto
 
 public sealed class LoanPaymentDto
 {
+    public string? PaidDate { get; set; }
+    public bool IsSettlement { get; set; }
     public string OccurrenceDate { get; set; } = string.Empty;
     public string Payment { get; set; } = string.Empty;
-    public string Interest { get; set; } = string.Empty;
-    public string Principal { get; set; } = string.Empty;
+    public string? Interest { get; set; }
+    public string? Principal { get; set; }
     public string BalanceBefore { get; set; } = string.Empty;
     public string BalanceAfter { get; set; } = string.Empty;
     public string Surplus { get; set; } = string.Empty;

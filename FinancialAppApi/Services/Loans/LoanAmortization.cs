@@ -21,7 +21,9 @@ public sealed record LoanPaymentSplit(
     decimal BalanceAfter,
     decimal Surplus,
     bool PaymentDidNotCoverInterest,
-    string? TransactionId = null);
+    string? TransactionId = null,
+    DateOnly? PaidDate = null,
+    bool IsSettlement = false);
 
 public sealed record LoanScheduleEntry(
     DateOnly OccurrenceDate,
@@ -139,6 +141,18 @@ public static class LoanAmortization
             transactionId);
     }
 
+    // Each period can round both the instalment and interest by half a cent.
+    // Carry that bound forward so genuine underpayments never become a large automatic debit.
+    internal static decimal RoundingAllowance(Loan loan, string? frequency)
+    {
+        var rate = AnnualRate(loan.AnnualRatePercent) / PeriodsPerYear(frequency);
+        var cap = ScheduledPayment(loan, frequency);
+        var bound = 0m;
+        for (var i = 0; i < loan.TermPeriods && bound < cap; i++)
+            bound = bound * (1 + rate) + 0.01m;
+        return Math.Min(cap, RoundMoney(bound));
+    }
+
     public static LoanScheduleEntry ApplyScheduledPayment(
         Loan loan,
         string? frequency,
@@ -160,10 +174,11 @@ public static class LoanAmortization
             previousAccrualDate,
             interestDueOverride: interestDueOverride);
         if (loan.InterestMethod != LoanInterestMethod.InterestOnly
-            && paymentNumber == loan.TermPeriods && split.BalanceAfter == 0.01m)
+            && paymentNumber == loan.TermPeriods && split.BalanceAfter > 0m && !split.PaymentDidNotCoverInterest
+            && split.BalanceAfter <= RoundingAllowance(loan, frequency))
         {
-            return new LoanScheduleEntry(occurrenceDate, split.Payment + 0.01m,
-                split.Interest, split.Principal + 0.01m, 0m);
+            return new LoanScheduleEntry(occurrenceDate, split.Payment + split.BalanceAfter,
+                split.Interest, split.Principal + split.BalanceAfter, 0m);
         }
 
         return new LoanScheduleEntry(

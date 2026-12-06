@@ -52,7 +52,7 @@ public class RecurringOccurrenceLedgerServiceTests
     }
 
     [Fact]
-    public async Task GetPendingDueAsync_StopsSurfacingPendingOccurrenceOnceTodayIsPastEndDate()
+    public async Task GetPendingDueAsync_KeepsOutstandingAfterEndDate()
     {
         await using var context = TestHelpers.NewInMemoryContext();
         var payment = Payment();
@@ -64,11 +64,11 @@ public class RecurringOccurrenceLedgerServiceTests
 
         var rows = await Ledger(context, ClockAt(2026, 8, 6)).GetPendingDueAsync([payment]);
 
-        Assert.Empty(rows);
+        Assert.Single(rows);
     }
 
     [Fact]
-    public async Task GetPendingDueAsync_KeepsItsLookbackAfterReadingAnOlderCycle()
+    public async Task GetPendingDueAsync_FindsPersistedArrearsOutsideGenerationWindow()
     {
         await using var context = TestHelpers.NewInMemoryContext();
         var historicalDate = new DateOnly(2023, 8, 5);
@@ -80,11 +80,10 @@ public class RecurringOccurrenceLedgerServiceTests
         var ledger = Ledger(context, ClockAt(2026, 8, 5));
 
         var history = await ledger.GetRangeAsync([payment], historicalDate, historicalDate);
-        var reminders = await ledger.GetPendingDueAsync([payment]);
+        var reminders = await Ledger(context, ClockAt(2026, 8, 5)).GetPendingDueAsync([payment]);
 
         Assert.Equal(RecurringOccurrenceStatus.Pending, Assert.Single(history).Status);
-        Assert.Equal(new DateOnly(2024, 8, 5), reminders.First().OccurrenceDate);
-        Assert.DoesNotContain(reminders, occurrence => occurrence.OccurrenceDate == historicalDate);
+        Assert.Equal(historicalDate, reminders.First().OccurrenceDate);
     }
 
     [Fact]
@@ -168,6 +167,7 @@ public class RecurringOccurrenceLedgerServiceTests
 
         var occurrence = Assert.Single(rows);
         Assert.Equal(RecurringOccurrenceStatus.Discarded, occurrence.Status);
+        Assert.True(occurrence.Reconstructed);
         Assert.Null(occurrence.ScheduledAmount);
     }
 
@@ -282,6 +282,24 @@ public class RecurringOccurrenceLedgerServiceTests
         PaymentMode = RecurringPaymentMode.Manual,
         OccurrenceTrackingStartDate = new DateOnly(2026, 8, 1)
     };
+
+    [Fact]
+    public async Task NextPending_SkipsFiveYearsPaidAheadAndPreservesTheEntireTerm()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var bill = Payment();
+        var first = new DateOnly(2026, 8, 5);
+        context.Add(bill);
+        for (var i = 0; i < 60; i++)
+            context.Add(Occurrence(bill.Id, first.AddMonths(i), RecurringOccurrenceStatus.Paid));
+        await context.SaveChangesAsync();
+        var ledger = Ledger(context, ClockAt(2056, 7, 5));
+        var next = await ledger.GetNextPendingAsync(bill, first, true);
+        Assert.Equal(first.AddMonths(60), next?.OccurrenceDate);
+        await ledger.PreserveThroughTodayAndResetFutureAsync(bill);
+        await context.SaveChangesAsync();
+        Assert.Equal(360, context.RecurringPaymentOccurrences.Count());
+    }
 
     private static LedgerAccount Account() => new()
     {

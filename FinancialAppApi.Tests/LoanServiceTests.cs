@@ -1,3 +1,4 @@
+using FinancialAppApi.Services;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.Loans;
 
@@ -420,6 +421,47 @@ public sealed class LoanServiceTests
 
         Assert.Equal(LoanMutationStatus.Success, status);
         Assert.Empty(context.LoanRepaymentActions);
+    }
+
+    [Theory]
+    [InlineData(6, 2997.75, 3000.44)]
+    [InlineData(4, 2387.08, 2384.68)]
+    public async Task Mortgage_FinalBillAndAll360HistoryRowsAgree(decimal rate, decimal regular, decimal final)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var bill = NewPayment();
+        bill.Amount = -regular;
+        bill.EndDate = "2055-12-01";
+        bill.OccurrenceTrackingStartDate = new DateOnly(2026, 1, 1);
+        var loan = NewLoan();
+        loan.OpeningPrincipal = 500000m;
+        loan.AnnualRatePercent = rate;
+        loan.TermPeriods = 360;
+        context.AddRange(bill, loan);
+        var ledger = new RecurringOccurrenceLedgerService(context, new RecurringOccurrenceService(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<RecurringOccurrenceService>.Instance), FinancialClock.Utc);
+        for (var i = 0; i < 360; i++)
+        {
+            var date = loan.TrackingStartDate.AddMonths(i);
+            if (i == 359)
+            {
+                await context.SaveChangesAsync();
+                var row = Assert.Single(await ledger.GetRangeAsync([bill], date, date));
+                Assert.Equal(final, row.ScheduledAmount);
+            }
+            context.Transactions.Add(new Transaction
+            {
+                Id = $"mortgage-{i}", Date = date.ToDateTime(TimeOnly.MinValue),
+                PostedAt = date.ToDateTime(TimeOnly.MinValue), Description = bill.Name,
+                Category = "Bills", LedgerCategory = "Essentials", Amount = -(i == 359 ? final : regular),
+                RecurringPaymentId = bill.Id, RecurringOccurrenceDate = date
+            });
+        }
+        await context.SaveChangesAsync();
+        var history = Assert.Single(await new LoanService(context).GetLoansAsync()).Replay;
+        Assert.Equal(360, history.Payments.Count);
+        Assert.Equal(0m, history.OutstandingBalance);
+        Assert.Empty(history.FutureSchedule);
     }
 
     private static LoanRepaymentAction NewFullSettlementAction() => new()

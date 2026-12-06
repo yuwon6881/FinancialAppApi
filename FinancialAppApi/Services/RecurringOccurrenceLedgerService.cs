@@ -6,12 +6,7 @@ namespace FinancialAppApi.Services;
 
 public sealed partial class RecurringOccurrenceLedgerService
 {
-    private const int MaxOccurrencesToScan = 60;
-
-    // How far back GetPendingDueAsync will look for a still-unresolved bill. Two years is well past
-    // any reminder that is still actionable, and it is what stops the dashboard's cost from growing
-    // with the age of the account. Only the reminder read is bounded -- the occurrence ledger itself
-    // keeps its full history.
+    // Bound generation only. Persisted arrears remain actionable until resolved.
     private const int PendingDueLookbackMonths = 24;
     private readonly AppDbContext _context;
     private readonly RecurringOccurrenceService _dates;
@@ -60,6 +55,7 @@ public sealed partial class RecurringOccurrenceLedgerService
         {
             EnsureRange(payment, start, end);
         }
+        await AlignMaturityAsync(activePayments, cancellationToken);
         await SaveIfChangedAsync(cancellationToken);
 
         var occurrences = _known.Values.Where(occurrence =>
@@ -80,21 +76,16 @@ public sealed partial class RecurringOccurrenceLedgerService
         if (active.Count == 0) return new List<RecurringPaymentOccurrence>();
 
         var activeIds = active.Select(payment => payment.Id).ToHashSet(StringComparer.Ordinal);
-        var endDates = active.ToDictionary(
-            payment => payment.Id,
-            payment => DateOnly.TryParseExact(payment.EndDate, "yyyy-MM-dd", out var end)
-                ? end
-                : (DateOnly?)null,
-            StringComparer.Ordinal);
-        // Bounded rather than "everything since the bill started". This method only ever returns
-        // rows that are still unresolved and already due, so reading a decade of settled history to
-        // filter it away is pure cost that grows with the age of the account. Anything older than
-        // the window is left untouched -- paid and discarded rows stay exactly as they are; the
-        // only behavioral consequence is that a bill left unresolved for longer than the window
-        // stops being nagged about, which is the intended reading of a reminder.
         var windowStart = today.AddMonths(-PendingDueLookbackMonths);
         var earliest = active.Min(payment => Later(TrackingStart(payment), windowStart));
-        await LoadRangeAsync(activeIds, earliest, today, cancellationToken);
+        // Load the generation window and older arrears together. Only the recent range
+        // is complete, so a missing older row must still be looked up normally.
+        var dueRows = await _context.RecurringPaymentOccurrences.Where(o =>
+            activeIds.Contains(o.RecurringPaymentId) && o.OccurrenceDate <= today &&
+            (o.OccurrenceDate >= earliest || o.Status == RecurringOccurrenceStatus.Pending ||
+             o.Status == RecurringOccurrenceStatus.PartiallyPaid)).ToListAsync(cancellationToken);
+        foreach (var row in dueRows) Remember(row);
+        foreach (var id in activeIds) _loaded.Add((id, earliest, today));
         var invented = false;
         foreach (var payment in active)
         {
@@ -109,15 +100,13 @@ public sealed partial class RecurringOccurrenceLedgerService
         {
             await BackfillTaggedTransactionsAsync(active, null, earliest, today, cancellationToken);
         }
+        await AlignMaturityAsync(active, cancellationToken);
         await SaveIfChangedAsync(cancellationToken);
 
         var occurrences = _known.Values.Where(occurrence =>
             activeIds.Contains(occurrence.RecurringPaymentId)
             && RecurringOccurrenceStatus.IsUnresolved(occurrence.Status)
-            && occurrence.OccurrenceDate >= windowStart
-            && occurrence.OccurrenceDate <= today
-            && (endDates[occurrence.RecurringPaymentId] is not { } end
-                || today <= end)).ToList();
+            && occurrence.OccurrenceDate <= today).ToList();
         occurrences = await DropOrphanedPendingAsync(
             occurrences,
             activeIds,
@@ -180,24 +169,8 @@ public sealed partial class RecurringOccurrenceLedgerService
         bool includeFrom,
         CancellationToken cancellationToken = default)
     {
-        var cursor = includeFrom ? from : from.AddDays(1);
-        var trackingStart = TrackingStart(payment);
-        if (cursor < trackingStart) cursor = trackingStart;
-
-        for (var i = 0; i < MaxOccurrencesToScan; i++)
-        {
-            var date = _dates.GetNextOccurrenceOnOrAfter(payment, cursor);
-            if (date == null) return null;
-            var occurrence = await EnsureOccurrenceAsync(payment, date.Value, cancellationToken);
-            if (RecurringOccurrenceStatus.IsUnresolved(occurrence.Status))
-            {
-                await _context.SaveChangesAsync(cancellationToken);
-                return occurrence;
-            }
-            cursor = date.Value.AddDays(1);
-        }
-
-        return null;
+        var rows = await FindNextPendingAsync([payment], from, includeFrom, cancellationToken);
+        return rows.GetValueOrDefault(payment.Id);
     }
 
     public async Task<Dictionary<string, RecurringPaymentOccurrence>> GetNextPendingAsync(
@@ -206,7 +179,12 @@ public sealed partial class RecurringOccurrenceLedgerService
         bool includeFrom,
         CancellationToken cancellationToken = default)
     {
-        var active = payments.Where(payment => payment.Active).ToList();
+        return await FindNextPendingAsync(payments.Where(payment => payment.Active).ToList(), from, includeFrom, cancellationToken);
+    }
+
+    private async Task<Dictionary<string, RecurringPaymentOccurrence>> FindNextPendingAsync(
+        List<RecurringPayment> active, DateOnly from, bool includeFrom, CancellationToken cancellationToken)
+    {
         if (active.Count == 0) return [];
 
         var firstCursor = includeFrom ? from : from.AddDays(1);
@@ -231,7 +209,7 @@ public sealed partial class RecurringOccurrenceLedgerService
         foreach (var payment in active)
         {
             var cursor = firstCursor < TrackingStart(payment) ? TrackingStart(payment) : firstCursor;
-            for (var index = 0; index < MaxOccurrencesToScan; index++)
+            while (cursor < DateOnly.MaxValue)
             {
                 var date = _dates.GetNextOccurrenceOnOrAfter(payment, cursor);
                 if (date == null) break;
@@ -247,6 +225,7 @@ public sealed partial class RecurringOccurrenceLedgerService
                 cursor = date.Value.AddDays(1);
             }
         }
+        await AlignMaturityAsync(active, cancellationToken);
         await SaveIfChangedAsync(cancellationToken);
         return result;
     }
@@ -260,6 +239,7 @@ public sealed partial class RecurringOccurrenceLedgerService
         if (preserveThroughToday)
         {
             await LoadRangeAsync(payment.Id, TrackingStart(payment), today, cancellationToken);
+            await BackfillTaggedTransactionsAsync([payment], null, TrackingStart(payment), today, cancellationToken);
             EnsureRange(payment, TrackingStart(payment), today);
         }
         var futurePending = await _context.RecurringPaymentOccurrences
@@ -291,7 +271,9 @@ public sealed partial class RecurringOccurrenceLedgerService
         bool scheduleAuthorized = false)
     {
         var existing = await FindAsync(payment.Id, date, cancellationToken);
-        return existing ?? Materialize(payment, date, scheduleAuthorized);
+        var row = existing ?? Materialize(payment, date, scheduleAuthorized);
+        await AlignMaturityAsync([payment], cancellationToken);
+        return row;
     }
 
     public async Task<RecurringPaymentOccurrence?> FindByTransactionAsync(
@@ -469,7 +451,7 @@ public sealed partial class RecurringOccurrenceLedgerService
             : requestedStart;
         var cursor = start;
         var materialized = false;
-        for (var i = 0; i < MaxOccurrencesToScan; i++)
+        while (cursor <= requestedEnd)
         {
             var date = _dates.GetNextOccurrenceOnOrAfter(payment, cursor);
             if (date == null || date > requestedEnd) break;

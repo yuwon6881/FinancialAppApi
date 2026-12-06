@@ -157,7 +157,7 @@ public partial class FinancialService
                 occurrence.Name,
                 scheduled.HasValue
                     ? ObfuscationHelper.Obfuscate(occurrence.Status == RecurringOccurrenceStatus.PartiallyPaid ? remaining!.Value : scheduled.Value)
-                    : null,
+                    : occurrence.Reconstructed && paid > 0m ? ObfuscationHelper.Obfuscate(paid) : null,
                 occurrence.Category ?? string.Empty,
                 occurrence.LedgerCategory ?? string.Empty,
                 occurrence.OccurrenceDate.ToString("yyyy-MM-dd"),
@@ -168,7 +168,8 @@ public partial class FinancialService
                 activePaymentIds.Contains(occurrence.RecurringPaymentId),
                 scheduledAmount: scheduled.HasValue ? ObfuscationHelper.Obfuscate(scheduled.Value) : null,
                 paidAmount: ObfuscationHelper.Obfuscate(paid),
-                remainingAmount: remaining.HasValue ? ObfuscationHelper.Obfuscate(remaining.Value) : null);
+                remainingAmount: remaining.HasValue ? ObfuscationHelper.Obfuscate(remaining.Value) : null,
+                reconstructed: occurrence.Reconstructed);
         }).ToList();
     }
 
@@ -252,6 +253,11 @@ public partial class FinancialService
         // selectable as well, so the next cycle can be opened before it starts.
         var minYear = Math.Min(CycleYear(today), first.HasValue ? CycleYear(TransactionDate.ToDateOnly(first.Value)) : today.Year);
         var maxYear = Math.Max(today.Year, last.HasValue ? CycleYear(TransactionDate.ToDateOnly(last.Value)) : today.Year);
+
+        var firstBill = await _context.RecurringPaymentOccurrences
+            .OrderBy(o => o.OccurrenceDate).Select(o => (DateOnly?)o.OccurrenceDate)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (firstBill.HasValue) minYear = Math.Min(minYear, CycleYear(firstBill.Value));
 
         return Enumerable.Range(minYear, maxYear - minYear + 1).ToList();
     }

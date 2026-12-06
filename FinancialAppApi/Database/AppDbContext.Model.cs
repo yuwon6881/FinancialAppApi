@@ -132,6 +132,7 @@ public partial class AppDbContext
 
         modelBuilder.Entity<RecurringPaymentOccurrence>(entity =>
         {
+            entity.HasIndex(e => new { e.UserId, e.OccurrenceDate });
             entity.Property(e => e.ScheduledAmount).HasColumnType("numeric(12,2)");
             entity.HasIndex(e => new { e.UserId, e.RecurringPaymentId, e.OccurrenceDate }).IsUnique();
             entity.HasIndex(e => new { e.UserId, e.Status, e.OccurrenceDate });

@@ -94,8 +94,10 @@ public sealed class GetLoansTool : IAiTool
         {
             occurrenceDate = payment.OccurrenceDate.ToString("yyyy-MM-dd"),
             payment = payment.Payment,
-            interest = payment.Interest,
-            principal = payment.Principal,
+            paidDate = payment.PaidDate?.ToString("yyyy-MM-dd"),
+            isSettlement = payment.IsSettlement,
+            interest = payment.IsSettlement ? (decimal?)null : payment.Interest,
+            principal = payment.IsSettlement ? (decimal?)null : payment.Principal,
             balanceAfter = payment.BalanceAfter
         }).ToList();
         row["plannedSchedule"] = view.Replay.FutureSchedule.Take(6).Select(payment => new

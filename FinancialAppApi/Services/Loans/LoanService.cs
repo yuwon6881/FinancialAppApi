@@ -357,10 +357,26 @@ public sealed class LoanService
             {
                 loan.ScheduleStatus = LoanScheduleStatus.Incomplete;
             }
-            var replay = LoanReplay.Replay(loan, inputs);
             fullSettlementActions.TryGetValue(loan.Id, out var settlementAction);
+            var dates = loanTransactions.ToDictionary(t => t.Id, t => TransactionDate.ToDateOnly(t.Date));
+            // A lender quote closes the account. Applying ordinary period interest to it
+            // invents a split and can leave a fictitious balance in the last history row.
+            var replay = LoanReplay.Replay(loan, inputs.Where(i => settlementAction == null ||
+                i.TransactionId != settlementAction.TransactionIds));
+            var history = replay.Payments.Select(p => p with
+            {
+                PaidDate = p.TransactionId is { } id ? dates[id] : null
+            }).ToList();
+            replay = replay with { Payments = history };
             if (settlementAction != null)
             {
+                var payoff = loanTransactions.FirstOrDefault(t => t.Id == settlementAction.TransactionIds);
+                if (payoff != null)
+                {
+                    history.Add(new LoanPaymentSplit(payoff.RecurringOccurrenceDate ?? settlementAction.EffectiveDate,
+                        Math.Abs(payoff.Amount), 0m, 0m, replay.OutstandingBalance, 0m, 0m, false,
+                        payoff.Id, settlementAction.EffectiveDate, IsSettlement: true));
+                }
                 replay = replay with
                 {
                     OutstandingBalance = 0m,

@@ -238,6 +238,13 @@ public sealed class LoanRepaymentServiceTests
         var updatedPayment = await context.RecurringPayments.FindAsync(payment.Id);
         Assert.False(updatedPayment!.Active);
 
+        var payoff = Assert.Single(result.LoanView!.Replay.Payments);
+        Assert.True(payoff.IsSettlement);
+        Assert.Equal(FinancialClock.Utc.Today, payoff.PaidDate);
+        Assert.Equal(950m, payoff.Payment);
+        Assert.Equal(0m, payoff.BalanceAfter);
+        Assert.Equal(0m, result.LoanView.Replay.TotalInterestPaid);
+
         // Loan replay has 0 outstanding balance and payoff date set
         Assert.Equal(0m, result.LoanView!.Replay.OutstandingBalance);
         Assert.Equal(FinancialClock.Utc.Today, result.LoanView.Replay.PayoffDate);

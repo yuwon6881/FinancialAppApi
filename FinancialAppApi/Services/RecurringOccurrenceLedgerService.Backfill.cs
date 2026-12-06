@@ -95,18 +95,16 @@ public partial class RecurringOccurrenceLedgerService
             }
 
             var firstTx = activeTxs.FirstOrDefault() ?? groupTxs.First();
-            var scheduledAmount = hasDiscarded ? null : (decimal?)Math.Abs(firstTx.Amount);
+            // The ledger proves what was paid, but cannot recover the original target.
+            decimal? scheduledAmount = null;
             var status = hasDiscarded
                 ? RecurringOccurrenceStatus.Discarded
-                : (scheduledAmount.HasValue && totalPaid >= scheduledAmount.Value && totalPaid > 0m)
-                    ? RecurringOccurrenceStatus.Paid
-                    : totalPaid > 0m
-                        ? RecurringOccurrenceStatus.PartiallyPaid
-                        : RecurringOccurrenceStatus.Pending;
+                : totalPaid > 0m ? RecurringOccurrenceStatus.Paid : RecurringOccurrenceStatus.Pending;
 
             var backfilled = new RecurringPaymentOccurrence
             {
                 Id = $"occ-{paymentId}-{date:yyyyMMdd}",
+                Reconstructed = true,
                 UserId = firstTx.UserId,
                 RecurringPaymentId = paymentId,
                 OccurrenceDate = date,

@@ -20,6 +20,8 @@ public sealed class RecurringPaymentOccurrence : IUserOwnedEntity
     [StringLength(200)]
     public string Name { get; set; } = string.Empty;
 
+    public bool Reconstructed { get; set; }
+
     public decimal? ScheduledAmount { get; set; }
 
     [StringLength(100)]

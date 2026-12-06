@@ -53,7 +53,8 @@ public partial class FinancialService
         bool isActiveSchedule,
         string? scheduledAmount = null,
         string? paidAmount = null,
-        string? remainingAmount = null);
+        string? remainingAmount = null,
+        bool reconstructed = false);
 
     private sealed record ReportTrendPoint(string CycleKey, string Month, decimal Balance);
     private sealed record ReportCategoryTotal(string Category, decimal Total);

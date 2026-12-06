@@ -44,7 +44,7 @@ public class RecurringPaymentsController : ControllerBase
         CancellationToken cancellationToken)
     {
         var list = await recurringPaymentService.GetRecurringPaymentsAsync(cancellationToken);
-        var nextUnpaid = await payEarlyService.GetNextUnpaidOccurrencesAsync(list, cancellationToken);
+        var nextUnpaid = await payEarlyService.GetNextUnpaidRowsAsync(list, cancellationToken);
         var recent = list.Any(x => x.AmountMode != RecurringPaymentAmountMode.Fixed)
             ? await recurringPaymentService.RecentAsync(cancellationToken) : null;
         var result = new List<RecurringPaymentDto>(list.Count);
@@ -52,7 +52,11 @@ public class RecurringPaymentsController : ControllerBase
         {
             var dto = MapToDto(payment);
             if (nextUnpaid.TryGetValue(payment.Id, out var occurrence))
-                dto.NextDueDate = occurrence.ToString("yyyy-MM-dd");
+            {
+                dto.NextDueDate = occurrence.OccurrenceDate.ToString("yyyy-MM-dd");
+                if (payment.LinkedLoanId != null && occurrence.ScheduledAmount is { } amount && amount != Math.Abs(payment.Amount))
+                    dto.NextScheduledAmount = ObfuscationHelper.Obfuscate(amount);
+            }
             if (payment.AmountMode != RecurringPaymentAmountMode.Fixed)
                 dto.RecentBills = recent![payment.Id]
                     .ToDictionary(x => x.Date.ToString("yyyy-MM-dd"), x => ObfuscationHelper.Obfuscate(x.Amount));
@@ -493,6 +497,7 @@ public class RecurringPaymentDto
     public string Category { get; set; } = string.Empty;
     public string LedgerCategory { get; set; } = string.Empty;
     public string AccountId { get; set; } = string.Empty;
+    public string? NextScheduledAmount { get; set; }
     public string? NextDueDate { get; set; }
     public int DueDate { get; set; }
     public string StartDate { get; set; } = string.Empty;

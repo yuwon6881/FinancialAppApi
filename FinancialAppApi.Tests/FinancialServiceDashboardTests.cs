@@ -613,6 +613,8 @@ public class FinancialServiceDashboardTests
         var occurrence = Assert.Single(GetObjects(response, "activeRecurringPayments"));
         var occurrenceType = occurrence.GetType();
 
+        Assert.Equal(true, occurrenceType.GetProperty("reconstructed")!.GetValue(occurrence));
+        Assert.Null(occurrenceType.GetProperty("scheduledAmount")!.GetValue(occurrence));
         Assert.Equal("deleted-streaming", occurrenceType.GetProperty("recurringPaymentId")!.GetValue(occurrence));
         Assert.Equal("Streaming service", occurrenceType.GetProperty("name")!.GetValue(occurrence));
         Assert.Equal("Paid", occurrenceType.GetProperty("status")!.GetValue(occurrence));

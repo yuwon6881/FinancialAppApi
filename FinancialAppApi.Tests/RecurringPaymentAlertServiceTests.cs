@@ -147,7 +147,7 @@ public class RecurringPaymentAlertServiceTests
     }
 
     [Fact]
-    public async Task GetSubscriptionAlertsAsync_StopsNaggingForUnsettledBillOnceScheduleHasEnded()
+    public async Task GetSubscriptionAlertsAsync_RetainsUnsettledBillAfterScheduleEnds()
     {
         await using var context = TestHelpers.NewInMemoryContext();
         context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
@@ -159,7 +159,7 @@ public class RecurringPaymentAlertServiceTests
         var alerts = await NewService(context, new DateTimeOffset(2026, 7, 29, 12, 0, 0, TimeSpan.Zero))
             .GetSubscriptionAlertsAsync();
 
-        Assert.Empty(alerts);
+        Assert.Single(alerts);
     }
 
     // Settling a bill writes the occurrence row in the same save as the transaction

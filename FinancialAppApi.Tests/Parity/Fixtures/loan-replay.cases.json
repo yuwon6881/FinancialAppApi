@@ -3,6 +3,35 @@
   "version": 1,
   "cases": [
     {
+      "id": "thirty-year-mortgage",
+      "why": "Final payment absorbs accumulated rounding.",
+      "input": {
+        "loan": {
+          "openingPrincipal": 500000,
+          "annualRatePercent": 6,
+          "termPeriods": 360,
+          "interestMethod": "ReducingBalance",
+          "trackingStartDate": "2026-08-01",
+          "scheduleFrequency": "Monthly",
+          "scheduleDueDay": 1,
+          "scheduleStartDate": "2026-08-01",
+          "scheduleStatus": "Complete"
+        },
+        "inputs": []
+      },
+      "expected": {
+        "outstandingBalance": 500000,
+        "scheduledPayment": 2997.75,
+        "totalScheduledInterest": 579190,
+        "totalInterestPaid": 0,
+        "payoffDate": "2056-07-01",
+        "lastOccurrenceDate": null,
+        "paymentCount": 0,
+        "futureScheduleCount": 360,
+        "lastFuturePayment": 3000.44
+      }
+    },
+    {
       "id": "final-instalment-absorbs-one-cent",
       "why": "The final payment absorbs rounding residue from equal instalments.",
       "input": {

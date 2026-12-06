@@ -1864,6 +1864,9 @@ namespace FinancialAppApi.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<bool>("Reconstructed")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("RecurringPaymentId")
                         .IsRequired()
                         .HasColumnType("text");
@@ -1881,6 +1884,8 @@ namespace FinancialAppApi.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("UserId", "OccurrenceDate");
 
                     b.HasIndex("UserId", "RecurringPaymentId", "OccurrenceDate")
                         .IsUnique();
