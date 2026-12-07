@@ -70,29 +70,22 @@ public class SavingsGoalServiceTests
     }
 
     [Fact]
-    public async Task GetPoolSummaryAsync_SeparatesEssentialsFromRewards()
+    public async Task CreateAndUpdateGoal_RejectEssentialsFundingBucket()
     {
-        await using var context = NewContext(rewardsBalance: 0m);
-        context.Transactions.Add(new Transaction
-        {
-            Id = "tx-essentials-seed",
-            Date = Today.ToDateTime(TimeOnly.MinValue),
-            Description = "Essentials allocation",
-            Category = "Other",
-            LedgerCategory = "Essentials",
-            Amount = 1000m,
-            AccountId = "acct-essentials",
-        });
-        context.SavingsGoals.Add(NewGoal("Home reserve", 500m, new DateOnly(2026, 9, 20), earmarked: 300m, fundingBucket: SavingsGoalFundingBucket.Essentials));
-        context.SavingsGoals.Add(NewGoal("Reward", 500m, new DateOnly(2026, 9, 20), earmarked: 200m));
-        await context.SaveChangesAsync();
+        // Essentials money is planned through bills; a commitment is always Rewards money.
+        await using var context = NewContext(rewardsBalance: 1000m);
+        var service = NewService(context);
+        var rewardsGoal = await service.CreateGoalAsync(NewGoal("Reward", 100m, new DateOnly(2026, 9, 20)));
 
-        var summary = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Essentials);
+        var created = await service.CreateGoalAsync(
+            NewGoal("Home reserve", 100m, new DateOnly(2026, 9, 20), fundingBucket: SavingsGoalFundingBucket.Essentials));
+        var toEssentials = NewGoal("Reward", 100m, new DateOnly(2026, 9, 20), fundingBucket: SavingsGoalFundingBucket.Essentials);
+        toEssentials.Id = rewardsGoal.Goal!.Id;
+        var moved = await service.UpdateGoalAsync(toEssentials.Id, toEssentials);
 
-        Assert.Equal(SavingsGoalFundingBucket.Essentials, summary.FundingBucket);
-        Assert.Equal(1000m, summary.RewardsBalance);
-        Assert.Equal(300m, summary.TotalEarmarked);
-        Assert.Equal(700m, summary.Unassigned);
+        Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, created.Status);
+        Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, moved.Status);
+        Assert.Equal(SavingsGoalFundingBucket.Rewards, context.SavingsGoals.Single().FundingBucket);
     }
 
     [Fact]
@@ -576,32 +569,17 @@ public class SavingsGoalServiceTests
     }
 
     [Fact]
-    public async Task FundCurrentCycleAsync_FundsOnlyTheRequestedBucket()
+    public async Task FundCurrentCycleAsync_RejectsEssentialsBucket()
     {
         await using var context = NewContext(rewardsBalance: 1000m);
-        context.Transactions.Add(new Transaction
-        {
-            Id = "tx-essentials-seed",
-            Date = Today.ToDateTime(TimeOnly.MinValue),
-            Description = "Essentials allocation",
-            Category = "Other",
-            LedgerCategory = SavingsGoalFundingBucket.Essentials,
-            Amount = 1000m,
-            AccountId = "acct-essentials"
-        });
         var rewardsGoal = NewGoal("Reward", 500m, new DateOnly(2026, 9, 20));
-        var essentialsGoal = NewGoal(
-            "Home reserve",
-            500m,
-            new DateOnly(2026, 9, 20),
-            fundingBucket: SavingsGoalFundingBucket.Essentials);
-        context.SavingsGoals.AddRange(rewardsGoal, essentialsGoal);
+        context.SavingsGoals.Add(rewardsGoal);
         await context.SaveChangesAsync();
 
-        await NewService(context).FundCurrentCycleAsync(SavingsGoalFundingBucket.Essentials);
+        var result = await NewService(context).FundCurrentCycleAsync(SavingsGoalFundingBucket.Essentials);
 
-        Assert.Equal(0m, context.SavingsGoals.Single(goal => goal.Id == rewardsGoal.Id).EarmarkedAmount);
-        Assert.True(context.SavingsGoals.Single(goal => goal.Id == essentialsGoal.Id).EarmarkedAmount > 0m);
+        Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, result.Status);
+        Assert.Equal(0m, context.SavingsGoals.Single().EarmarkedAmount);
     }
 
     [Fact]
@@ -977,6 +955,7 @@ public class SavingsGoalServiceTests
 
     [Theory]
     [InlineData("Growth")]
+    [InlineData("Essentials")]
     public async Task DeletingCompletionCannotReopenAnUnsupportedFundingBucket(string formerBucket)
     {
         await using var context = NewContext(rewardsBalance: 3000m);

@@ -1,14 +1,18 @@
 {
   "domain": "reward-forecast",
-  "version": 2,
-  "commitmentCases": [
-    { "income": 1000, "needed": 2000, "remaining": 1600, "due": 800, "cycles": 2, "days": 108 },
-    { "income": 100, "needed": 100, "remaining": 200, "due": 200, "cycles": 1, "days": 90 },
-    { "income": 100, "needed": 50, "remaining": 100, "due": 0, "cycles": 2, "days": 15 }
-  ],
+  "version": 3,
+  "rule": "Money arrives at each cycle start. Today's cycle has already been paid, so the first arrival is the next cycle start. Needed = remaining + deficit + each goal's unpaid share of this cycle. At cycle k each unfinished goal reserves ceil(left / max(1, cycles - k)) cents (capped at what it still needs) before the reward does. The date is the first cycle start where income has covered everything; cycles counts the cycle starts reached; days are calendar days from today. No income, or a date past 9999-12-31, has no estimate.",
   "cases": [
-    { "id": "date-with-fractional-cycle", "today": "2026-07-01", "remaining": 10, "rate": 90, "days": 4, "date": "2026-07-05" },
-    { "id": "end-of-supported-calendar", "today": "9999-12-30", "remaining": 1, "rate": 30, "days": 1, "date": "9999-12-31" },
-    { "id": "outside-supported-calendar", "today": "2026-07-01", "remaining": 1000000, "rate": 0.01, "days": null, "date": null }
+    { "id": "mid-cycle-start-waits-for-next-cycle", "today": "2026-07-15", "cycleDay": 1, "remaining": 50, "deficit": 0, "income": 100, "goals": [], "cycles": 1, "days": 17, "date": "2026-08-01" },
+    { "id": "today-is-cycle-start", "today": "2026-08-01", "cycleDay": 1, "remaining": 50, "deficit": 0, "income": 100, "goals": [], "cycles": 1, "days": 31, "date": "2026-09-01" },
+    { "id": "several-cycles-from-a-late-cycle-day", "today": "2026-07-15", "cycleDay": 25, "remaining": 250, "deficit": 0, "income": 100, "goals": [], "cycles": 3, "days": 72, "date": "2026-09-25" },
+    { "id": "pending-deficit-is-covered-first", "today": "2026-07-01", "cycleDay": 1, "remaining": 50, "deficit": 120, "income": 100, "goals": [], "cycles": 2, "days": 62, "date": "2026-09-01" },
+    { "id": "goal-finishing-partway-releases-its-pace", "today": "2026-07-10", "cycleDay": 1, "remaining": 100, "deficit": 0, "income": 100, "goals": [{ "remaining": 150, "due": 50, "cycles": 3 }], "cycles": 3, "days": 83, "date": "2026-10-01" },
+    { "id": "funded-cycle-share-reserves-only-later-cycles", "today": "2026-07-01", "cycleDay": 1, "remaining": 50, "deficit": 0, "income": 100, "goals": [{ "remaining": 100, "due": 0, "cycles": 2 }], "cycles": 2, "days": 62, "date": "2026-09-01" },
+    { "id": "clamped-cycle-day-31", "today": "2027-02-10", "cycleDay": 31, "remaining": 10, "deficit": 0, "income": 100, "goals": [], "cycles": 1, "days": 18, "date": "2027-02-28" },
+    { "id": "fractional-cents-reprice-upward", "today": "2026-07-01", "cycleDay": 1, "remaining": 0.01, "deficit": 0, "income": 6.67, "goals": [{ "remaining": 10, "due": 3.33, "cycles": 3 }], "cycles": 2, "days": 62, "date": "2026-09-01" },
+    { "id": "no-income-is-unreachable", "today": "2026-07-01", "cycleDay": 1, "remaining": 50, "deficit": 0, "income": 0, "goals": [], "cycles": null, "days": null, "date": null },
+    { "id": "end-of-supported-calendar", "today": "9999-11-15", "cycleDay": 1, "remaining": 50, "deficit": 0, "income": 100, "goals": [], "cycles": 1, "days": 16, "date": "9999-12-01" },
+    { "id": "outside-supported-calendar", "today": "9999-11-15", "cycleDay": 1, "remaining": 1000, "deficit": 0, "income": 100, "goals": [], "cycles": null, "days": null, "date": null }
   ]
 }

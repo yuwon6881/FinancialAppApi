@@ -2,8 +2,8 @@ using System.ComponentModel.DataAnnotations;
 
 namespace FinancialAppApi.Models
 {
-    // A dated savings commitment funded out of one of the two eligible budget buckets
-    // (Essentials or Rewards). It is deliberately not a fifth budget bucket: the four ledger
+    // A dated savings commitment funded out of the Rewards bucket (finished commitments from before
+    // that rule may still read Essentials). It is deliberately not a fifth budget bucket: the four ledger
     // allocations remain unchanged, and a goal is purely an earmark on money the user already has.
     // The governing invariant is enforced in SavingsGoalService:
     //

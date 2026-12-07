@@ -13,7 +13,9 @@ namespace FinancialAppApi.Services;
 //   * when none of those cycles have positive Rewards, the current cycle's budget is the fallback;
 //   * "remaining" is the item price minus the current free Rewards balance (AvailableFunds),
 //     because wishlist goals are funded from unearmarked Rewards, not total net cash flow;
-//   * projected income covers any deficit and finite goal shares in successive 30-day periods;
+//   * income arrives at each cycle start (today's cycle is already paid), covers any deficit and
+//     every unfinished commitment's share for that cycle first, and the date is the first cycle
+//     start where the reward is covered (parity/reward-forecast.cases.json);
 //   * a wishlist reference that matches more than one open item returns a clarification
 //     marker instead of silently forecasting every item.
 public partial class AiAssistantService
@@ -117,8 +119,11 @@ public partial class AiAssistantService
             ? $"Average positive Rewards saved across {perCycleRewards.Count} active cycle(s), less {policy.RequiredPerCycle:0.00} per cycle reserved for savings goals"
             : $"Budgeted Rewards per cycle, less {policy.RequiredPerCycle:0.00} per cycle reserved for savings goals";
 
-        var finite = policy.Commitments is { Count: > 0 };
-        if (finite)
+        // Detailed commitments reserve their own per-cycle pace, so they are projected against gross
+        // income; a caller without them falls back to the flat rate net of their total pace.
+        var detailed = policy.Commitments is not null;
+        var income = detailed ? grossRate : rate;
+        if (policy.Commitments is { Count: > 0 })
             rateAssumption = "Projected Rewards income covers existing shortages and current commitments until funded. Future renewals and optional transfers are excluded";
 
         return candidates.Select(w =>
@@ -138,7 +143,7 @@ public partial class AiAssistantService
                     WishlistForecastStatus.InsufficientData, perCycleRewards,
                     "There is no Rewards history or current income budget to estimate a savings rate.");
             }
-            if ((finite ? grossRate : rate) <= 0m)
+            if (ToCents(income!.Value) <= 0m)
             {
                 return new WishlistForecastResult(
                     w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, rate, null, null,
@@ -148,10 +153,9 @@ public partial class AiAssistantService
                         : $"{rateAssumption} leaves no free Rewards to put toward this item; not currently on track.");
             }
 
-            var needed = remaining + policy.CoverageDeficit;
-            var projection = finite
-                ? ProjectCommitments(policy.Today, needed, grossRate!.Value, policy.Commitments!)
-                : EstimateThirtyDayProjection(policy.Today, needed, rate.Value);
+            var projection = ProjectRewardDate(
+                DateOnly.FromDateTime(policy.Today), policy.CycleDay, remaining + policy.CoverageDeficit,
+                income.Value, policy.Commitments ?? []);
             if (projection is not { } estimate)
             {
                 return new WishlistForecastResult(
@@ -160,39 +164,71 @@ public partial class AiAssistantService
                     $"{rateAssumption} projects a date beyond the supported calendar range.");
             }
 
-            var (days, estimatedCycles) = estimate;
-            var targetDate = policy.Today
-                .AddDays(days)
-                .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var (date, estimatedCycles) = estimate;
             return new WishlistForecastResult(
-                w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, rate, estimatedCycles, targetDate,
+                w.Id, w.Name, w.Price, policy.AvailableFunds, remaining, rate, estimatedCycles,
+                date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 WishlistForecastStatus.Estimated, perCycleRewards,
-                $"{rateAssumption}; remaining = price minus free Rewards now; projected as today + {days} days, matching the Wishlist page.");
+                $"{rateAssumption}; remaining = price minus free Rewards now; income arrives at each cycle start, so the date is the start of cycle {estimatedCycles} from now, matching the Rewards page.");
         }).ToList();
     }
 
-    // Mirrors wishlist.ts. Reserve the unpaid share before spending this cycle's income.
-    private static (int Days, int Cycles)? ProjectCommitments(
-        DateTime today, decimal needed, decimal income, IReadOnlyList<SavingsGoals.GoalPace> goals)
+    // Past the supported calendar (year 9999) from any start date.
+    private const int MaxForecastCycles = 12 * 10_000;
+
+    private static decimal ToCents(decimal amount) => Math.Round(amount * 100m, MidpointRounding.AwayFromZero);
+
+    // Mirrors estimateRewardDate in wishlist.ts; parity/reward-forecast.cases.json is the contract.
+    // Income arrives at each cycle start and today's cycle is already paid, so the reward becomes
+    // affordable on a cycle start. Each cycle's income first covers what unfinished commitments
+    // still need that cycle (this cycle's unpaid share up front, later shares repriced from the
+    // cents still owed); once every commitment is funded the date jumps to the covering cycle.
+    internal static (DateOnly Date, int Cycles)? ProjectRewardDate(
+        DateOnly today, int cycleDay, decimal needed, decimal income, IReadOnlyList<SavingsGoals.GoalPace> goals)
     {
-        var left = goals.Select(goal => goal.Remaining).ToArray();
-        var elapsed = 0;
-        while (left.Any(amount => amount > 0m))
+        var inflow = ToCents(income);
+        if (needed <= 0m || inflow <= 0m) return null;
+        var left = new decimal[goals.Count];
+        var owed = ToCents(needed);
+        for (var i = 0; i < goals.Count; i++)
         {
+            var total = Math.Max(0m, ToCents(goals[i].Remaining));
+            var due = Math.Min(total, Math.Max(0m, ToCents(goals[i].OutstandingThisCycle)));
+            left[i] = total - due;
+            owed += due;
+        }
+
+        long cycles = 0;
+        while (owed > 0m)
+        {
+            cycles++;
+            if (cycles > MaxForecastCycles) return null;
+            if (left.All(amount => amount <= 0m))
+            {
+                var more = Math.Ceiling(owed / inflow);
+                if (cycles + more - 1 > MaxForecastCycles) return null;
+                cycles += (long)more - 1;
+                break;
+            }
             for (var i = 0; i < goals.Count; i++)
             {
-                var due = elapsed == 0 ? goals[i].OutstandingThisCycle
-                    : Math.Ceiling(left[i] * 100m / Math.Max(1, goals[i].CyclesRemaining - elapsed)) / 100m;
-                needed += due;
+                if (left[i] <= 0m) continue;
+                var due = Math.Min(left[i], Math.Ceiling(left[i] / Math.Max(1L, goals[i].CyclesRemaining - cycles)));
+                owed += due;
                 left[i] -= due;
             }
-            if (needed <= income) break;
-            needed -= income;
-            elapsed++;
-            if ((DateTime.MaxValue - today).TotalDays < elapsed * 30) return null;
+            owed -= inflow;
         }
-        var tail = EstimateThirtyDayProjection(today.AddDays(elapsed * 30), needed, income);
-        return tail is { } rest ? (elapsed * 30 + rest.Days, elapsed + rest.Cycles) : null;
+
+        var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(today, cycleDay);
+        var monthOffset = monthIndex - 1 + cycles;
+        var targetYear = year + monthOffset / 12;
+        if (targetYear > 9999) return null;
+        // The clamped cycle start GetCycleRange would give, without its end, which a December 9999
+        // cycle cannot represent.
+        var targetMonth = (int)(monthOffset % 12) + 1;
+        var startDay = Math.Min(cycleDay, DateTime.DaysInMonth((int)targetYear, targetMonth));
+        return (new DateOnly((int)targetYear, targetMonth, startDay), (int)cycles);
     }
 
     // Sum of positive Rewards-ledger attribution in a cycle, and whether the cycle had any

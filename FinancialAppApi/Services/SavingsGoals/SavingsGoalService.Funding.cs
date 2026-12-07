@@ -30,8 +30,7 @@ public partial class SavingsGoalService
                 [],
                 0m,
                 0m,
-                0m,
-                "Commitments can only use the Essentials or Rewards pool.");
+                "Commitments are funded from Rewards only: Essentials is planned through bills, Growth belongs to investments and Stability is reserved for emergency-fund recovery.");
         }
 
         await using var poolLock = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);
@@ -85,23 +84,14 @@ public partial class SavingsGoalService
                 [],
                 0m,
                 0m,
-                0m,
                 "A commitment changed while this cycle was being funded. Refresh and try again.");
         }
-
-        var rewardsFreeToSpend = fundingBucket == SavingsGoalFundingBucket.Rewards
-            ? waterfall.FreeToSpend
-            : await GetUnassignedAsync(SavingsGoalFundingBucket.Rewards, cycleDay, cancellationToken);
-        var essentialsFreeToSpend = fundingBucket == SavingsGoalFundingBucket.Essentials
-            ? waterfall.FreeToSpend
-            : await GetUnassignedAsync(SavingsGoalFundingBucket.Essentials, cycleDay, cancellationToken);
 
         return new SavingsGoalFundingResult(
             SavingsGoalMutationStatus.Success,
             await GetGoalsAsync(cancellationToken),
             totalGranted,
-            rewardsFreeToSpend,
-            essentialsFreeToSpend,
+            waterfall.FreeToSpend,
             ActionId: actionId);
     }
 
@@ -113,10 +103,10 @@ public partial class SavingsGoalService
         var action = await _context.SavingsGoalFundingActions
             .FirstOrDefaultAsync(item => item.Id == actionId, cancellationToken);
         if (action == null)
-            return new SavingsGoalFundingResult(SavingsGoalMutationStatus.NotFound, [], 0m, 0m, 0m, "Funding action was not found.");
+            return new SavingsGoalFundingResult(SavingsGoalMutationStatus.NotFound, [], 0m, 0m, "Funding action was not found.");
 
         if (action.ReversedAt != null)
-            return new SavingsGoalFundingResult(SavingsGoalMutationStatus.Success, await GetGoalsAsync(cancellationToken), 0m, 0m, 0m, ActionId: action.Id);
+            return new SavingsGoalFundingResult(SavingsGoalMutationStatus.Success, await GetGoalsAsync(cancellationToken), 0m, 0m, ActionId: action.Id);
 
         var previous = JsonSerializer.Deserialize<List<FundingGoalState>>(action.PreviousStateJson) ?? [];
         var resulting = JsonSerializer.Deserialize<List<FundingGoalState>>(action.ResultingStateJson) ?? [];
@@ -134,7 +124,7 @@ public partial class SavingsGoalService
             || current.CycleFundedAmount != expected.CycleFundedAmount);
         if (stale)
             return new SavingsGoalFundingResult(
-                SavingsGoalMutationStatus.Conflict, [], 0m, 0m, 0m,
+                SavingsGoalMutationStatus.Conflict, [], 0m, 0m,
                 "A commitment changed after cycle funding, so this funding action can no longer be undone safely.");
 
         foreach (var snapshot in previous)
@@ -152,18 +142,21 @@ public partial class SavingsGoalService
         catch (DbUpdateConcurrencyException)
         {
             return new SavingsGoalFundingResult(
-                SavingsGoalMutationStatus.Conflict, [], 0m, 0m, 0m,
+                SavingsGoalMutationStatus.Conflict, [], 0m, 0m,
                 "A commitment changed while cycle funding was being undone. Refresh and try again.");
         }
 
         var cycleDay = await GetCycleDayAsync(cancellationToken);
-        var free = await GetUnassignedAsync(action.FundingBucket, cycleDay, cancellationToken);
+        // An action recorded while Essentials commitments existed still restores what it touched,
+        // but only Rewards money is reported back as free to spend.
+        var free = action.FundingBucket == SavingsGoalFundingBucket.Rewards
+            ? await GetUnassignedAsync(SavingsGoalFundingBucket.Rewards, cycleDay, cancellationToken)
+            : 0m;
         return new SavingsGoalFundingResult(
             SavingsGoalMutationStatus.Success,
             await GetGoalsAsync(cancellationToken),
             0m,
-            action.FundingBucket == SavingsGoalFundingBucket.Rewards ? free : 0m,
-            action.FundingBucket == SavingsGoalFundingBucket.Essentials ? free : 0m,
+            free,
             ActionId: action.Id);
     }
 }

@@ -8,7 +8,7 @@ namespace FinancialAppApi.Tests;
 // serialized prompt strings. The forecaster mirrors the app's Wishlist page: the savings rate
 // is the AVERAGE POSITIVE Rewards-ledger attribution over the cycles that had activity, the
 // remaining amount is the price minus the current Rewards balance (AvailableFunds), and the
-// target date is Today + ceil(months * 30) days. These tests fix that math.
+// target date is the first cycle start whose income covers it. These tests fix that math.
 public class WishlistForecasterTests
 {
     private const int CycleDay = 1; // cycle == calendar month
@@ -46,7 +46,7 @@ public class WishlistForecasterTests
     public void PositiveRewardsRate_EstimatesCyclesAndTodayProjectedDate()
     {
         // Rewards saved 200 in each of the 3 cycles -> rate 200. price 100 -> remaining 100.
-        // months = 0.5 -> ceil(0.5*30) = 15 days from Today (2026-07-01) = 2026-07-16.
+        // Income arrives at the next cycle start (2026-08-01), which covers the 100 still needed.
         var result = AiAssistantService.ComputeWishlistForecast(Policy(
             [Item(1, "Racket", 100)],
             [Row(2026, 4, 200), Row(2026, 5, 200), Row(2026, 6, 200)]));
@@ -56,7 +56,7 @@ public class WishlistForecasterTests
         Assert.Equal(200m, forecast.TypicalSavingsPerCycle);
         Assert.Equal(100m, forecast.RemainingAmount);
         Assert.Equal(1, forecast.EstimatedCycles);
-        Assert.Equal("2026-07-16", forecast.EstimatedDate);
+        Assert.Equal("2026-08-01", forecast.EstimatedDate);
     }
 
     [Fact]
@@ -179,55 +179,49 @@ public class WishlistForecasterTests
         Assert.Equal(AiAssistantService.WishlistForecastStatus.AlreadyReached, Assert.Single(results).Status);
     }
 
-    [Fact]
-    public void FiniteCommitmentsMatchRewardsPage()
+    private static JsonElement ForecastCase(string id)
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Parity", "Fixtures", "reward-forecast.cases.json")));
-        foreach (var row in document.RootElement.GetProperty("commitmentCases").EnumerateArray())
-        {
-            var due = row.GetProperty("due").GetDecimal();
-            var policy = Policy([Item(1, "Reward", row.GetProperty("needed").GetDecimal())], [],
-                budgetedRewardsPerCycle: row.GetProperty("income").GetDecimal()) with
-            {
-                RequiredPerCycle = due,
-                Commitments = [new FinancialAppApi.Services.SavingsGoals.GoalPace(1, row.GetProperty("remaining").GetDecimal(),
-                    row.GetProperty("cycles").GetInt32(), due, 0m, due)]
-            };
-            var forecast = Assert.Single(AiAssistantService.ComputeWishlistForecast(policy));
-            Assert.Equal(policy.Today.AddDays(row.GetProperty("days").GetInt32()).ToString("yyyy-MM-dd"), forecast.EstimatedDate);
-        }
+        var path = Path.Combine(AppContext.BaseDirectory, "Parity", "Fixtures", "reward-forecast.cases.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        return document.RootElement.GetProperty("cases").EnumerateArray()
+            .Single(item => item.GetProperty("id").GetString() == id).Clone();
     }
 
-    public static IEnumerable<object?[]> ForecastDateCases()
+    public static IEnumerable<object[]> ForecastCaseIds()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Parity", "Fixtures", "reward-forecast.cases.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         foreach (var item in document.RootElement.GetProperty("cases").EnumerateArray())
-        {
-            yield return [
-                item.GetProperty("id").GetString(),
-                item.GetProperty("today").GetString(),
-                item.GetProperty("remaining").GetDecimal(),
-                item.GetProperty("rate").GetDecimal(),
-                item.GetProperty("date").GetString(),
-            ];
-        }
+            yield return [item.GetProperty("id").GetString()!];
     }
 
+    // Shared with wishlist.test.ts: Ask AI and the Rewards page must name the same cycle and date.
     [Theory]
-    [MemberData(nameof(ForecastDateCases))]
-    public void ForecastDates_MatchTheRewardsPage(string id, string today, decimal remaining, decimal rate, string? date)
+    [MemberData(nameof(ForecastCaseIds))]
+    public void ForecastDates_MatchTheRewardsPage(string id)
     {
-        _ = id;
-        var results = AiAssistantService.ComputeWishlistForecast(Policy(
-            [Item(1, "Reward", remaining)], [], budgetedRewardsPerCycle: rate) with
+        var row = ForecastCase(id);
+        static int? OptionalInt(JsonElement value) => value.ValueKind == JsonValueKind.Null ? null : value.GetInt32();
+        var goals = row.GetProperty("goals").EnumerateArray()
+            .Select((goal, index) => new FinancialAppApi.Services.SavingsGoals.GoalPace(index + 1,
+                goal.GetProperty("remaining").GetDecimal(), goal.GetProperty("cycles").GetInt32(),
+                goal.GetProperty("due").GetDecimal(), 0m, goal.GetProperty("due").GetDecimal()))
+            .ToList();
+        var today = DateTime.ParseExact(row.GetProperty("today").GetString()!, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var policy = Policy([Item(1, "Reward", row.GetProperty("remaining").GetDecimal())], [],
+            budgetedRewardsPerCycle: row.GetProperty("income").GetDecimal()) with
         {
-            Today = DateTime.ParseExact(today, "yyyy-MM-dd", CultureInfo.InvariantCulture),
-        });
+            Today = today,
+            CycleDay = row.GetProperty("cycleDay").GetInt32(),
+            CoverageDeficit = row.GetProperty("deficit").GetDecimal(),
+            Commitments = goals,
+        };
 
-        var forecast = Assert.Single(results);
-        Assert.Equal(rate, forecast.TypicalSavingsPerCycle);
-        Assert.Equal(date, forecast.EstimatedDate);
+        var forecast = Assert.Single(AiAssistantService.ComputeWishlistForecast(policy));
+        var days = OptionalInt(row.GetProperty("days"));
+        Assert.Equal(OptionalInt(row.GetProperty("cycles")), forecast.EstimatedCycles);
+        Assert.Equal(row.GetProperty("date").GetString(), forecast.EstimatedDate);
+        Assert.Equal(days is { } offset ? today.AddDays(offset).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null, forecast.EstimatedDate);
     }
 
     [Fact]

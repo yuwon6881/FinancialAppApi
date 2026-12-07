@@ -221,7 +221,9 @@ public class DomainToolsTests
 
         Assert.Equal("estimated", forecast.GetProperty("status").GetString());
         Assert.Equal(100m, forecast.GetProperty("savingsPerCycle").GetDecimal());
-        Assert.Equal(NewContext().Today.AddDays(30).ToString("yyyy-MM-dd"), forecast.GetProperty("estimatedDate").GetString());
+        // Income arrives at the next cycle start, which covers the 100 still needed.
+        var next = AiCycleResolver.Current(NewContext().Today, NewContext().CycleDay).AddCycles(1);
+        Assert.Equal(AiCycleResolver.Range(next, NewContext().CycleDay).FirstDate.ToString("yyyy-MM-dd"), forecast.GetProperty("estimatedDate").GetString());
     }
 
     [Fact]

@@ -166,7 +166,7 @@ public partial class StabilityRecoveryService
     /// can offer a top-up in the first place, so the figure has no reader there anyway.
     /// </para>
     /// </summary>
-    private async Task<GoalCommitments> GetGoalCommitmentsAsync(
+    private async Task<decimal> GetGoalCommitmentsAsync(
         int year,
         int monthIndex,
         int cycleDay,
@@ -174,27 +174,18 @@ public partial class StabilityRecoveryService
     {
         var (currentYear, currentMonth) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(
             _financialClock.Today, cycleDay);
-        if (year != currentYear || monthIndex != currentMonth) return new GoalCommitments(0m, 0m);
+        if (year != currentYear || monthIndex != currentMonth) return 0m;
 
         var active = await _context.SavingsGoals
             .AsNoTracking()
-            .Where(goal => goal.Status == SavingsGoalStatus.Active)
+            .Where(goal => goal.Status == SavingsGoalStatus.Active && goal.FundingBucket == SavingsGoalFundingBucket.Rewards)
             .ToListAsync(cancellationToken);
-        if (active.Count == 0) return new GoalCommitments(0m, 0m);
+        if (active.Count == 0) return 0m;
 
         var cycleKey = StabilityRecoveryPlanner.CycleKey(currentYear, currentMonth);
 
-        var commitments = active
-            .Select(goal => new
-            {
-                Bucket = goal.FundingBucket,
-                Amount = goal.EarmarkedAmount + SavingsGoals.SavingsGoalPacing
-                    .ComputePace(goal, _financialClock.Today, cycleDay, cycleKey).OutstandingThisCycle
-            })
-            .ToList();
-        return new GoalCommitments(
-            commitments.Where(item => item.Bucket == SavingsGoalFundingBucket.Essentials).Sum(item => item.Amount),
-            commitments.Where(item => item.Bucket == SavingsGoalFundingBucket.Rewards).Sum(item => item.Amount));
+        return active.Sum(goal => goal.EarmarkedAmount + SavingsGoals.SavingsGoalPacing
+            .ComputePace(goal, _financialClock.Today, cycleDay, cycleKey).OutstandingThisCycle);
     }
 
     /// <summary>

@@ -28,8 +28,8 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
     public string Name => "get_goals_and_rewards";
 
     public string Description =>
-        "The user's savings goals (commitments funded from Essentials or Rewards) with target, earmarked amount, " +
-        "remaining, deadline, and pace status; the Rewards and Essentials pools (balance, earmarked, free); and Rewards " +
+        "The user's savings goals (commitments funded from Rewards) with target, earmarked amount, " +
+        "remaining, deadline, and pace status; the Rewards pool (balance, earmarked, free); and Rewards " +
         "wishlist items with price, whether they can be claimed now, and the estimated date they become affordable. " +
         "Use for goals, 'can I afford X from Rewards', and 'when can I get X'. Name rewardName to forecast one item.";
 
@@ -54,7 +54,6 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
         var rewardName = args.OptionalString("rewardName", 120);
         var goals = await _goals.GetGoalsAsync(cancellationToken);
         var rewardsPool = await _goals.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards, cancellationToken);
-        var essentialsPool = await _goals.GetPoolSummaryAsync(SavingsGoalFundingBucket.Essentials, cancellationToken);
         var wishlist = await _context.WishlistItems
             .AsNoTracking()
             .OrderBy(item => item.IsPurchased)
@@ -70,7 +69,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
 
         return AiToolResult.Of(new
         {
-            pools = new[] { Pool(rewardsPool, goals, context), Pool(essentialsPool, goals, context) },
+            pools = new[] { Pool(rewardsPool, goals, context) },
             goals = goals.Select(goal => Goal(goal, rewardsPool.CurrentCycleKey, context)).ToList(),
             rewards = wishlist.Select(item => new
             {

@@ -96,7 +96,6 @@ public sealed record StabilityRecoverySchedule(
     IReadOnlyList<RecoveryCohortInput> Cohorts,
     RecoveryCohortPlan Plan);
 
-internal sealed record GoalCommitments(decimal Essentials, decimal Rewards);
 
 /// <summary>
 /// Loads the state <see cref="StabilityRecoveryPlanner"/> needs and packages its output for the
@@ -236,9 +235,9 @@ public partial class StabilityRecoveryService
     /// Builds the dashboard's recovery block for the cycle the caller is showing.
     /// <para>
     /// <c>essentialsCommitted</c> is this cycle's unpaid Essentials bills, which the caller already
-    /// has. The caller also supplies unpaid recurring Rewards bills. Active savings goals are then
-    /// added to the matching bucket floor, so refilling the buffer never spends money already
-    /// promised somewhere else.
+    /// has. The caller also supplies unpaid recurring Rewards bills. Active commitments, which are
+    /// always Rewards money, are then added to the Rewards floor, so refilling the buffer never
+    /// spends money already promised somewhere else.
     /// </para>
     /// </summary>
     public async Task<StabilityRecoveryDto> BuildAsync(
@@ -301,8 +300,8 @@ public partial class StabilityRecoveryService
         var pace = cohortPlan.Aggregate;
 
         var goalCommitments = await GetGoalCommitmentsAsync(year, monthIndex, setting.CycleDay, cancellationToken);
-        var committedEssentials = essentialsCommitted + goalCommitments.Essentials;
-        var committedRewards = rewardsRecurringCommitted + goalCommitments.Rewards;
+        var committedEssentials = essentialsCommitted;
+        var committedRewards = rewardsRecurringCommitted + goalCommitments;
 
         return new StabilityRecoveryDto(
             replay.Outstanding > 0m,

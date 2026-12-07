@@ -360,51 +360,6 @@ public class SavingsGoalInterestTests
     }
 
     [Fact]
-    public async Task RecordInterestAsync_EssentialsBucketGoal_SucceedsAndPreservesEssentialsUnassigned()
-    {
-        await using var context = NewContext(rewardsBalance: 0m);
-        context.Transactions.Add(new Transaction
-        {
-            Id = "tx-essentials-seed",
-            Date = Today.ToDateTime(TimeOnly.MinValue),
-            Description = "Essentials seed",
-            Category = "Other",
-            LedgerCategory = "Essentials",
-            Amount = 1500m,
-            AccountId = "acct-essentials",
-        });
-        var goal = NewGoal(
-            "Car repair fund",
-            1000m,
-            new DateOnly(2026, 9, 20),
-            earmarked: 300m,
-            fundingBucket: SavingsGoalFundingBucket.Essentials);
-        context.SavingsGoals.Add(goal);
-        await context.SaveChangesAsync();
-
-        var service = NewService(context);
-        var summaryBefore = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Essentials);
-        Assert.Equal(1500m, summaryBefore.Balance);
-        Assert.Equal(300m, summaryBefore.TotalEarmarked);
-        Assert.Equal(1200m, summaryBefore.Unassigned);
-
-        var result = await service.RecordInterestAsync(
-            goal.Id,
-            40m,
-            "acct-essentials",
-            "op-essentials-1");
-
-        Assert.Equal(SavingsGoalMutationStatus.Success, result.Status);
-        Assert.Equal(340m, result.Goal!.EarmarkedAmount);
-
-        var summaryAfter = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Essentials);
-        Assert.Equal(1540m, summaryAfter.Balance);
-        Assert.Equal(340m, summaryAfter.TotalEarmarked);
-        Assert.Equal(summaryBefore.Unassigned, summaryAfter.Unassigned);
-        Assert.Equal(1200m, summaryAfter.Unassigned);
-    }
-
-    [Fact]
     public async Task RecordInterestAsync_AcquiresSharedPoolMutationLock()
     {
         await using var context = NewContext(rewardsBalance: 3000m);

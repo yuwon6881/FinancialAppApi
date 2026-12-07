@@ -91,7 +91,7 @@ public partial class AiAssistantService
                 HasRequiredString(payload, "name") && HasRequiredPositiveNumber(payload, "targetAmount") &&
                 HasRequiredIsoDate(payload, "targetDate") && HasRequiredKnownString(payload, "priority", ["low", "medium", "high"]) &&
                 HasBoolean(payload, "isRecurring") && HasRequiredInteger(payload, "recurrenceMonths", 0, 120) &&
-                HasKnownOptionalString(payload, "fundingBucket", ["Essentials", "Rewards"]);
+                HasKnownOptionalString(payload, "fundingBucket", ["Rewards"]);
         }
 
         if (type.Equals("openAddRecurringDraft", StringComparison.OrdinalIgnoreCase))

@@ -325,7 +325,7 @@ public partial class AiAssistantService
             (!changes.ContainsKey("priority") || HasRequiredKnownString(changes, "priority", ["low", "medium", "high"])) &&
             (!changes.ContainsKey("isRecurring") || HasBoolean(changes, "isRecurring")) &&
             (!changes.ContainsKey("recurrenceMonths") || HasRequiredInteger(changes, "recurrenceMonths", 0, 120)) &&
-            HasKnownOptionalString(changes, "fundingBucket", ["Essentials", "Rewards"]);
+            HasKnownOptionalString(changes, "fundingBucket", ["Rewards"]);
     }
 
     private static bool HasKnownOptionalString(

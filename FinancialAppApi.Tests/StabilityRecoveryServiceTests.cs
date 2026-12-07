@@ -585,18 +585,19 @@ public class StabilityRecoveryServiceTests
     }
 
     [Fact]
-    public async Task BuildAsync_PutsGoalPaceIntoItsFundingBucket()
+    public async Task BuildAsync_PutsCommitmentPaceIntoTheRewardsFloorOnly()
     {
         await using var context = NewContext();
         var setting = SeedSetting(context, target: 10000m);
         context.SavingsGoals.AddRange(
+            // A finished Essentials commitment is history; it holds no money and owes nothing.
             new SavingsGoal
             {
-                Name = "Essentials reserve",
+                Name = "Old essentials reserve",
                 TargetAmount = 600m,
                 EarmarkedAmount = 0m,
                 TargetDate = new DateTime(2026, 7, 20),
-                Status = SavingsGoalStatus.Active,
+                Status = SavingsGoalStatus.Completed,
                 Priority = "Medium",
                 FundingBucket = SavingsGoalFundingBucket.Essentials
             },
@@ -614,7 +615,7 @@ public class StabilityRecoveryServiceTests
 
         var recovery = await Build(context, setting, 2026, 7, opening: 0m, current: 0m);
 
-        Assert.Equal(600m, Money(recovery.EssentialsCommitted));
+        Assert.Equal(0m, Money(recovery.EssentialsCommitted));
         Assert.Equal(400m, Money(recovery.RewardsCommitted));
     }
 

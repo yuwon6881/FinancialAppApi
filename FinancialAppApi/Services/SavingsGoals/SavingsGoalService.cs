@@ -38,7 +38,6 @@ public sealed record SavingsGoalFundingResult(
     IReadOnlyList<SavingsGoal> Goals,
     decimal TotalGranted,
     decimal FreeToSpend,
-    decimal EssentialsFreeToSpend,
     string? Message = null,
     string? ActionId = null)
 {
@@ -60,8 +59,8 @@ public sealed record SavingsGoalPoolSummary(
     decimal OutstandingThisCycleTotal,
     string CurrentCycleKey)
 {
-    // Kept as an alias because the Rewards pool is the long-standing API shape. The overload that
-    // accepts a bucket fills the same fields for an Essentials pool and labels it here.
+    // Kept as an alias because the Rewards pool is the long-standing API shape; Rewards is the only
+    // bucket an open commitment can draw on.
     public string FundingBucket { get; init; } = SavingsGoalFundingBucket.Rewards;
     public decimal Balance => RewardsBalance;
     internal decimal CoverageDeficit { get; init; }
@@ -69,7 +68,7 @@ public sealed record SavingsGoalPoolSummary(
 }
 
 /// <summary>
-/// Owns dated savings commitments funded from the Essentials or Rewards pool.
+/// Owns dated savings commitments funded from the Rewards pool.
 ///
 /// Two rules hold everything together:
     /// 1. Earmarks are bookkeeping on money that already exists. Completing a goal consumes its
@@ -234,7 +233,7 @@ public partial class SavingsGoalService
             var headroom = await GetUnassignedAsync(goal.FundingBucket, cancellationToken: cancellationToken);
             if (goal.EarmarkedAmount > headroom)
             {
-                return ExceedsAvailable(headroom, goal.FundingBucket);
+                return ExceedsAvailable(headroom);
             }
         }
 
@@ -274,7 +273,7 @@ public partial class SavingsGoalService
         if (snapshot.EarmarkedAmount > 0m)
         {
             var headroom = await GetUnassignedAsync(snapshot.FundingBucket, cancellationToken: cancellationToken);
-            if (snapshot.EarmarkedAmount > headroom) return ExceedsAvailable(headroom, snapshot.FundingBucket);
+            if (snapshot.EarmarkedAmount > headroom) return ExceedsAvailable(headroom);
         }
 
         _context.SavingsGoals.Add(snapshot);
@@ -318,19 +317,8 @@ public partial class SavingsGoalService
         var validation = Validate(updated);
         if (validation != null) return validation;
 
-        var nextFundingBucket = updated.FundingBucket;
-        // Validate the amount that will actually remain earmarked. Checking the old earmark first
-        // falsely rejects a move that also lowers the target to an amount the destination can hold.
+        // Every open commitment is Rewards money, so an edit never moves an earmark between pools.
         var nextEarmark = Math.Min(goal.EarmarkedAmount, updated.TargetAmount);
-        if (!string.Equals(goal.FundingBucket, nextFundingBucket, StringComparison.Ordinal)
-            && nextEarmark > 0m)
-        {
-            var targetBucketHeadroom = await GetUnassignedAsync(nextFundingBucket, cancellationToken: cancellationToken);
-            if (nextEarmark > targetBucketHeadroom)
-            {
-                return ExceedsAvailable(targetBucketHeadroom, nextFundingBucket);
-            }
-        }
 
         goal.Name = updated.Name;
         goal.TargetAmount = updated.TargetAmount;
@@ -352,7 +340,6 @@ public partial class SavingsGoalService
         var targetDateChanged = goal.TargetDate.Date != updated.TargetDate.Date;
         goal.TargetDate = updated.TargetDate;
         goal.Priority = updated.Priority;
-        goal.FundingBucket = nextFundingBucket;
         goal.IsRecurring = updated.IsRecurring;
         goal.RecurrenceMonths = updated.RecurrenceMonths;
         goal.RecurrenceDayOfMonth = updated.IsRecurring
@@ -434,7 +421,7 @@ public partial class SavingsGoalService
         if (amount > 0m)
         {
             var headroom = await GetUnassignedAsync(goal.FundingBucket, cancellationToken: cancellationToken);
-            if (amount > headroom) return ExceedsAvailable(headroom, goal.FundingBucket);
+            if (amount > headroom) return ExceedsAvailable(headroom);
         }
 
         // A release cannot take out more than this goal holds, and a top-up cannot push it past its

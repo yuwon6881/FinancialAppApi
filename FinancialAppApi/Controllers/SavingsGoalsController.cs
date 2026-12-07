@@ -145,7 +145,6 @@ public partial class SavingsGoalsController : ControllerBase
             totalGranted = ObfuscationHelper.Obfuscate(result.TotalGranted),
             freeToSpend = ObfuscationHelper.Obfuscate(result.RewardsFreeToSpend),
             rewardsFreeToSpend = ObfuscationHelper.Obfuscate(result.RewardsFreeToSpend),
-            essentialsFreeToSpend = ObfuscationHelper.Obfuscate(result.EssentialsFreeToSpend),
             actionId = result.ActionId
         });
     }
