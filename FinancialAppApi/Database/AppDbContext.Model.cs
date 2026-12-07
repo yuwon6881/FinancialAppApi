@@ -50,6 +50,8 @@ public partial class AppDbContext
                 .HasFilter("\"WishlistItemId\" IS NOT NULL");
             entity.HasIndex(e => new { e.UserId, e.SavingsGoalId });
             entity.HasIndex(e => new { e.UserId, e.AccountId });
+            // A queued plan change looks up rows recorded since it was made (StabilityPlanRevisionService).
+            entity.HasIndex(e => new { e.UserId, e.PostedAt });
             entity.HasOne<LedgerAccount>()
                 .WithMany()
                 .HasForeignKey(e => new { e.UserId, e.AccountId })

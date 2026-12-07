@@ -136,6 +136,40 @@ public static class IncomeSplitPlanner
     }
 
     /// <summary>
+    /// The four shares a salary posted under an earlier plan uses. Plan history records the
+    /// Stability share; the other three are today's, scaled so the four still total exactly 1.
+    /// <para>
+    /// Feeding the historical Stability share beside today's three unscaled let the four total
+    /// more or less than 1, and the normalisation that followed then moved every share -- Stability
+    /// included -- so a re-saved salary matched neither the old plan nor the new one.
+    /// </para>
+    /// </summary>
+    public static IncomeSplitSpec SharesForPlan(
+        decimal essentialsAlloc,
+        decimal growthAlloc,
+        decimal rewardsAlloc,
+        decimal planStabilityAlloc)
+    {
+        var stability = Math.Clamp(planStabilityAlloc, 0m, 1m);
+        var essentials = Math.Max(0m, essentialsAlloc);
+        var growth = Math.Max(0m, growthAlloc);
+        var rewards = Math.Max(0m, rewardsAlloc);
+        var others = essentials + growth + rewards;
+        var room = 1m - stability;
+        if (others <= 0m) return new IncomeSplitSpec(room, 0m, stability, 0m);
+        if (others == room) return new IncomeSplitSpec(essentials, growth, stability, rewards);
+
+        var scale = room / others;
+        var scaledEssentials = essentials * scale;
+        var scaledGrowth = growth * scale;
+        // The last share takes the division's drift so the four total exactly 1.
+        var scaledRewards = rewards > 0m ? room - scaledEssentials - scaledGrowth : 0m;
+        if (rewards <= 0m) scaledGrowth = growth > 0m ? room - scaledEssentials : 0m;
+        if (rewards <= 0m && growth <= 0m) scaledEssentials = room;
+        return new IncomeSplitSpec(scaledEssentials, scaledGrowth, stability, scaledRewards);
+    }
+
+    /// <summary>
     /// Builds the split for an income amount from the user's configured allocations, optionally
     /// adding an emergency-fund top-up on top of the usual Stability share.
     /// <para>

@@ -60,7 +60,10 @@ public partial class TransactionPersistenceService
 
         var setting = context.Setting;
         var state = context.State;
-        var stabilityAlloc = context.Plan?.StabilityAlloc ?? setting?.StabilityAlloc ?? 0m;
+        // One coherent plan: the shares and redirect in force when the salary was posted. A
+        // revision that predates recording the other three keeps its Stability share exactly and
+        // scales today's other three around it rather than letting normalisation shift every bucket.
+        var shares = setting == null ? null : PlanShares(setting, context.Plan);
 
         // Plain "Income" is the only branch that needs settings -- it has no percentages of its own
         // to fall back on. A proposed split carries its own and must still save without a settings
@@ -77,13 +80,13 @@ public partial class TransactionPersistenceService
             {
                 return Stability.IncomeSplitPlanner.Resolve(
                     transaction.Amount,
-                    setting!.EssentialsAlloc,
-                    setting.GrowthAlloc,
-                    stabilityAlloc,
-                    setting.RewardsAlloc,
+                    shares!.Essentials,
+                    shares.Growth,
+                    shares.Stability,
+                    shares.Rewards,
                     stabilityBalance: 0m,
                     stabilityTarget: 0m,
-                    stabilityOverflowRedirect: setting.StabilityOverflowRedirect,
+                    stabilityOverflowRedirect: Stability.StabilityPlanRevisionService.RedirectAt(setting!, context.Plan),
                     requestedTopUp: requestedTopUp).ToSpecString();
             }
             var maximumTopUp = MaximumRecoveryTopUp(transaction.Amount, setting!, state!, context.Plan);
@@ -93,13 +96,13 @@ public partial class TransactionPersistenceService
             transaction.StabilityRecoveryTopUpAmount = appliedTopUp;
             return Stability.IncomeSplitPlanner.Resolve(
                 transaction.Amount,
-                setting!.EssentialsAlloc,
-                setting.GrowthAlloc,
-                stabilityAlloc,
-                setting.RewardsAlloc,
+                shares!.Essentials,
+                shares.Growth,
+                shares.Stability,
+                shares.Rewards,
                 state!.CurrentBalance,
                 state.Target,
-                setting.StabilityOverflowRedirect,
+                Stability.StabilityPlanRevisionService.RedirectAt(setting!, context.Plan),
                 requestedTopUp: appliedTopUp).ToSpecString();
         }
 
@@ -116,24 +119,25 @@ public partial class TransactionPersistenceService
         if (setting == null || state == null)
         {
             var (fallback, _) = Stability.IncomeSplitPlanner.ClampProposed(
-                proposed, transaction.Amount, 0m, 0m, setting?.StabilityOverflowRedirect);
+                proposed, transaction.Amount, 0m, 0m,
+                setting == null ? null : Stability.StabilityPlanRevisionService.RedirectAt(setting, context.Plan));
             return fallback.ToSpecString();
         }
 
-        var baselineStability = Math.Max(0m, stabilityAlloc);
+        var baselineStability = shares!.Stability;
         var proposedTopUp = transaction.StabilityRecoveryTopUpAmount
             ?? Math.Max(0m, transaction.Amount * (proposed.Stability - baselineStability));
         var applied = Math.Min(proposedTopUp, MaximumRecoveryTopUp(transaction.Amount, setting, state, context.Plan));
         transaction.StabilityRecoveryTopUpAmount = applied;
         return Stability.IncomeSplitPlanner.Resolve(
             transaction.Amount,
-            setting.EssentialsAlloc,
-            setting.GrowthAlloc,
-            stabilityAlloc,
-            setting.RewardsAlloc,
+            shares.Essentials,
+            shares.Growth,
+            shares.Stability,
+            shares.Rewards,
             state.CurrentBalance,
             state.Target,
-            setting.StabilityOverflowRedirect,
+            Stability.StabilityPlanRevisionService.RedirectAt(setting, context.Plan),
             applied).ToSpecString();
     }
 
@@ -144,18 +148,22 @@ public partial class TransactionPersistenceService
         Stability.StabilityPlanSnapshot? plan = null)
     {
         if (incomeAmount <= 0m) return 0m;
-        var stabilityAlloc = plan?.StabilityAlloc ?? setting.StabilityAlloc;
-        var normalStability = incomeAmount * Math.Max(0m, stabilityAlloc);
+        var shares = PlanShares(setting, plan);
+        var normalStability = incomeAmount * shares.Stability;
         var targetRoomAfterNormal = state.Target > 0m
             ? Math.Max(0m, state.Target - state.CurrentBalance - normalStability)
             : decimal.MaxValue;
-        var otherShare = Math.Max(0m,
-            setting.EssentialsAlloc + setting.GrowthAlloc + setting.RewardsAlloc);
+        var otherShare = shares.Essentials + shares.Growth + shares.Rewards;
         var capacity = Math.Min(
             state.OutstandingObligation,
             Math.Min(targetRoomAfterNormal, incomeAmount * otherShare));
         return Math.Floor(Math.Max(0m, capacity) * 100m) / 100m;
     }
+
+    private static Stability.IncomeSplitSpec PlanShares(
+        FinancialSetting setting,
+        Stability.StabilityPlanSnapshot? plan) =>
+        Stability.StabilityPlanRevisionService.SharesAt(setting, plan);
 
     private static bool TryDecodeRecoveryTopUp(string? encoded, out decimal? value)
     {

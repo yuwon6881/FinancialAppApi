@@ -452,6 +452,48 @@ public class StabilityReloadLedgerTests
         Assert.Equal(0m, state.OpenRepaidTotal);
     }
 
+    [Fact]
+    public void Describe_LegacySalaryRepaymentIsWholeCents()
+    {
+        // 100.01 at 25% leaves a 0.0075 remainder over the normal share. A sub-cent repayment
+        // cannot round-trip through the numeric(18,2) cache column, and the mismatch with the
+        // cached obligation detail made every later dashboard rebuild throw.
+        var salary = Transaction("salary", "Income", 100.01m);
+        var child = Transaction("salary-split-Stability", "Transfer:Income->Stability", 25.01m);
+
+        var movement = Assert.Single(StabilityReloadLedger.DescribeAll([salary, child], 0.25m));
+
+        Assert.Equal(25.01m, movement.Change);
+        Assert.Equal(0.01m, movement.Repayment);
+        var state = StabilityReloadLedger.Replay(
+            new ReloadState(300m, new DateOnly(2026, 6, 1), 0m, 0m,
+                [new ReloadObligation("old", 300m, 300m, new DateOnly(2026, 6, 1), 3)]),
+            0m, 10000m, [movement]);
+        Assert.Equal(299.99m, state.Outstanding);
+        Assert.Equal(Math.Round(state.Outstanding, 2), state.Outstanding);
+    }
+
+    [Fact]
+    public void Replay_KeepsAnAnonymousCarryTheObligationDetailDoesNotAccountFor()
+    {
+        // A legacy aggregate carried beside identified detail: rebuilding several cycles in one pass
+        // hands the detail straight on, and the 300 without an identity used to vanish.
+        var opening = new ReloadState(500m, new DateOnly(2026, 5, 2), 0m, 0m,
+            [new ReloadObligation("d", 200m, 200m, new DateOnly(2026, 6, 3), 3)]);
+
+        var state = StabilityReloadLedger.Replay(opening, 0m, 10000m, []);
+
+        Assert.Equal(500m, state.Outstanding);
+        Assert.Equal(new DateOnly(2026, 5, 2), state.OldestOutstandingDate);
+        Assert.Equal(state.OpenMarkedTotal - state.OpenRepaidTotal, state.Outstanding);
+
+        // The anonymous, older amount is repaid first.
+        var repaid = StabilityReloadLedger.Replay(opening, 0m, 10000m,
+            [new ReloadMovement(new DateOnly(2026, 7, 1), 350m, 350m, Marked: false)]);
+        Assert.Equal(150m, repaid.Outstanding);
+        Assert.Equal(150m, repaid.Obligations!.Single(o => o.TransactionId == "d").RemainingAmount);
+    }
+
     private static ReloadState Opening() => new(0m, null, 0m, 0m);
 
     private static Transaction Transaction(

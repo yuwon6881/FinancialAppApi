@@ -17,7 +17,8 @@ public sealed record FinancialSettingsUpdate(
     bool? DarkMode,
     bool? HideSensitive,
     string Currency,
-    string? StabilityOverflowRedirect);
+    string? StabilityOverflowRedirect,
+    string? EffectiveAt = null);
 
 public partial class FinancialService
 {
@@ -327,10 +328,16 @@ public partial class FinancialService
             .Where(TransactionReportSemantics.IsReportableIncome)
             .Sum(t => t.Amount);
 
-        var targetEssentials = selectedCycleIncome * setting.EssentialsAlloc;
-        var targetGrowth = selectedCycleIncome * setting.GrowthAlloc;
-        var targetStability = selectedCycleIncome * setting.StabilityAlloc;
-        var targetRewards = selectedCycleIncome * setting.RewardsAlloc;
+        var planRevisions = await _stabilityPlanRevisionService.GetAsync(setting, cancellationToken);
+        var (planned, plannedShares) = Stability.StabilityPlanRevisionService.PlannedTargets(
+            setting,
+            planRevisions,
+            activeCycleTxs.Where(TransactionReportSemantics.IsReportableIncome),
+            activeRangeEndOnly < _financialClock.Today
+                ? _financialClock.UtcAtStartOfDay(activeRangeEndOnly.AddDays(1)).AddTicks(-1)
+                : _financialClock.UtcNow);
+        var (targetEssentials, targetGrowth, targetStability, targetRewards) =
+            (planned.Essentials, planned.Growth, planned.Stability, planned.Rewards);
 
         var incomeAllocatedEssentials = ReportMetricsCalculator.IncomeAllocatedTo(activeCycleTxs, "Essentials");
         var incomeAllocatedGrowth = ReportMetricsCalculator.IncomeAllocatedTo(activeCycleTxs, "Growth");
@@ -354,10 +361,10 @@ public partial class FinancialService
 
         var categories = new[]
         {
-            new { name = "Essentials", allocation = setting.EssentialsAlloc, target = ObfuscationHelper.Obfuscate(targetEssentials), incomeAllocated = ObfuscationHelper.Obfuscate(incomeAllocatedEssentials), budget = ObfuscationHelper.Obfuscate(selectedBudgetEssentials), netChange = ObfuscationHelper.Obfuscate(selectedNetEssentials), spent = ObfuscationHelper.Obfuscate(selectedSpentEssentials), remaining = ObfuscationHelper.Obfuscate(selectedRemEssentials), accounts = AccountsFor("Essentials") },
-            new { name = "Growth", allocation = setting.GrowthAlloc, target = ObfuscationHelper.Obfuscate(targetGrowth), incomeAllocated = ObfuscationHelper.Obfuscate(incomeAllocatedGrowth), budget = ObfuscationHelper.Obfuscate(selectedBudgetGrowth), netChange = ObfuscationHelper.Obfuscate(selectedNetGrowth), spent = ObfuscationHelper.Obfuscate(selectedSpentGrowth), remaining = ObfuscationHelper.Obfuscate(selectedRemGrowth), accounts = AccountsFor("Growth") },
-            new { name = "Stability", allocation = setting.StabilityAlloc, target = ObfuscationHelper.Obfuscate(targetStability), incomeAllocated = ObfuscationHelper.Obfuscate(incomeAllocatedStability), budget = ObfuscationHelper.Obfuscate(selectedBudgetStability), netChange = ObfuscationHelper.Obfuscate(selectedNetStability), spent = ObfuscationHelper.Obfuscate(selectedSpentStability), remaining = ObfuscationHelper.Obfuscate(selectedRemStability), accounts = AccountsFor("Stability") },
-            new { name = "Rewards", allocation = setting.RewardsAlloc, target = ObfuscationHelper.Obfuscate(targetRewards), incomeAllocated = ObfuscationHelper.Obfuscate(incomeAllocatedRewards), budget = ObfuscationHelper.Obfuscate(selectedBudgetRewards), netChange = ObfuscationHelper.Obfuscate(selectedNetRewards), spent = ObfuscationHelper.Obfuscate(selectedSpentRewards), remaining = ObfuscationHelper.Obfuscate(selectedRemRewards), accounts = AccountsFor("Rewards") }
+            new { name = "Essentials", allocation = plannedShares.Essentials, target = ObfuscationHelper.Obfuscate(targetEssentials), incomeAllocated = ObfuscationHelper.Obfuscate(incomeAllocatedEssentials), budget = ObfuscationHelper.Obfuscate(selectedBudgetEssentials), netChange = ObfuscationHelper.Obfuscate(selectedNetEssentials), spent = ObfuscationHelper.Obfuscate(selectedSpentEssentials), remaining = ObfuscationHelper.Obfuscate(selectedRemEssentials), accounts = AccountsFor("Essentials") },
+            new { name = "Growth", allocation = plannedShares.Growth, target = ObfuscationHelper.Obfuscate(targetGrowth), incomeAllocated = ObfuscationHelper.Obfuscate(incomeAllocatedGrowth), budget = ObfuscationHelper.Obfuscate(selectedBudgetGrowth), netChange = ObfuscationHelper.Obfuscate(selectedNetGrowth), spent = ObfuscationHelper.Obfuscate(selectedSpentGrowth), remaining = ObfuscationHelper.Obfuscate(selectedRemGrowth), accounts = AccountsFor("Growth") },
+            new { name = "Stability", allocation = plannedShares.Stability, target = ObfuscationHelper.Obfuscate(targetStability), incomeAllocated = ObfuscationHelper.Obfuscate(incomeAllocatedStability), budget = ObfuscationHelper.Obfuscate(selectedBudgetStability), netChange = ObfuscationHelper.Obfuscate(selectedNetStability), spent = ObfuscationHelper.Obfuscate(selectedSpentStability), remaining = ObfuscationHelper.Obfuscate(selectedRemStability), accounts = AccountsFor("Stability") },
+            new { name = "Rewards", allocation = plannedShares.Rewards, target = ObfuscationHelper.Obfuscate(targetRewards), incomeAllocated = ObfuscationHelper.Obfuscate(incomeAllocatedRewards), budget = ObfuscationHelper.Obfuscate(selectedBudgetRewards), netChange = ObfuscationHelper.Obfuscate(selectedNetRewards), spent = ObfuscationHelper.Obfuscate(selectedSpentRewards), remaining = ObfuscationHelper.Obfuscate(selectedRemRewards), accounts = AccountsFor("Rewards") }
         };
 
         var totalBalance = selectedRemEssentials + selectedRemStability + selectedRemRewards;
@@ -370,6 +377,9 @@ public partial class FinancialService
         var stabilityPercentReached = setting.TargetStabilityFund > 0m
             ? selectedRemStability / setting.TargetStabilityFund
             : 0m;
+
+        // The client previews a re-saved salary's split with the plan of its own time, as the server splits it.
+        var planHistory = Stability.StabilityPlanRevisionService.ToHistoryDto(planRevisions);
 
         decimal? stabilityTargetAtCycleClose = null;
         if (activeRangeEndOnly < _financialClock.Today)
@@ -484,6 +494,7 @@ public partial class FinancialService
                 hideSensitive = setting.HideSensitive,
                 currency = setting.Currency,
                 stabilityOverflowRedirect = setting.StabilityOverflowRedirect,
+                planHistory,
                 lastSummaryCycleSeen = setting.LastSummaryCycleSeen
             },
             cycleLabel = selectedCycleLabel,

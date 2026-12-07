@@ -712,6 +712,61 @@ public class StabilityRecoveryServiceTests
         Assert.Equal(40m, state.CurrentBalance);
     }
 
+    /// <summary>
+    /// Moving a salary into a later cycle: its old share is inside that cycle's opening balance, so
+    /// excluding it only from the cycle's own rows would let it eat its own target headroom.
+    /// </summary>
+    [Fact]
+    public async Task GetStabilityStateAsync_ExcludesASalaryBeingMovedOutOfAnEarlierCycle()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 1000m);
+        Add(context, "base", new DateTime(2026, 5, 4), "Stability", 950m);
+        Add(context, "salary", new DateTime(2026, 6, 4), "Income", 1000m);
+        Add(context, "salary-split-Stability", new DateTime(2026, 6, 4), "Transfer:Income->Stability", 100m, "Transfer");
+        await context.SaveChangesAsync();
+
+        var state = await NewService(context).GetStabilityStateAsync(
+            setting, new DateOnly(2026, 7, 2), "salary");
+
+        Assert.Equal(950m, state.CurrentBalance);
+    }
+
+    [Fact]
+    public async Task BuildAsync_SendsTheCyclesTargetTimelineForTheClientReplay()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 2000m);
+        context.StabilityPlanRevisions.AddRange(
+            new StabilityPlanRevision
+            {
+                EffectiveAt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                TargetStabilityFund = 1000m,
+                StabilityAlloc = 0.15m,
+            },
+            new StabilityPlanRevision
+            {
+                EffectiveAt = new DateTime(2026, 7, 4, 9, 30, 0, DateTimeKind.Utc),
+                TargetStabilityFund = 2000m,
+                StabilityAlloc = 0.15m,
+            });
+        await context.SaveChangesAsync();
+
+        var recovery = await Build(context, setting, 2026, 7, opening: 0m, current: 0m);
+
+        Assert.Collection(recovery.PlanPoints,
+            point =>
+            {
+                Assert.Equal("1970-01-01T00:00:00.000Z", point.EffectiveAt);
+                Assert.Equal(1000m, ObfuscationHelper.Deobfuscate(point.Target));
+            },
+            point =>
+            {
+                Assert.Equal("2026-07-04T09:30:00.000Z", point.EffectiveAt);
+                Assert.Equal(2000m, ObfuscationHelper.Deobfuscate(point.Target));
+            });
+    }
+
     [Fact]
     public async Task BuildAsync_CarriedDrawdownAcrossMultipleCycles_RetainsRecoveryFromDateAndMarkedTotalThroughCache()
     {

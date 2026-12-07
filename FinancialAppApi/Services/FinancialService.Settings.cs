@@ -33,12 +33,34 @@ public partial class FinancialService
         {
             return "Select a supported currency from the list.";
         }
+        // When the user made the change, for a save that waited in the offline queue. A value that
+        // does not parse is ignored rather than rejected so a queued save can always drain.
+        DateTime? requestedEffectiveAt = DateTimeOffset.TryParse(
+            update.EffectiveAt,
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+            out var parsedEffectiveAt)
+            ? parsedEffectiveAt.UtcDateTime
+            : null;
 
         var setting = await GetOrCreateSettingAsync(cancellationToken);
-        var previousStabilityPlan = new FinancialSetting
+        // The redirect decides where a full fund's share goes. An unrecognised value used to be
+        // stored and then quietly treated as Growth+Rewards; only an unchanged legacy value (so an
+        // unrelated edit still saves) or one of the offered choices is accepted.
+        if (update.StabilityOverflowRedirect != null
+            && update.StabilityOverflowRedirect != setting.StabilityOverflowRedirect
+            && !StabilityOverflowRedirectOptions.All.Contains(update.StabilityOverflowRedirect, StringComparer.Ordinal))
+        {
+            return "Choose where Stability's share goes once the fund is full.";
+        }
+        var previousPlan = new FinancialSetting
         {
             TargetStabilityFund = setting.TargetStabilityFund,
+            EssentialsAlloc = setting.EssentialsAlloc,
+            GrowthAlloc = setting.GrowthAlloc,
             StabilityAlloc = setting.StabilityAlloc,
+            RewardsAlloc = setting.RewardsAlloc,
+            StabilityOverflowRedirect = setting.StabilityOverflowRedirect,
         };
 
         var targetStabilityFundChanged = targetStabilityFund != setting.TargetStabilityFund;
@@ -69,15 +91,13 @@ public partial class FinancialService
         await strategy.ExecuteAsync(async () =>
         {
             await using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
-            var revisedAt = _financialClock.UtcNow;
-            if (targetStabilityFundChanged || stabilityAllocChanged)
-            {
-                await _stabilityPlanRevisionService.AppendIfChangedAsync(
-                    previousStabilityPlan,
-                    setting,
-                    revisedAt,
-                    cancellationToken);
-            }
+            var revisedAt = await _stabilityPlanRevisionService.ResolveEffectiveAtAsync(
+                requestedEffectiveAt, _financialClock.UtcNow, cancellationToken);
+            await _stabilityPlanRevisionService.AppendIfChangedAsync(
+                previousPlan,
+                setting,
+                revisedAt,
+                cancellationToken);
             if (cycleDayChanged)
             {
                 await _cycleBalanceService.InvalidateAllAsync(cancellationToken);

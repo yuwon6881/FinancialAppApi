@@ -16,6 +16,34 @@ public class IncomeSplitPlannerTests
     private const decimal Sta = 0.15m;
     private const decimal Rew = 0.10m;
 
+    [Fact]
+    public void SharesForPlan_KeepsTheCurrentPlanExactly()
+    {
+        Assert.Equal(new IncomeSplitSpec(Ess, Gro, Sta, Rew), IncomeSplitPlanner.SharesForPlan(Ess, Gro, Rew, Sta));
+    }
+
+    [Fact]
+    public void SharesForPlan_ScalesTodaysOtherSharesAroundAnEarlierStabilityShare()
+    {
+        // Today E50/G25/S5/R20; the salary was posted while Stability was 15%. The old 15% holds and
+        // the other three keep today's proportions in the remaining 85%, instead of a normalised
+        // 110% that shrank every share, Stability included, to 136.36 of a 1000 salary.
+        var shares = IncomeSplitPlanner.SharesForPlan(0.50m, 0.25m, 0.20m, planStabilityAlloc: 0.15m);
+
+        Assert.Equal(0.15m, shares.Stability);
+        Assert.Equal(1m, shares.Total);
+        var spec = IncomeSplitPlanner.Resolve(1000m, shares.Essentials, shares.Growth, shares.Stability,
+            shares.Rewards, 0m, 0m, StabilityOverflowRedirectOptions.GrowthRewards, 0m);
+        Assert.Equal(new long[] { 44737, 22368, 15000, 17895 },
+            IncomeSplitPlanner.AllocateCents(100000, [spec.Essentials, spec.Growth, spec.Stability, spec.Rewards]));
+    }
+
+    [Fact]
+    public void SharesForPlan_SendsTheRestToEssentialsWhenNoOtherShareIsSet()
+    {
+        Assert.Equal(new IncomeSplitSpec(0.6m, 0m, 0.4m, 0m), IncomeSplitPlanner.SharesForPlan(0m, 0m, 0m, 0.4m));
+    }
+
     [Theory]
     [InlineData(StabilityOverflowRedirectOptions.EssentialsOnly, "Essentials")]
     [InlineData(StabilityOverflowRedirectOptions.GrowthOnly, "Growth")]

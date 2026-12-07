@@ -91,6 +91,13 @@ public static class StabilityReloadLedger
                 obligations[obligation.TransactionId] = obligation;
                 obligationOrder.Add(obligation.TransactionId);
             }
+
+            // The aggregate is authoritative for the amount. Detail that accounts for less of it
+            // (an anonymous legacy carry handed on beside identified obligations) keeps the rest as
+            // the oldest, anonymous entry instead of erasing it.
+            var unattributed = opening.Outstanding - queue.Sum(entry => entry.Amount);
+            if (unattributed > 0m)
+                queue.AddFirst(new ReloadQueueEntry(null, opening.OldestOutstandingDate, unattributed));
         }
         else if (opening.Outstanding > 0m)
         {
@@ -356,10 +363,13 @@ public static class StabilityReloadLedger
         decimal normalSalaryShare,
         decimal? storedRepayment)
     {
+        // Whole cents, like the client replay: a legacy salary's inferred repayment is a difference
+        // against a six-place share, and a sub-cent remainder cannot round-trip through the
+        // numeric(18,2) cycle cache, which then disagrees with its own obligation detail.
         var repayment = !transaction.IsAccountBalanceAdjustment && change > 0m
-            ? storedRepayment.HasValue
+            ? Math.Round(storedRepayment.HasValue
                 ? Math.Max(0m, storedRepayment.Value)
-                : Math.Max(0m, change - normalSalaryShare)
+                : Math.Max(0m, change - normalSalaryShare), 2, MidpointRounding.AwayFromZero)
             : 0m;
         var marked = !transaction.IsAccountBalanceAdjustment && change < 0m
             && !string.Equals(

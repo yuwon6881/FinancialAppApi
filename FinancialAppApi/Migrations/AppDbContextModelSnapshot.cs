@@ -2123,8 +2123,20 @@ namespace FinancialAppApi.Migrations
                     b.Property<DateTime>("EffectiveAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("EssentialsAlloc")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("GrowthAlloc")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("RewardsAlloc")
+                        .HasColumnType("numeric");
+
                     b.Property<decimal>("StabilityAlloc")
                         .HasColumnType("numeric(8,6)");
+
+                    b.Property<string>("StabilityOverflowRedirect")
+                        .HasColumnType("text");
 
                     b.Property<decimal>("TargetStabilityFund")
                         .HasColumnType("numeric(12,2)");
@@ -2287,6 +2299,8 @@ namespace FinancialAppApi.Migrations
 
                     b.HasIndex("UserId", "Date", "PostedAt", "LedgerCategory")
                         .IsDescending(false, true, true, false);
+
+                    b.HasIndex("UserId", "PostedAt");
 
                     b.ToTable("Transactions", t =>
                         {

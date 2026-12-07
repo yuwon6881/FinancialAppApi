@@ -111,6 +111,21 @@ public partial class StabilityRecoveryService
         var startDate = TransactionDate.StartOfDate(DateOnly.FromDateTime(start));
         var endExclusive = TransactionDate.ExclusiveEndOfDate(DateOnly.FromDateTime(end));
 
+        if (!string.IsNullOrEmpty(excludeTransactionId))
+        {
+            // A salary being moved into this cycle from an earlier one is still inside the opening
+            // balance at its old date. Measuring against the fund "without itself" has to take it
+            // out of the opening too, or its old share eats its own target headroom.
+            var childPrefix = $"{excludeTransactionId}-split-";
+            var earlier = await _context.Transactions
+                .AsNoTracking()
+                .Where(transaction => transaction.Date < startDate
+                    && (transaction.Id == excludeTransactionId || transaction.Id.StartsWith(childPrefix)))
+                .ToListAsync(cancellationToken);
+            openingStability -= earlier.Sum(transaction =>
+                CategoryAttributionService.GetCategoryAmount(transaction, Stability));
+        }
+
         var query = _context.Transactions
             .AsNoTracking()
             .Where(transaction => transaction.Date >= startDate && transaction.Date < endExclusive);

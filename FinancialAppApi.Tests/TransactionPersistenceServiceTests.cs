@@ -905,6 +905,79 @@ public class TransactionPersistenceServiceTests
         Assert.Equal("rewards-overflow", overflow.AccountId);
     }
 
+    /// <summary>
+    /// The whole plan is effective-dated, not just the Stability share: a salary posted before a
+    /// settings change splits with the four shares and the full-fund redirect of its own time.
+    /// </summary>
+    [Fact]
+    public async Task CreateTransactionAsync_SplitsASalaryWithTheWholePlanInForceWhenItWasPosted()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 1000m);
+        context.StabilityPlanRevisions.AddRange(
+            new StabilityPlanRevision
+            {
+                EffectiveAt = DateTime.UnixEpoch,
+                TargetStabilityFund = 1000m,
+                EssentialsAlloc = 0.20m,
+                GrowthAlloc = 0.30m,
+                StabilityAlloc = 0.30m,
+                RewardsAlloc = 0.20m,
+                StabilityOverflowRedirect = StabilityOverflowRedirectOptions.EssentialsOnly,
+            },
+            new StabilityPlanRevision
+            {
+                EffectiveAt = new DateTime(2026, 7, 9, 18, 0, 0, DateTimeKind.Utc),
+                TargetStabilityFund = 1000m,
+                EssentialsAlloc = 0.50m,
+                GrowthAlloc = 0.25m,
+                StabilityAlloc = 0.15m,
+                RewardsAlloc = 0.10m,
+                StabilityOverflowRedirect = StabilityOverflowRedirectOptions.GrowthRewards,
+            });
+        context.Transactions.Add(NewTransaction("seed", ledgerCategory: "Stability", amount: 900m));
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context, ClockAt(2026, 7, 10)).CreateTransactionAsync(
+            NewRequest("salary", ledgerCategory: "Income", amount: 1000m, postedAt: "2026-07-09T08:00:00Z"));
+
+        Assert.Equal(TransactionMutationStatus.Created, result.Status);
+        var splits = await context.Transactions
+            .Where(row => row.Id.StartsWith("salary-split-"))
+            .ToDictionaryAsync(row => row.Id["salary-split-".Length..], row => row.Amount);
+        // Stability's 300 stops at the 100 of room left; the other 200 follows that day's redirect.
+        Assert.Equal(400m, splits["Essentials"]);
+        Assert.Equal(300m, splits["Growth"]);
+        Assert.Equal(100m, splits["Stability"]);
+        Assert.Equal(200m, splits["Rewards"]);
+    }
+
+    [Fact]
+    public async Task CreateTransactionAsync_FallsBackToTodaysSharesForAnUnrecordedEarlierPlan()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 0m);
+        context.StabilityPlanRevisions.Add(new StabilityPlanRevision
+        {
+            EffectiveAt = DateTime.UnixEpoch,
+            StabilityAlloc = 0.15m,
+        });
+        await context.SaveChangesAsync();
+
+        await NewService(context, ClockAt(2026, 7, 10)).CreateTransactionAsync(
+            NewRequest("salary", ledgerCategory: "Income", amount: 1000m, postedAt: "2026-07-09T08:00:00Z"));
+
+        var splits = await context.Transactions
+            .Where(row => row.Id.StartsWith("salary-split-"))
+            .ToDictionaryAsync(row => row.Id["salary-split-".Length..], row => row.Amount);
+        Assert.Equal(500m, splits["Essentials"]);
+        Assert.Equal(250m, splits["Growth"]);
+        Assert.Equal(150m, splits["Stability"]);
+        Assert.Equal(100m, splits["Rewards"]);
+    }
+
     [Fact]
     public async Task CreateTransactionAsync_SendsNothingToAFundAlreadyAtTarget()
     {

@@ -148,6 +148,10 @@ public partial class AppDbContext
             entity.Property(e => e.EffectiveAt).HasColumnType("timestamp with time zone");
             entity.Property(e => e.TargetStabilityFund).HasColumnType("numeric(12,2)");
             entity.Property(e => e.StabilityAlloc).HasColumnType("numeric(8,6)");
+            // Unbounded like the settings columns they copy, so a stored plan still totals exactly 1.
+            entity.Property(e => e.EssentialsAlloc).HasColumnType("numeric");
+            entity.Property(e => e.GrowthAlloc).HasColumnType("numeric");
+            entity.Property(e => e.RewardsAlloc).HasColumnType("numeric");
             entity.HasIndex(e => new { e.UserId, e.EffectiveAt, e.Id });
         });
 

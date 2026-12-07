@@ -213,6 +213,52 @@ public class FinancialServiceDashboardTests
             (string)stats.GetType().GetProperty("stabilityTargetAtCycleClose")!.GetValue(stats)!));
     }
 
+    /// <summary>
+    /// The client previews a re-saved salary's split with the plan of the salary's own time, so it
+    /// needs the history the server splits with; an unrecorded share stays absent, not zero.
+    /// </summary>
+    [Fact]
+    public async Task GetDashboardDataAsync_SendsThePlanHistoryTheServerSplitsWith()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1, TargetStabilityFund = 2000m });
+        context.StabilityPlanRevisions.AddRange(
+            new StabilityPlanRevision { EffectiveAt = DateTime.UnixEpoch, TargetStabilityFund = 1000m, StabilityAlloc = .3m },
+            new StabilityPlanRevision
+            {
+                EffectiveAt = new DateTime(2026, 7, 9, 18, 0, 0, DateTimeKind.Utc),
+                TargetStabilityFund = 2000m,
+                EssentialsAlloc = .5m,
+                GrowthAlloc = .25m,
+                StabilityAlloc = .15m,
+                RewardsAlloc = .1m,
+                StabilityOverflowRedirect = StabilityOverflowRedirectOptions.RewardsOnly,
+            });
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context).GetDashboardDataAsync("Jul", 2026, persistSelection: false);
+        var setting = response.GetType().GetProperty("setting")!.GetValue(response)!;
+        var history = (IEnumerable<Services.Stability.StabilityPlanHistoryDto>)setting.GetType()
+            .GetProperty("planHistory")!.GetValue(setting)!;
+
+        Assert.Collection(
+            history,
+            first =>
+            {
+                Assert.Equal("1970-01-01T00:00:00.000Z", first.EffectiveAt);
+                Assert.Equal(1000m, ObfuscationHelper.Deobfuscate(first.Target));
+                Assert.Null(first.EssentialsAlloc);
+                Assert.Null(first.StabilityOverflowRedirect);
+                Assert.Equal(.3m, first.StabilityAlloc);
+            },
+            second =>
+            {
+                Assert.Equal("2026-07-09T18:00:00.000Z", second.EffectiveAt);
+                Assert.Equal((.5m, .25m, .15m, .1m), (second.EssentialsAlloc, second.GrowthAlloc, second.StabilityAlloc, second.RewardsAlloc));
+                Assert.Equal(StabilityOverflowRedirectOptions.RewardsOnly, second.StabilityOverflowRedirect);
+            });
+    }
+
     [Fact]
     public async Task GetDashboardDataAsync_SummaryOnlyOmitsUnneededDashboardExtras()
     {
@@ -292,6 +338,52 @@ public class FinancialServiceDashboardTests
         Assert.Equal(500m, GetCategoryAmount(categories, "Essentials", "target"));
         Assert.Equal(400m, GetCategoryAmount(categories, "Essentials", "incomeAllocated"));
         Assert.Equal(300m, GetCategoryAmount(categories, "Stability", "incomeAllocated"));
+    }
+
+    /// <summary>
+    /// A cycle's planned bucket targets follow the plan each salary was posted under, so a later
+    /// settings change does not rewrite what an earlier cycle was meant to set aside.
+    /// </summary>
+    [Fact]
+    public async Task GetDashboardDataAsync_PlansEachSalaryByThePlanItWasPostedUnder()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting
+        {
+            CycleDay = 1, EssentialsAlloc = .5m, GrowthAlloc = .25m, StabilityAlloc = .15m, RewardsAlloc = .1m
+        });
+        context.StabilityPlanRevisions.AddRange(
+            new StabilityPlanRevision
+            {
+                EffectiveAt = DateTime.UnixEpoch, EssentialsAlloc = .2m, GrowthAlloc = .3m, StabilityAlloc = .3m, RewardsAlloc = .2m
+            },
+            new StabilityPlanRevision
+            {
+                EffectiveAt = new DateTime(2026, 7, 10, 0, 0, 0, DateTimeKind.Utc),
+                EssentialsAlloc = .5m, GrowthAlloc = .25m, StabilityAlloc = .15m, RewardsAlloc = .1m
+            });
+        var before = Tx("salary-before", 2026, 7, 2, "Salary", 1000m, "Income");
+        before.PostedAt = new DateTime(2026, 7, 2, 9, 0, 0, DateTimeKind.Utc);
+        var after = Tx("salary-after", 2026, 7, 20, "Salary", 1000m, "Income");
+        after.PostedAt = new DateTime(2026, 7, 20, 9, 0, 0, DateTimeKind.Utc);
+        context.Transactions.AddRange(before, after);
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context, new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Jul", 2026, persistSelection: false);
+        var categories = GetObjects(response, "categories");
+        decimal Allocation(string name)
+        {
+            var category = categories.Single(item => (string)item.GetType().GetProperty("name")!.GetValue(item)! == name);
+            return (decimal)category.GetType().GetProperty("allocation")!.GetValue(category)!;
+        }
+
+        Assert.Equal(700m, GetCategoryAmount(categories, "Essentials", "target"));
+        Assert.Equal(550m, GetCategoryAmount(categories, "Growth", "target"));
+        Assert.Equal(450m, GetCategoryAmount(categories, "Stability", "target"));
+        Assert.Equal(300m, GetCategoryAmount(categories, "Rewards", "target"));
+        Assert.Equal(.275m, Allocation("Growth"));
+        Assert.Equal(.225m, Allocation("Stability"));
     }
 
     [Fact]

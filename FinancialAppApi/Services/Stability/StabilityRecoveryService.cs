@@ -77,7 +77,15 @@ public sealed record StabilityRecoveryDto(
     // deliberate -- an intra-cycle attainment cannot be expressed as a ledger filter at all, and
     // opening the window early can only include movement the user genuinely made, never exclude
     // movement they did not.
-    string? RecoveryFromDate);
+    string? RecoveryFromDate,
+    // The Stability targets the cycle's replay used, oldest first: the one in force at its start
+    // plus each revision saved during it. The client's optimistic replay needs the same timeline;
+    // seeding it with only the cycle-end target let a target raised mid-cycle reopen an obligation
+    // the server had already cleared under the old one.
+    IReadOnlyList<StabilityPlanPointDto> PlanPoints);
+
+/// <summary>One Stability target and when it took effect (ISO-8601 UTC).</summary>
+public sealed record StabilityPlanPointDto(string EffectiveAt, string Target);
 
 /// <summary>The fund's live position, used by the income path to hold a split to the target.</summary>
 public sealed record StabilityState(
@@ -267,10 +275,13 @@ public partial class StabilityRecoveryService
             year, monthIndex, setting.CycleDay, cancellationToken);
         var (cycleStart, cycleEnd, _) = CategoryAttributionService.GetCycleRange(year, monthIndex, setting.CycleDay);
         var cycleEndInclusiveUtc = _financialClock.UtcAtStartOfDay(DateOnly.FromDateTime(cycleEnd).AddDays(1)).AddTicks(-1);
+        var planPoints = StabilityPlanRevisionService
+            .PointsForCycle(planRevisions, cycleStart, cycleEnd, _financialClock)
+            .ToList();
         var replay = StabilityReloadLedger.Replay(
             openingReload,
             openingStability,
-            StabilityPlanRevisionService.PointsForCycle(planRevisions, cycleStart, cycleEnd, _financialClock),
+            planPoints,
             StabilityReloadLedger.DescribeAll(
                 activeCycleTxs,
                 transaction => StabilityPlanRevisionService.At(
@@ -346,6 +357,12 @@ public partial class StabilityRecoveryService
             BuildSuggestedDraws(setting),
             // The oldest drawdown that still owes money is exactly the set the totals above cover, so
             // "see every movement since then" lands on the rows those figures came from.
-            anchorDate?.ToString("yyyy-MM-dd"));
+            anchorDate?.ToString("yyyy-MM-dd"),
+            planPoints
+                .Select(point => new StabilityPlanPointDto(
+                    DateTime.SpecifyKind(point.EffectiveAt, DateTimeKind.Utc)
+                        .ToString("yyyy-MM-ddTHH:mm:ss.fffZ",System.Globalization.CultureInfo.InvariantCulture),
+                    ObfuscationHelper.Obfuscate(point.TargetStabilityFund)))
+                .ToList());
     }
 }

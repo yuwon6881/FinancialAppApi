@@ -75,7 +75,8 @@ public class FinancialController : ControllerBase
             null,
             null,
             updateDto.Currency,
-            updateDto.StabilityOverflowRedirect),
+            updateDto.StabilityOverflowRedirect,
+            updateDto.EffectiveAt),
             HttpContext.RequestAborted);
         if (validationError != null)
         {
@@ -151,6 +152,8 @@ public class UpdateSettingsDto
     public string Currency { get; set; } = "USD";
     [System.Text.Json.Serialization.JsonPropertyName("stabilityOverflowRedirect")]
     public string? StabilityOverflowRedirect { get; set; }
+    // When the user made the change; an offline save sends its queue time. Bounded server-side.
+    public string? EffectiveAt { get; set; }
 }
 
 public class UpdateDarkModeDto
