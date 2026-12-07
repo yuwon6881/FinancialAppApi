@@ -28,6 +28,43 @@ public class CategoryLimitAlertProcessorTests
     }
 
     [Fact]
+    public async Task ProcessPendingAsync_PreservesACrossingWhenALaterEditReversesIt()
+    {
+        var dbName = NewDbName();
+        await SeedAsync(dbName, ("Dining", 100m, 75m));
+        await using var context = NewContext(dbName, authenticated: true);
+        var sender = new FakeSender();
+
+        await AddExpenseAsync(context, "tx-temporary-near", "Dining", 10m);
+        var expense = await context.Transactions.SingleAsync(item => item.Id == "tx-temporary-near");
+        context.Transactions.Remove(expense);
+        await context.SaveChangesAsync();
+        await NewProcessor(context, sender).ProcessPendingAsync();
+
+        Assert.Equal("Near", Assert.Single(await context.CategoryLimitAlertMilestones.ToListAsync()).Milestone);
+        Assert.Single(sender.Sent);
+    }
+
+    [Fact]
+    public async Task ProcessPendingAsync_ReevaluatesExistingSpendWhenTheGuideIsLowered()
+    {
+        var dbName = NewDbName();
+        await SeedAsync(dbName, ("Dining", 200m, 90m));
+        await using var context = NewContext(dbName, authenticated: true);
+        using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var clock = new FinancialClock(TestHelpers.NewConfiguration(("Financial:TimeZoneId", "UTC")),
+            new FixedTimeProvider(CurrentDate.AddHours(1)));
+        var service = new TransactionCategoryService(context, cache, clock);
+        var sender = new FakeSender();
+
+        await service.UpdateCategoryAsync("cat-Dining", type: null, 100m, updateLimit: true);
+        await NewProcessor(context, sender).ProcessPendingAsync();
+
+        Assert.Equal("Near", Assert.Single(await context.CategoryLimitAlertMilestones.ToListAsync()).Milestone);
+        Assert.Single(sender.Sent);
+    }
+
+    [Fact]
     public async Task ProcessPendingAsync_MatchesAGuideWhoseNameDiffersOnlyInCase()
     {
         // The dashboard groups names case-insensitively; an alert must track the same guide.

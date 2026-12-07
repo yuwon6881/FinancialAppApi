@@ -49,7 +49,29 @@ public partial class AuthAccountService
             return new BadRequestObjectResult(new { message = "Security questions are already set up." });
         }
 
-        if (answers == null || answers.Count != 3)
+        return await SaveSecurityQuestionsAsync(user, answers, cancellationToken);
+    }
+
+    public async Task<IActionResult> RotateSecurityQuestionsAsync(
+        string? username, string password, string? code, List<QuestionAnswerDto> answers, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(username)) return new UnauthorizedResult();
+        await using var lease = await LockAuthenticationAsync(username, cancellationToken);
+        var user = await _context.AppUsers.SingleOrDefaultAsync(item => item.Username == username, cancellationToken);
+        if (user is null) return new UnauthorizedResult();
+        var passwordFailure = await VerifyPasswordForSensitiveActionAsync(user, password, cancellationToken);
+        if (passwordFailure is not null) return passwordFailure;
+        if (user.TotpEnabled && (string.IsNullOrEmpty(user.TotpSecret) ||
+            !await VerifySecondFactorAsync(user, code, cancellationToken)))
+            return new BadRequestObjectResult(new { message = "Enter a valid verification or recovery code." });
+
+        return await SaveSecurityQuestionsAsync(user, answers, cancellationToken);
+    }
+
+    private async Task<IActionResult> SaveSecurityQuestionsAsync(
+        AppUser user, List<QuestionAnswerDto> answers, CancellationToken cancellationToken)
+    {
+        if (answers == null || answers.Count != 3 || answers.Any(answer => answer is null))
         {
             return new BadRequestObjectResult(new { message = "You must provide answers to exactly 3 questions." });
         }
@@ -66,22 +88,26 @@ public partial class AuthAccountService
              return new BadRequestObjectResult(new { message = "Invalid question selected." });
         }
 
+        if (answers.Any(answer => string.IsNullOrWhiteSpace(answer.Answer) ||
+            answer.Answer.Length > MaxSecurityQuestionAnswerLength))
+            return new BadRequestObjectResult(new { message = $"Answers must be between 1 and {MaxSecurityQuestionAnswerLength} characters." });
+
+        var previous = await _context.SecurityQuestionAnswers.Where(item => item.UserId == user.Id)
+            .ToDictionaryAsync(item => item.QuestionId, cancellationToken);
+        _context.SecurityQuestionAnswers.RemoveRange(previous.Values
+            .Where(item => answers.All(answer => answer.QuestionId != item.QuestionId)));
         foreach (var answer in answers)
         {
-            if (string.IsNullOrWhiteSpace(answer.Answer) || answer.Answer.Length > MaxSecurityQuestionAnswerLength)
-            {
-                return new BadRequestObjectResult(new { message = $"Answers must be between 1 and {MaxSecurityQuestionAnswerLength} characters." });
-            }
-
-            var normalized = SecurityQuestionNormalization.NormalizeAnswer(answer.Answer);
-            var hash = _passwordHasher.HashPassword(user.Username, normalized);
-
-            _context.SecurityQuestionAnswers.Add(new SecurityQuestionAnswer
-            {
-                UserId = user.Id,
-                QuestionId = answer.QuestionId,
-                AnswerHash = hash
-            });
+            var hash = _passwordHasher.HashPassword(user.Username, SecurityQuestionNormalization.NormalizeAnswer(answer.Answer));
+            if (previous.TryGetValue(answer.QuestionId, out var existing))
+                existing.AnswerHash = hash;
+            else
+                _context.SecurityQuestionAnswers.Add(new SecurityQuestionAnswer
+                {
+                    UserId = user.Id,
+                    QuestionId = answer.QuestionId,
+                    AnswerHash = hash
+                });
         }
 
         user.HasSetupSecurityQuestions = true;
@@ -90,32 +116,13 @@ public partial class AuthAccountService
         return new OkObjectResult(new { message = "Security questions configured successfully." });
     }
 
-    public async Task<IActionResult> GetSecurityQuestionsForRecoveryAsync(
-        string username,
-        CancellationToken cancellationToken = default)
+    public static IActionResult GetSecurityQuestionsForRecovery(string username)
     {
         if (string.IsNullOrWhiteSpace(username)) return new BadRequestObjectResult(new { message = "Username is required." });
 
-        var normalizedUsername = username.Trim().ToUpperInvariant();
-        var user = await _context.AppUsers
-            .FirstOrDefaultAsync(
-                u => u.NormalizedUsername == normalizedUsername,
-                cancellationToken);
-
-        if (user == null || !user.HasSetupSecurityQuestions)
-        {
-            return new BadRequestObjectResult(new { message = "If the user exists and has security questions, they will be displayed." });
-        }
-
-        var userQuestions = await _context.SecurityQuestionAnswers
-            .Where(sqa => sqa.UserId == user.Id)
-            .Select(sqa => sqa.QuestionId)
-            .ToListAsync(cancellationToken);
-
-        var available = GetAvailableSecurityQuestions();
-        var questionsToAsk = userQuestions.Select(id => new { QuestionId = id, Question = available[id] }).ToList();
-
-        return new OkObjectResult(new { username = user.Username, questions = questionsToAsk });
+        // Recovery must show the same questions even when no account exists.
+        var questions = GetAvailableSecurityQuestions().Select((question, id) => new { QuestionId = id, Question = question });
+        return new OkObjectResult(new { username = username.Trim(), questions });
     }
 
     public async Task<IActionResult> VerifySecurityQuestionsAndResetPasswordAsync(
@@ -130,15 +137,14 @@ public partial class AuthAccountService
         }
 
         var normalizedUsername = username.Trim().ToUpperInvariant();
+        await using var lease = await LockAuthenticationAsync(normalizedUsername, cancellationToken);
         var user = await _context.AppUsers
             .FirstOrDefaultAsync(
                 u => u.NormalizedUsername == normalizedUsername,
                 cancellationToken);
 
         if (user == null || !user.HasSetupSecurityQuestions)
-        {
-            return new BadRequestObjectResult(new { message = "Invalid attempt." });
-        }
+            return new BadRequestObjectResult(new { message = "The recovery details did not match." });
 
         if (user.SecurityQuestionRecoveryLockedUntil.HasValue &&
             user.SecurityQuestionRecoveryLockedUntil.Value > DateTime.UtcNow)
@@ -187,6 +193,7 @@ public partial class AuthAccountService
         if (correctAnswers == storedAnswers.Count)
         {
             user.PasswordHash = _passwordHasher.HashPassword(user.Username, newPassword);
+            user.PendingTotpSecret = null;
             user.FailedLoginAttempts = 0;
             user.LockedUntil = null;
             user.PasswordVerificationFailedAttempts = 0;
@@ -212,6 +219,6 @@ public partial class AuthAccountService
             return SecurityQuestionRecoveryLockedResult(lockedUntil.Value);
         }
 
-        return new BadRequestObjectResult(new { message = "Answers are incorrect." });
+        return new BadRequestObjectResult(new { message = "The recovery details did not match." });
     }
 }

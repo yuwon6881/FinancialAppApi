@@ -22,6 +22,7 @@ public sealed class InvestmentAllocationController(
     public async Task<ActionResult<InvestmentPlanDto>> UpdatePlan(InvestmentPlanMutationDto dto)
     {
         var (plan, error) = await allocationService.UpdatePlanAsync(dto, HttpContext.RequestAborted);
+        if (error == InvestmentAllocationService.StalePlanError) return Conflict(new { message = error });
         if (error is not null) return BadRequest(new { message = error });
         return Ok(plan);
     }

@@ -266,14 +266,18 @@ public class AuthController : ControllerBase
 
     // POST: api/auth/2fa/totp/setup
     [AuthorizeToken]
+    [EnableRateLimiting("password-verification")]
     [HttpPost("2fa/totp/setup")]
-    public async Task<IActionResult> SetupTotp() =>
-        await _authAccountService.SetupTotpAsync(
-            Username,
-            HttpContext.RequestAborted);
+    public async Task<IActionResult> SetupTotp([FromBody] VerifyPasswordRequest request)
+    {
+        Request.TryGetBearerToken(out var currentToken);
+        return await _authAccountService.SetupTotpAsync(
+            Username, request.Password, currentToken, HttpContext.RequestAborted);
+    }
 
     // POST: api/auth/2fa/totp/enable
     [AuthorizeToken]
+    [EnableRateLimiting("password-verification")]
     [HttpPost("2fa/totp/enable")]
     public async Task<IActionResult> EnableTotp([FromBody] VerifyCodeRequest request)
     {
@@ -304,6 +308,7 @@ public class AuthController : ControllerBase
         await _authAccountService.RegenerateRecoveryCodesAsync(
             Username,
             request.Password,
+            request.Code,
             HttpContext.RequestAborted);
 
     // GET: api/auth/security-questions/available
@@ -320,13 +325,18 @@ public class AuthController : ControllerBase
             request.Answers,
             HttpContext.RequestAborted);
 
+    [AuthorizeToken]
+    [EnableRateLimiting("password-verification")]
+    [HttpPut("security-questions")]
+    public async Task<IActionResult> RotateSecurityQuestions([FromBody] RotateSecurityQuestionsRequest request) =>
+        await _authAccountService.RotateSecurityQuestionsAsync(
+            Username, request.Password, request.Code, request.Answers, HttpContext.RequestAborted);
+
     // POST: api/auth/security-questions/recovery/start
     [HttpPost("security-questions/recovery/start")]
     [EnableRateLimiting("authentication")]
-    public async Task<IActionResult> StartSecurityQuestionsRecovery([FromBody] SecurityQuestionsRecoveryStartRequest request) =>
-        await _authAccountService.GetSecurityQuestionsForRecoveryAsync(
-            request.Username,
-            HttpContext.RequestAborted);
+    public IActionResult StartSecurityQuestionsRecovery([FromBody] SecurityQuestionsRecoveryStartRequest request) =>
+        AuthAccountService.GetSecurityQuestionsForRecovery(request.Username);
 
     // POST: api/auth/security-questions/recovery/reset
     [HttpPost("security-questions/recovery/reset")]
@@ -379,11 +389,18 @@ public class DisableTotpRequest
 public class RegenerateRecoveryCodesRequest
 {
     public string Password { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
 }
 
 public class SetupSecurityQuestionsRequest
 {
     public List<QuestionAnswerDto> Answers { get; set; } = new();
+}
+
+public class RotateSecurityQuestionsRequest : SetupSecurityQuestionsRequest
+{
+    public string Password { get; set; } = string.Empty;
+    public string? Code { get; set; }
 }
 
 public class SecurityQuestionsRecoveryStartRequest

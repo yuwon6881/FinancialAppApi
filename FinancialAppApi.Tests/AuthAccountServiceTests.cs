@@ -354,10 +354,12 @@ public class AuthAccountServiceTests
         await context.SaveChangesAsync();
 
         var service = NewService(context);
-        var setup = ResultBody(await service.SetupTotpAsync("alice"));
+        var setup = ResultBody(await service.SetupTotpAsync("alice", "password123", "current-token"));
         var secret = setup.GetProperty("secret").GetString()!;
         var code = new Totp(Base32Encoding.ToBytes(secret)).ComputeTotp();
 
+        Assert.IsType<BadRequestObjectResult>(await service.SetupTotpAsync("alice", "wrong-password", "other-token"));
+        Assert.IsType<BadRequestObjectResult>(await service.EnableTotpAsync("alice", code, "other-token"));
         var result = await service.EnableTotpAsync("alice", code, "current-token");
 
         Assert.IsType<OkObjectResult>(result);
@@ -599,6 +601,49 @@ public class AuthAccountServiceTests
         Assert.Equal("New password must be different from your current password.", json.RootElement.GetProperty("message").GetString());
         Assert.Equal(2, context.UserSessions.Count(s => s.UserId == user.Id));
         Assert.Contains(context.UserSessions, s => s.Id == other.Id);
+    }
+
+    [Fact]
+    public async Task ChangePasswordRevokesPendingTwoFactorSignIns()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var provider = new EphemeralDataProtectionProvider();
+        var protector = new SecretProtector(provider);
+        var secret = Base32Encoding.ToString(KeyGeneration.GenerateRandomKey(20));
+        SeedUser(context, "alice", "old-password", protector.Protect(secret));
+        var service = NewService(context, provider: provider);
+        await service.LoginAsync("alice", "old-password", null, null, null, null);
+        var pendingId = Assert.Single(context.PendingTwoFactors).Id;
+
+        Assert.IsType<OkObjectResult>(await service.ChangePasswordAsync("alice", "old-password", "new-password", "current"));
+        Assert.Empty(context.PendingTwoFactors);
+        var code = new Totp(Base32Encoding.ToBytes(secret)).ComputeTotp();
+        Assert.IsType<UnauthorizedObjectResult>(await service.LoginTwoFactorAsync(pendingId.ToString(), code, null, null));
+    }
+
+    [Fact]
+    public void RecoveryStartAlwaysReturnsThePublicQuestionCatalog()
+    {
+        var known = ResultBody(AuthAccountService.GetSecurityQuestionsForRecovery("known"));
+        var other = ResultBody(AuthAccountService.GetSecurityQuestionsForRecovery("other"));
+        Assert.Equal(known.GetProperty("questions").GetRawText(), other.GetProperty("questions").GetRawText());
+        Assert.Equal(AuthAccountService.GetAvailableSecurityQuestions().Count, known.GetProperty("questions").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task RegeneratingRecoveryCodesRequiresAnExistingSecondFactor()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var provider = new EphemeralDataProtectionProvider();
+        var protector = new SecretProtector(provider);
+        var secret = Base32Encoding.ToString(KeyGeneration.GenerateRandomKey(20));
+        SeedUser(context, "alice", "password123", protector.Protect(secret));
+        var service = NewService(context, provider: provider);
+        Assert.IsType<BadRequestObjectResult>(await service.RegenerateRecoveryCodesAsync("alice", "password123", null));
+
+        var code = new Totp(Base32Encoding.ToBytes(secret)).ComputeTotp();
+        Assert.IsType<OkObjectResult>(await service.RegenerateRecoveryCodesAsync("alice", "password123", code));
+        Assert.IsType<BadRequestObjectResult>(await service.RegenerateRecoveryCodesAsync("alice", "password123", code));
     }
 
     private static AuthAccountService NewService(

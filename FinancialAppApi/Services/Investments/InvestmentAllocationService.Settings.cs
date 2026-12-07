@@ -35,6 +35,16 @@ public sealed partial class InvestmentAllocationService
         return null;
     }
 
+    internal const string StalePlanError = "The investment plan changed on another device. Reload it and reapply your changes.";
+
+    private static InvestmentPlanVersionDto VersionOf(InvestmentPlanDto plan) =>
+        new(plan.WatchDrift, plan.AlertDrift, plan.Groups, plan.GroupingEnabled, plan.TargetsEnabled);
+
+    private static bool SameVersion(InvestmentPlanVersionDto left, InvestmentPlanVersionDto right) =>
+        left.WatchDrift == right.WatchDrift && left.AlertDrift == right.AlertDrift
+        && left.GroupingEnabled == right.GroupingEnabled && left.TargetsEnabled == right.TargetsEnabled
+        && left.Groups.SequenceEqual(right.Groups);
+
     public async Task<(InvestmentPlanDto? Plan, string? Error)> UpdatePlanAsync(
         InvestmentPlanMutationDto value,
         CancellationToken cancellationToken)
@@ -64,6 +74,15 @@ public sealed partial class InvestmentAllocationService
                 ForecastClass = InvestmentKinds.ForecastClasses.FirstOrDefault(item =>
                     item.Equals(group.ForecastClass, StringComparison.OrdinalIgnoreCase))
             }).ToArray();
+        var currentVersion = VersionOf(previous);
+        var nextVersion = new InvestmentPlanVersionDto(value.WatchDrift, value.AlertDrift, groups, groupingEnabled, targetsEnabled);
+        if (SameVersion(currentVersion, nextVersion) && (value.RestoreAssignments?.Count ?? 0) == 0)
+            return (previous, null);
+        if (value.ExpectedPlan is { } expected && !SameVersion(currentVersion, expected))
+        {
+            // A successful queued write can be retried if its response was lost.
+            return SameVersion(currentVersion, nextVersion) ? (previous, null) : (null, StalePlanError);
+        }
         var keys = groups.Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
 
         if (plan is null)
@@ -76,7 +95,7 @@ public sealed partial class InvestmentAllocationService
         // investment at a group that no longer exists. Undo sends those assignments back.
         var now = DateTime.UtcNow;
         var restore = (value.RestoreAssignments ?? [])
-            .Where(item => item.Sleeve is not null && keys.Contains(item.Sleeve))
+            .Where(item => item.Sleeve is not null && keys.Contains(item.Sleeve) && !existingKeys.Contains(item.Sleeve))
             .GroupBy(item => item.InstrumentId)
             .ToDictionary(item => item.Key, item => item.Last().Sleeve!);
         var restoreIds = restore.Keys.ToList();
@@ -86,6 +105,7 @@ public sealed partial class InvestmentAllocationService
         foreach (var instrument in instruments)
         {
             var sleeve = restore.TryGetValue(instrument.Id, out var restored)
+                && instrument.AllocationSleeve is null && instrument.UpdatedAt == previous.UpdatedAt
                 ? restored
                 : instrument.AllocationSleeve is { } current && keys.Contains(current) ? current : null;
             if (sleeve == instrument.AllocationSleeve) continue;

@@ -79,6 +79,58 @@ public sealed class InvestmentAllocationControllerTests
     }
 
     [Fact]
+    public async Task StalePlanCannotRemoveGroupsAddedAfterItsDraftStarted()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var controller = NewController(context);
+        var first = new InvestmentGroup("a1111111111111111111111111111111", "Shares", 100, null);
+        var second = new InvestmentGroup("b2222222222222222222222222222222", "Bonds", 0, null);
+        var fund = new InvestmentInstrument { Symbol = "BND", Name = "Bonds", Type = "ETF" };
+        context.InvestmentInstruments.Add(fund);
+        await context.SaveChangesAsync();
+        var plan = new InvestmentPlanMutationDto(null, null, null, 3, 5, [first], true, false);
+        Assert.IsType<OkObjectResult>((await controller.UpdatePlan(plan)).Result);
+        var expected = new InvestmentPlanVersionDto(3, 5, [first], true, false);
+
+        Assert.IsType<OkObjectResult>((await controller.UpdatePlan(plan with { Groups = [first, second] })).Result);
+        Assert.IsType<NoContentResult>(await controller.UpdateAllocationSleeve(fund.Id, new(second.Key)));
+
+        Assert.IsType<ConflictObjectResult>((await controller.UpdatePlan(plan with { WatchDrift = 4, ExpectedPlan = expected })).Result);
+        Assert.Equal(second.Key, fund.AllocationSleeve);
+        Assert.Equal(2, (await context.InvestmentPlans.ToListAsync()).Select(InvestmentAllocationService.ToDto).Single().Groups.Count);
+    }
+
+    [Fact]
+    public async Task RemovalUndoRestoresArchivedAssignmentsAndKeepsNewClassification()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.InvestmentPlans.Add(InvestmentAllocationServiceTests.MigratedPlan());
+        var active = new InvestmentInstrument { Symbol = "BND", Name = "Bonds", Type = "ETF", AllocationSleeve = "Bonds" };
+        var archived = new InvestmentInstrument { Symbol = "OLD", Name = "Archived", Type = "ETF", AllocationSleeve = "Bonds", IsArchived = true };
+        context.InvestmentInstruments.AddRange(active, archived);
+        await context.SaveChangesAsync();
+        var controller = NewController(context);
+        var original = InvestmentAllocationService.ToDto(await context.InvestmentPlans.SingleAsync()).Groups;
+        var overview = Assert.IsType<InvestmentAllocationOverviewDto>(
+            Assert.IsType<OkObjectResult>((await controller.GetAllocation()).Result).Value);
+        Assert.Equal(archived.Id, Assert.Single(overview.ArchivedAssignments).InstrumentId);
+        InvestmentGroup[] remaining = [original[0] with { TargetPercentage = 80 }, original[1] with { TargetPercentage = 20 }];
+        var plan = new InvestmentPlanMutationDto(null, null, null, 3, 5, remaining);
+        Assert.IsType<OkObjectResult>((await controller.UpdatePlan(plan)).Result);
+        Assert.Null(archived.AllocationSleeve);
+        Assert.IsType<NoContentResult>(await controller.UpdateAllocationSleeve(active.Id, new("USEquity")));
+
+        Assert.IsType<OkObjectResult>((await controller.UpdatePlan(plan with
+        {
+            Groups = original,
+            RestoreAssignments = [new(active.Id, "Bonds"), .. overview.ArchivedAssignments]
+        })).Result);
+
+        Assert.Equal("Bonds", archived.AllocationSleeve);
+        Assert.Equal("USEquity", active.AllocationSleeve);
+    }
+
+    [Fact]
     public async Task GroupsMayHoldZeroTargetsOnlyWhileTargetsAreOff()
     {
         await using var context = TestHelpers.NewInMemoryContext();

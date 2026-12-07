@@ -1,3 +1,4 @@
+using System.Data;
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using Microsoft.EntityFrameworkCore;
@@ -35,7 +36,18 @@ public sealed class CategoryLimitAlertProcessor
     public async Task<CategoryLimitAlertDispatchSummary> ProcessPendingAsync(
         CancellationToken cancellationToken = default)
     {
-        await EvaluatePendingChangesAsync(cancellationToken);
+        await using var deliveryLease = await PostgresAdvisoryLock.AcquireAsync(
+            _context, $"financial-app:category-push:{_context.RequireCurrentUserId()}", cancellationToken);
+        if (_context.Database.IsRelational())
+            await _context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                _context.ChangeTracker.Clear();
+                await using var snapshot = await _context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+                await EvaluatePendingChangesAsync(cancellationToken);
+                await snapshot.CommitAsync(cancellationToken);
+            });
+        else
+            await EvaluatePendingChangesAsync(cancellationToken);
         return await DispatchPendingEventsAsync(cancellationToken);
     }
 
@@ -124,7 +136,10 @@ public sealed class CategoryLimitAlertProcessor
         var cycleKey = $"{cycleYear:D4}-{cycleMonth:D2}";
         var deltas = BuildCurrentCycleDeltas(evaluations, cycleYear, cycleMonth, setting.CycleDay);
 
-        if (deltas.Count == 0)
+        var guideEdits = evaluations.Where(item => item.CurrentLedgerCategory == CategoryLimitAlertEvaluation.GuideEdit
+            && item.CurrentDate is { } date && CategoryAttributionService.GetCycleYearAndMonthIndexForDate(
+                TransactionDate.ToDateOnly(date), setting.CycleDay) == (cycleYear, cycleMonth)).ToList();
+        if (deltas.Count == 0 && guideEdits.Count == 0)
         {
             // Every changed row was an inflow, a transfer/adjustment, or attributed to a different
             // cycle, so nothing could move this cycle's category total.
@@ -134,7 +149,8 @@ public sealed class CategoryLimitAlertProcessor
             return false;
         }
 
-        var categoryNames = deltas.Keys.ToList();
+        var categoryNames = deltas.Keys.Concat(guideEdits.Select(item => item.CurrentCategory!))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         // Stored names can differ in case from the name on a transaction. PostgreSQL compares
         // exactly, so match on the lowered name or a guide the dashboard tracks would never alert.
         var loweredNames = categoryNames.Select(name => name.ToLowerInvariant()).Distinct().ToList();
@@ -181,24 +197,38 @@ public sealed class CategoryLimitAlertProcessor
                 group => Math.Abs(group.Sum(transaction => transaction.Amount)),
                 StringComparer.OrdinalIgnoreCase);
 
-        var crossings = new List<CategoryLimitCrossing>();
-        foreach (var (category, delta) in deltas)
+        var batches = evaluations.GroupBy(item => item.CreatedAt).OrderBy(items => items.Key)
+            .Select(items => (Time: items.Key, Deltas: BuildCurrentCycleDeltas(items, cycleYear, cycleMonth, setting.CycleDay)))
+            .ToList();
+        var crossingsByBatch = new SortedDictionary<DateTime, List<CategoryLimitCrossing>>();
+        foreach (var (category, currentLimit) in limits)
         {
-            if (delta <= 0 || !limits.TryGetValue(category, out var limit) || limit <= 0) continue;
+            var edits = guideEdits.Where(item => string.Equals(item.CurrentCategory, category, StringComparison.OrdinalIgnoreCase))
+                .ToLookup(item => item.CreatedAt);
+            var limit = edits.Count == 0 ? currentLimit : edits.First().First().PreviousAmount ?? 0m;
+            var spent = Math.Max(0m, currentSpent.GetValueOrDefault(category) - deltas.GetValueOrDefault(category));
+            foreach (var (time, changes) in batches)
+            {
+                var beforeRatio = SpendingRatio(spent, limit);
+                spent = Math.Max(0m, spent + changes.GetValueOrDefault(category));
+                foreach (var edit in edits[time])
+                    limit = edit.CurrentAmount ?? 0m;
+                var afterRatio = SpendingRatio(spent, limit);
 
-            var after = currentSpent.GetValueOrDefault(category);
-            var before = Math.Max(0m, after - delta);
-            if (before < limit && after >= limit)
-            {
-                crossings.Add(new CategoryLimitCrossing(category, "Limit", after > limit));
-            }
-            else if (before < limit * NearRatio && after >= limit * NearRatio && after < limit)
-            {
-                crossings.Add(new CategoryLimitCrossing(category, "Near", false));
+                CategoryLimitCrossing? crossing = null;
+                if (beforeRatio < 1m && afterRatio >= 1m)
+                    crossing = new CategoryLimitCrossing(category, "Limit", afterRatio > 1m);
+                else if (beforeRatio < NearRatio && afterRatio >= NearRatio && afterRatio < 1m)
+                    crossing = new CategoryLimitCrossing(category, "Near", false);
+
+                if (crossing is null) continue;
+                if (!crossingsByBatch.TryGetValue(time, out var batch))
+                    crossingsByBatch[time] = batch = [];
+                batch.Add(crossing);
             }
         }
 
-        if (crossings.Count == 0)
+        if (crossingsByBatch.Count == 0)
         {
             // Spend moved but no milestone was crossed. The case worth telling apart is
             // limitsFound=0: the category has no spending guide effective this cycle (or its flow
@@ -218,17 +248,7 @@ public sealed class CategoryLimitAlertProcessor
                 .ToListAsync(cancellationToken))
             .Select(item => MilestoneKey(item.CategoryName, item.Milestone))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        crossings = crossings
-            .Where(item => !existingMilestones.Contains(MilestoneKey(item.CategoryName, item.Milestone)))
-            .ToList();
-        if (crossings.Count == 0)
-        {
-            return false;
-        }
-
         var now = _financialClock.UtcNow;
-        var eventId = $"clae-{Guid.NewGuid():N}";
-        var content = BuildEventContent(crossings, cycleKey);
         // How long the EVENT stays deliverable -- not how long a push may sit at FCM. Those are
         // two different clocks and conflating them silently swallowed every alert the inline
         // attempt missed. The inline attempt runs from Response.OnCompleted, so it can be starved
@@ -246,27 +266,13 @@ public sealed class CategoryLimitAlertProcessor
         var endOfOwnCycle = cycleEnd.Date.AddDays(1);
         var validUntilLocal = endOfNextLocalDay < endOfOwnCycle ? endOfNextLocalDay : endOfOwnCycle;
         var expiresAt = now.AddMinutes(Math.Max(1d, (validUntilLocal - _financialClock.LocalNow).TotalMinutes));
-        _context.CategoryLimitAlertEvents.Add(new CategoryLimitAlertEvent
+        foreach (var batch in crossingsByBatch.Values)
         {
-            Id = eventId,
-            CycleKey = cycleKey,
-            Title = content.Title,
-            Body = content.Body,
-            Tag = content.Tag,
-            CategoryName = content.CategoryName,
-            CreatedAt = now,
-            ExpiresAt = expiresAt
-        });
-        foreach (var crossing in crossings)
-        {
-            _context.CategoryLimitAlertMilestones.Add(new CategoryLimitAlertMilestone
-            {
-                Id = $"clam-{Guid.NewGuid():N}",
-                EventId = eventId,
-                CycleKey = cycleKey,
-                CategoryName = crossing.CategoryName,
-                Milestone = crossing.Milestone
-            });
+            var crossings = batch.Where(item => existingMilestones.Add(MilestoneKey(item.CategoryName, item.Milestone))).ToList();
+            if (crossings.Count == 0) continue;
+            AddCrossingEvent(crossings, cycleKey, now, expiresAt);
+            // PostgreSQL retains microseconds. Preserve order when alerts share a tray tag.
+            now = now.AddMicroseconds(1);
         }
 
         try
@@ -281,6 +287,33 @@ public sealed class CategoryLimitAlertProcessor
         }
 
         return true;
+    }
+
+    private void AddCrossingEvent(
+        List<CategoryLimitCrossing> crossings, string cycleKey, DateTime now, DateTime expiresAt)
+    {
+        var eventId = $"clae-{Guid.NewGuid():N}";
+        var content = BuildEventContent(crossings, cycleKey);
+        _context.CategoryLimitAlertEvents.Add(new CategoryLimitAlertEvent
+        {
+            Id = eventId,
+            CycleKey = cycleKey,
+            Title = content.Title,
+            Body = content.Body,
+            Tag = content.Tag,
+            CategoryName = content.CategoryName,
+            CreatedAt = now,
+            ExpiresAt = expiresAt
+        });
+        foreach (var crossing in crossings)
+            _context.CategoryLimitAlertMilestones.Add(new CategoryLimitAlertMilestone
+            {
+                Id = $"clam-{Guid.NewGuid():N}",
+                EventId = eventId,
+                CycleKey = cycleKey,
+                CategoryName = crossing.CategoryName,
+                Milestone = crossing.Milestone
+            });
     }
 
     private async Task<CategoryLimitAlertDispatchSummary> DispatchPendingEventsAsync(
@@ -351,18 +384,6 @@ public sealed class CategoryLimitAlertProcessor
                     SubscriptionId = subscription.Id,
                     SentAt = now
                 };
-                _context.CategoryLimitAlertDeliveries.Add(claim);
-                try
-                {
-                    await _context.SaveChangesAsync(cancellationToken);
-                }
-                catch (DbUpdateException ex) when (ex.IsUniqueViolation())
-                {
-                    _context.Entry(claim).State = EntityState.Detached;
-                    skipped++;
-                    continue;
-                }
-
                 // The push itself must not outlive the local day it is SENT on: a delivery FCM
                 // queued and released later would describe a figure that has moved on. That is a
                 // tighter bound than the event's own validity window, which exists purely so a
@@ -392,21 +413,19 @@ public sealed class CategoryLimitAlertProcessor
 
                 if (result.Status == FcmSendStatus.Sent)
                 {
+                    _context.CategoryLimitAlertDeliveries.Add(claim);
+                    await _context.SaveChangesAsync(CancellationToken.None);
                     sent++;
                 }
                 else if (result.Status == FcmSendStatus.InvalidOrUnregistered)
                 {
-                    // FCM proved that nothing was delivered. Remove the claim, retire the token
-                    // through the one subscription writer, and retain the event for token renewal.
-                    _context.CategoryLimitAlertDeliveries.Remove(claim);
+                    // Retain the event while this device renews its registration.
                     alertEvent.AwaitingDeviceRecovery = true;
                     disabled++;
                     await _subscriptionService.RetireInvalidTokenAsync(subscription, cancellationToken);
                 }
                 else
                 {
-                    _context.CategoryLimitAlertDeliveries.Remove(claim);
-                    await _context.SaveChangesAsync(cancellationToken);
                     skipped++;
                     failed++;
                     _logger.LogWarning("Category limit push event {EventId} could not be sent.", alertEvent.Id);
@@ -442,6 +461,8 @@ public sealed class CategoryLimitAlertProcessor
             .ToListAsync(cancellationToken);
         _context.CategoryLimitAlertMilestones.RemoveRange(milestones);
     }
+
+    private static decimal SpendingRatio(decimal spent, decimal limit) => limit > 0 ? spent / limit : 0m;
 
     private static Dictionary<string, decimal> BuildCurrentCycleDeltas(
         IEnumerable<CategoryLimitAlertEvaluation> evaluations,

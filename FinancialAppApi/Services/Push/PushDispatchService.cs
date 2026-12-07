@@ -87,6 +87,8 @@ public sealed partial class PushDispatchService
                 using var userScope = _scopeFactory.CreateScope();
                 var userContext = userScope.ServiceProvider.GetRequiredService<AppDbContext>();
                 userContext.SetCurrentUser(userId);
+                await using var deliveryLease = await PostgresAdvisoryLock.AcquireAsync(
+                    userContext, $"financial-app:bill-push:{userId}", cancellationToken);
                 var userOccurrenceLedger = userScope.ServiceProvider.GetRequiredService<RecurringOccurrenceLedgerService>();
                 var userAccountBalanceService = userScope.ServiceProvider.GetRequiredService<LedgerAccountBalanceService>();
                 var userSubscriptionService = userScope.ServiceProvider.GetRequiredService<PushSubscriptionService>();
@@ -325,24 +327,6 @@ public sealed partial class PushDispatchService
                 SentAt = utcNow
             })
             .ToList();
-        context.PushReminderDeliveries.AddRange(claims);
-
-        try
-        {
-            // The claim is committed BEFORE the FCM call is ever attempted: if this process (or a
-            // same-day retry) reaches this reminder again, the unique index already reflects the
-            // claim, so it can never be sent twice even if FCM itself later fails.
-            await context.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
-        {
-            foreach (var claim in claims)
-            {
-                context.Entry(claim).State = EntityState.Detached;
-            }
-            return ("RaceLost", 0, 1, 0, 0);
-        }
-
         var isPartiallyPaid = due.Status == RecurringOccurrenceStatus.PartiallyPaid;
         var content = BuildContent(
             payment,
@@ -358,18 +342,15 @@ public sealed partial class PushDispatchService
         switch (result.Status)
         {
             case FcmSendStatus.Sent:
+                // The account lease excludes overlapping dispatches. Record only accepted sends
+                // so an interrupted worker cannot mistake an unsent reminder for delivery.
+                context.PushReminderDeliveries.AddRange(claims);
+                await context.SaveChangesAsync(CancellationToken.None);
                 return ("Sent", 1, 0, 0, 0);
             case FcmSendStatus.InvalidOrUnregistered:
-                // This send is known not to have reached the device. Release the claims before
-                // retiring the token so a renewed registration can receive the reminder later.
-                context.PushReminderDeliveries.RemoveRange(claims);
                 await subscriptionService.RetireInvalidTokenAsync(subscription, cancellationToken);
                 return ("Disabled", 0, 0, 1, 0);
             default:
-                // Never logs the token or any payment amount — just that a send failed. The claim
-                // above is removed, so a same-day retry may send this reminder again.
-                context.PushReminderDeliveries.RemoveRange(claims);
-                await context.SaveChangesAsync(cancellationToken);
                 _logger.LogWarning(
                     "Push reminder send failed for recurring payment {RecurringPaymentId} occurrence {OccurrenceDate}.",
                     payment.Id,

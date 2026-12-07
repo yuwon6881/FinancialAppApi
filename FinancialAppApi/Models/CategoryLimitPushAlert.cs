@@ -7,6 +7,7 @@ namespace FinancialAppApi.Models;
 // so a stopped request can be recovered by the existing scheduled push dispatch.
 public sealed class CategoryLimitAlertEvaluation : IUserOwnedEntity
 {
+    internal const string GuideEdit = "CategorySpendingGuideEdit";
     [Key]
     public string Id { get; set; } = string.Empty;
 
@@ -105,7 +106,7 @@ public sealed class CategoryLimitAlertMilestone : IUserOwnedEntity
     public string Milestone { get; set; } = string.Empty;
 }
 
-// Insert-before-send per-device claim, matching the recurring reminder concurrency strategy.
+// Records an accepted per-device send. The processor serializes sends for the account.
 public sealed class CategoryLimitAlertDelivery : IUserOwnedEntity
 {
     [Key]

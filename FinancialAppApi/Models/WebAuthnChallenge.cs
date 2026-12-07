@@ -15,7 +15,7 @@ public class WebAuthnChallenge : IUserOwnedEntity
     public string UserId { get; set; } = string.Empty;
 
     [Required]
-    public string Purpose { get; set; } = string.Empty; // "register" or "login"
+    public string Purpose { get; set; } = string.Empty;
 
     [Required]
     public string Username { get; set; } = string.Empty;

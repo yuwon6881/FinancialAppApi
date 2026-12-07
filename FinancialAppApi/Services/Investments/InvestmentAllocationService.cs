@@ -78,13 +78,40 @@ public sealed record InvestmentAllocationOverviewDto(
     decimal? InvestedValue,
     decimal? AvailableCash,
     decimal? MinimumContribution,
-    InvestmentContributionPlanDto? ContributionPlan = null);
+    InvestmentContributionPlanDto? ContributionPlan = null)
+{
+    public IReadOnlyList<InvestmentAssignmentRestoreDto> ArchivedAssignments { get; init; } = [];
+    public IReadOnlyList<InvestmentHoldingValueDto> HoldingValues { get; init; } = [];
+}
+
+public sealed record InvestmentHoldingValueDto(Guid InstrumentId, decimal? Value);
 
 public sealed partial class InvestmentAllocationService(AppDbContext context, FinancialClock? clock = null)
 {
     public const int AutomaticRefreshMinutes = 60;
 
     public async Task<InvestmentAllocationOverviewDto> BuildAsync(
+        string appCurrency,
+        IReadOnlyList<InvestmentHoldingDto> holdings,
+        IReadOnlyList<InvestmentInstrumentSetupDto> instruments,
+        IReadOnlyList<InvestmentCashBalanceDto> cashBalances,
+        IReadOnlyList<InvestmentContributionDto> contributions,
+        bool marketDataConfigured,
+        CancellationToken cancellationToken)
+    {
+        var overview = await BuildOverviewAsync(appCurrency, holdings, instruments, cashBalances, contributions,
+            marketDataConfigured, cancellationToken);
+        return overview with
+        {
+            ArchivedAssignments = instruments.Where(item => item.IsArchived && item.AllocationSleeve != null)
+                .Select(item => new InvestmentAssignmentRestoreDto(item.Id, item.AllocationSleeve)).ToList(),
+            HoldingValues = holdings.GroupBy(item => item.InstrumentId)
+                .Select(items => new InvestmentHoldingValueDto(items.Key,
+                    items.Any(item => item.ValueApp is null) ? null : items.Sum(item => item.ValueApp))).ToList()
+        };
+    }
+
+    private async Task<InvestmentAllocationOverviewDto> BuildOverviewAsync(
         string appCurrency,
         IReadOnlyList<InvestmentHoldingDto> holdings,
         IReadOnlyList<InvestmentInstrumentSetupDto> instruments,
@@ -313,7 +340,12 @@ public sealed record InvestmentPlanMutationDto(
     IReadOnlyList<InvestmentGroup>? Groups = null,
     bool? GroupingEnabled = null,
     bool? TargetsEnabled = null,
-    IReadOnlyList<InvestmentAssignmentRestoreDto>? RestoreAssignments = null);
+    IReadOnlyList<InvestmentAssignmentRestoreDto>? RestoreAssignments = null,
+    InvestmentPlanVersionDto? ExpectedPlan = null);
+
+public sealed record InvestmentPlanVersionDto(
+    decimal WatchDrift, decimal AlertDrift, IReadOnlyList<InvestmentGroup> Groups,
+    bool GroupingEnabled, bool TargetsEnabled);
 
 /// <summary>An assignment an undo puts back after the save it reverses removed its group.</summary>
 public sealed record InvestmentAssignmentRestoreDto(Guid InstrumentId, string? Sleeve);

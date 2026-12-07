@@ -320,6 +320,8 @@ public class TransactionCategoryService
         }
         else if (updateLimit)
         {
+            if (cycleLimit is { } limit && category.CycleLimit != limit)
+                _context.CaptureCategoryLimitGuideEdit(category.Name, category.CycleLimit, limit, _financialClock.Today);
             category.CycleLimit = cycleLimit;
             await UpsertCurrentCycleGuideAsync(category.Name, cycleLimit);
         }

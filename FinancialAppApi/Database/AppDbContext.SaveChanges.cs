@@ -28,6 +28,21 @@ public partial class AppDbContext
         return result;
     }
 
+    internal void CaptureCategoryLimitGuideEdit(string category, decimal? previousLimit, decimal limit, DateOnly today)
+    {
+        CategoryLimitAlertEvaluations.Add(new CategoryLimitAlertEvaluation
+        {
+            Id = $"clae-{Guid.NewGuid():N}",
+            CurrentCategory = category,
+            CurrentDate = TransactionDate.StartOfDate(today),
+            CurrentLedgerCategory = CategoryLimitAlertEvaluation.GuideEdit,
+            PreviousAmount = previousLimit,
+            CurrentAmount = limit,
+            CreatedAt = DateTime.UtcNow
+        });
+        HasCapturedCategoryLimitEvaluations = true;
+    }
+
     private void CaptureCategoryLimitAlertEvaluations()
     {
         if (SuppressCategoryLimitAlertCapture || CurrentUserId == null) return;
@@ -52,6 +67,7 @@ public partial class AppDbContext
             .Where(entry => _capturedCategoryLimitTransactions.Add(entry.Entity))
             .ToList();
 
+        var capturedAt = DateTime.UtcNow;
         foreach (var entry in transactionEntries)
         {
             HasCapturedCategoryLimitEvaluations = true;
@@ -68,7 +84,7 @@ public partial class AppDbContext
                 CurrentLedgerCategory = hasCurrent ? entry.Entity.LedgerCategory : null,
                 CurrentDate = hasCurrent ? entry.Entity.Date : null,
                 CurrentAmount = hasCurrent ? entry.Entity.Amount : null,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = capturedAt
             });
         }
     }

@@ -40,7 +40,7 @@ public sealed class PersonalApiTokensController(AppDbContext db, AuthAccountServ
         var owner = db.RequireCurrentUserId();
         if (!limits.AllowCreation(HttpContext, owner))
             return StatusCode(StatusCodes.Status429TooManyRequests, new { message = "Too many token creation requests." });
-        var passwordFailure = await auth.VerifyPersonalApiTokenCreationAsync(input.Password, ct);
+        var passwordFailure = await auth.VerifyCredentialManagementPasswordAsync(input.Password, ct);
         if (passwordFailure is not null) return passwordFailure;
 
         var secret = AllowPersonalApiTokenAttribute.Prefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();

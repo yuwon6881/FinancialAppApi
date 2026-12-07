@@ -2,10 +2,8 @@ using System.ComponentModel.DataAnnotations;
 
 namespace FinancialAppApi.Models;
 
-// A claim row written BEFORE the FCM call is attempted (never after), so a retried or
-// concurrent dispatch run can never double-send the same reminder. The unique index on
-// (UserId, RecurringPaymentId, OccurrenceDate, ActualOffsetDays, SubscriptionId, Kind) is what makes
-// the claim atomic: the insert itself is the concurrency guard, not a separate lock.
+// Records an accepted push send. The dispatcher serializes sends for the account, and the
+// unique index keeps each occurrence, offset, subscription and delivery kind distinct.
 public class PushReminderDelivery : IUserOwnedEntity
 {
     [Key]

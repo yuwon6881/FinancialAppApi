@@ -295,7 +295,7 @@ public partial class AuthAccountService
         });
     }
 
-    public async Task<IActionResult?> VerifyPersonalApiTokenCreationAsync(string? password, CancellationToken cancellationToken)
+    public async Task<IActionResult?> VerifyCredentialManagementPasswordAsync(string? password, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(password))
             return new BadRequestObjectResult(new { message = "Enter your account password." });

@@ -27,13 +27,18 @@ public class WebAuthnController : ControllerBase
 
     // POST api/auth/webauthn/register/options
     [AuthorizeToken]
+    [EnableRateLimiting("password-verification")]
     [HttpPost("register/options")]
-    public async Task<IActionResult> RegisterOptions() =>
-        await _webAuthnService.RegisterOptionsAsync(
-            Username,
-            RequestOrigin,
-            FallbackOrigin,
-            HttpContext.RequestAborted);
+    public async Task<IActionResult> RegisterOptions(
+        [FromBody] AuthController.VerifyPasswordRequest request,
+        [FromServices] AuthAccountService accountService)
+    {
+        var cancellationToken = HttpContext.RequestAborted;
+        var failure = await accountService.VerifyCredentialManagementPasswordAsync(request.Password, cancellationToken);
+        if (failure is not null) return failure;
+
+        return await _webAuthnService.RegisterOptionsAsync(Username, RequestOrigin, FallbackOrigin, cancellationToken);
+    }
 
     public class RegisterVerifyRequest
     {

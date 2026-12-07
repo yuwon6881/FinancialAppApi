@@ -227,6 +227,7 @@ public partial class AuthAccountService
         }
 
         var normalizedUsername = username.Trim().ToUpperInvariant();
+        await using var lease = await LockAuthenticationAsync(normalizedUsername, cancellationToken);
         var user = await _context.AppUsers
             .FirstOrDefaultAsync(u => u.NormalizedUsername == normalizedUsername, cancellationToken);
         if (user == null)
@@ -302,6 +303,14 @@ public partial class AuthAccountService
             return new UnauthorizedObjectResult(new { message = "Login session expired. Please log in again." });
         }
 
+        var pendingUsername = await _context.PendingTwoFactors.AsNoTracking()
+            .Where(pending => pending.Id == pendingId)
+            .Select(pending => pending.Username)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (pendingUsername is null)
+            return new UnauthorizedObjectResult(new { message = "Login session expired. Please log in again." });
+
+        await using var lease = await LockAuthenticationAsync(pendingUsername, cancellationToken);
         var pending = await _context.PendingTwoFactors
             .FirstOrDefaultAsync(p => p.Id == pendingId, cancellationToken);
         if (pending == null || pending.ExpiresAt < DateTime.UtcNow)
@@ -449,6 +458,7 @@ public partial class AuthAccountService
             return new UnauthorizedResult();
         }
 
+        await using var lease = await LockAuthenticationAsync(username, cancellationToken);
         var user = await _context.AppUsers
             .FirstOrDefaultAsync(u => u.Username == username, cancellationToken);
         if (user == null)
@@ -464,6 +474,8 @@ public partial class AuthAccountService
         }
 
         user.PasswordHash = _passwordHasher.HashPassword(user.Username, newPassword);
+        user.PendingTotpSecret = null;
+        await RemovePendingTwoFactorsAsync(user.Id, cancellationToken);
         var revokedOtherSessions = await _authSessionService.RevokeOtherSessionsAsync(
             username,
             currentToken,
@@ -475,6 +487,8 @@ public partial class AuthAccountService
 
 
 
+    private Task<IAsyncDisposable> LockAuthenticationAsync(string username, CancellationToken cancellationToken) =>
+        PostgresAdvisoryLock.AcquireAsync(_context, $"financial-app:auth:{username.Trim().ToUpperInvariant()}", cancellationToken);
 }
 
 public class QuestionAnswerDto

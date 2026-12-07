@@ -72,7 +72,7 @@ public partial class WebAuthnService
         {
             Id = challengeId,
             UserId = userId,
-            Purpose = "register",
+            Purpose = "register-confirmed",
             Username = username,
             OptionsJson = options.ToJson(),
             ExpiresAt = DateTime.UtcNow.Add(ChallengeLifetime)
@@ -98,7 +98,7 @@ public partial class WebAuthnService
         var userId = _context.RequireCurrentUserId();
         var challenge = await ClaimChallengeAsync(
             challengeId,
-            "register",
+            "register-confirmed",
             userId,
             cancellationToken);
         if (challenge == null)
