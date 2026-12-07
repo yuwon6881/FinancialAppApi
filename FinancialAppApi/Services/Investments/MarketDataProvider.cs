@@ -64,6 +64,7 @@ public interface IMarketDataProvider
         string query,
         CancellationToken cancellationToken);
 
+    /// <summary>Daily closes as traded, never split-adjusted: recorded splits change the units instead.</summary>
     Task<IReadOnlyList<ProviderPriceBar>> GetDailySeriesAsync(
         MarketInstrumentReference instrument,
         DateOnly startDate,

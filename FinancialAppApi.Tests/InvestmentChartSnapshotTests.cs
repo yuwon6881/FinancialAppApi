@@ -94,6 +94,97 @@ public sealed class InvestmentChartSnapshotTests
         Assert.Equal(0m, portfolio.Chart[^1].NetDeposits);
     }
 
+    [Fact]
+    public async Task AThinnedDailyWalkValuesEveryDateWithAllTradesBeforeIt()
+    {
+        // Daily closes for over a year push the walk past the point cap, so most trades fall on
+        // dates the chart does not draw. Each drawn date must still count every trade before it.
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { Currency = "SGD" });
+        var account = new InvestmentAccount { Name = "Broker", BaseCurrency = "USD" };
+        var voo = new InvestmentInstrument { Symbol = "VOO", Name = "S&P 500", Type = "ETF", Currency = "USD", ProviderSymbol = "VOO", AllocationSleeve = "USEquity" };
+        context.InvestmentAccounts.Add(account);
+        context.InvestmentInstruments.Add(voo);
+        await context.SaveChangesAsync();
+        var first = Today.AddDays(-420);
+        context.InvestmentCashFlows.Add(new InvestmentCashFlow { AccountId = account.Id, Currency = "USD", Type = "Deposit", Amount = 100_000, Date = first });
+        var trades = new List<InvestmentTransaction>();
+        for (var day = 1; day < 420; day += 3)
+        {
+            var sell = day % 21 == 0;
+            trades.Add(new InvestmentTransaction
+            {
+                AccountId = account.Id, InstrumentId = voo.Id, Instrument = voo, Type = sell ? "Sell" : "Buy",
+                TradeDate = first.AddDays(day), Units = 1, UnitPrice = 100 + day, CashAmount = 100 + day,
+            });
+        }
+        context.InvestmentTransactions.AddRange(trades);
+        for (var date = first.AddDays(-3); date <= Today; date = date.AddDays(1))
+        {
+            context.MarketPriceBars.Add(Bar("VOO|", date, 100m + (date.DayNumber - first.DayNumber)));
+            context.FxRateBars.Add(new FxRateBar { Provider = "chart", BaseCurrency = "USD", QuoteCurrency = "SGD", MarketDate = date, Rate = Rate });
+        }
+        await context.SaveChangesAsync();
+
+        var portfolio = await PortfolioService(context, new ChartProvider(), withSnapshots: false)
+            .GetPortfolioAsync("all", CancellationToken.None);
+
+        Assert.True(portfolio.Chart.Count <= InvestmentChartRange.MaxPoints + 1);
+        Assert.True(portfolio.Chart.Count > 100);
+        foreach (var point in portfolio.Chart)
+        {
+            var held = trades.Where(trade => trade.TradeDate <= point.Date).ToList();
+            var units = held.Sum(trade => trade.Type == "Buy" ? trade.Units : -trade.Units);
+            var cash = 100_000m + held.Sum(trade => InvestmentAccountingService.CashDelta(trade));
+            var close = 100m + (point.Date.DayNumber - first.DayNumber);
+            Assert.Equal(Round((units * close + cash) * Rate), Round(point.TotalValue));
+        }
+    }
+
+    [Fact]
+    public async Task ASplitKeepsTheValueLevelAndTheCacheAgreesWithTheReplayAcrossIt()
+    {
+        // As-traded closes halve on the split date while the units double, so the holding is worth
+        // the same on both sides; a month-end cached before the split must carry the old units.
+        async Task<InvestmentPortfolioDto> Build(bool withSnapshots)
+        {
+            await using var context = TestHelpers.NewInMemoryContext();
+            context.FinancialSettings.Add(new FinancialSetting { Currency = "SGD" });
+            var account = new InvestmentAccount { Name = "Broker", BaseCurrency = "USD" };
+            var voo = new InvestmentInstrument { Symbol = "VOO", Name = "S&P 500", Type = "ETF", Currency = "USD", ProviderSymbol = "VOO", AllocationSleeve = "USEquity" };
+            context.InvestmentAccounts.Add(account);
+            context.InvestmentInstruments.Add(voo);
+            await context.SaveChangesAsync();
+            var splitDate = Start.AddMonths(10).AddDays(9);
+            context.InvestmentCashFlows.Add(new InvestmentCashFlow { AccountId = account.Id, Currency = "USD", Type = "Deposit", Amount = 1000, Date = Start });
+            context.InvestmentTransactions.AddRange(
+                new InvestmentTransaction { AccountId = account.Id, InstrumentId = voo.Id, Instrument = voo, Type = "Buy", TradeDate = Start.AddDays(1), Units = 10, UnitPrice = 100, CashAmount = 1000 },
+                new InvestmentTransaction { AccountId = account.Id, InstrumentId = voo.Id, Instrument = voo, Type = "Split", TradeDate = splitDate, SplitFrom = 1, SplitTo = 2 });
+            for (var date = Start; date <= Today; date = date.AddDays(1))
+            {
+                context.MarketPriceBars.Add(Bar("VOO|", date, date < splitDate ? 100m : 50m));
+                context.FxRateBars.Add(new FxRateBar { Provider = "chart", BaseCurrency = "USD", QuoteCurrency = "SGD", MarketDate = date, Rate = Rate });
+            }
+            await context.SaveChangesAsync();
+            var portfolio = await PortfolioService(context, new ChartProvider(), withSnapshots).GetPortfolioAsync("all", CancellationToken.None);
+            if (withSnapshots) Assert.NotEmpty(context.InvestmentPeriodSnapshots);
+            return portfolio;
+        }
+
+        var cached = await Build(withSnapshots: true);
+        var replayed = await Build(withSnapshots: false);
+
+        // Daily closes thin the full replay, so it shares only some dates with the cached chart.
+        var level = Round(1000m * Rate);
+        Assert.All(cached.Chart.Concat(replayed.Chart).Where(point => point.Date > Start),
+            point => Assert.Equal(level, Round(point.TotalValue)));
+        var shared = replayed.Chart.Select(point => point.Date).Intersect(cached.Chart.Select(point => point.Date)).Count();
+        Assert.True(shared > 5, $"Only {shared} dates are in both charts.");
+        Assert.Contains(replayed.Chart, point => point.Date < Start.AddMonths(10).AddDays(9));
+        var holding = Assert.Single(cached.Holdings);
+        Assert.Equal(20m, holding.Units);
+    }
+
     private static decimal? Round(decimal? value) => value is null ? null : Math.Round(value.Value, 6);
 
     private static InvestmentPortfolioService PortfolioService(AppDbContext context, IMarketDataProvider provider, bool withSnapshots)

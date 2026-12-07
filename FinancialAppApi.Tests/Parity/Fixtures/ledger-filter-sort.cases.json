@@ -3,6 +3,31 @@
   "version": 1,
   "cases": [
     {
+      "id": "terms-match-accented-transfer-date-and-grouped-amount",
+      "why": "Each term may match a different field, and a transaction can be searchable independently of description autocomplete.",
+      "input": {
+        "rows": [
+          { "id": "tx-jan", "date": "2026-01-08", "postedAt": "2026-01-08T12:00:00.000Z", "description": "Café transfer", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": -1500.0 },
+          { "id": "tx-feb", "date": "2026-02-08", "postedAt": "2026-02-08T12:00:00.000Z", "description": "Café transfer", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": -1500.0 },
+          { "id": "tx-other-amount", "date": "2026-01-09", "postedAt": "2026-01-09T12:00:00.000Z", "description": "Café transfer", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": -200.0 }
+        ],
+        "criteria": { "search": "cafe JAN 2026 1,500.00", "searchMode": "terms" }
+      },
+      "expected": { "matchingIds": ["tx-jan"] }
+    },
+    {
+      "id": "masked-terms-only-match-visible-text-and-dates",
+      "why": "Searching with amounts hidden cannot confirm the value of a transaction.",
+      "input": {
+        "rows": [
+          { "id": "tx-amount", "date": "2026-01-08", "postedAt": "2026-01-08T12:00:00.000Z", "description": "Café transfer", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": -1500.0 },
+          { "id": "tx-text", "date": "2026-01-09", "postedAt": "2026-01-09T12:00:00.000Z", "description": "Café receipt 1500", "category": "Food", "ledgerCategory": "Essentials", "amount": -20.0 }
+        ],
+        "criteria": { "search": "cafe january 1,500", "searchMode": "terms-text" }
+      },
+      "expected": { "matchingIds": ["tx-text"] }
+    },
+    {
       "id": "bucket-lowercase-criteria",
       "why": "A deep-linked or hand-edited lower-cased bucket name must resolve to that bucket on both sides, not be demoted to a sub-category that matches nothing.",
       "input": {

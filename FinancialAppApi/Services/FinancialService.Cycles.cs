@@ -281,11 +281,6 @@ public partial class FinancialService
             ? payment.Amount / 12m
             : payment.Amount;
 
-    private static ReportTrendPoint ToTrendPoint(CycleBalance balance) => new(
-        $"{balance.Year:D4}-{balance.MonthIndex:D2}",
-        Months[balance.MonthIndex - 1],
-        balance.GrowthBalance);
-
     private static List<object> ObfuscateTrendPoints(IEnumerable<ReportTrendPoint> points) =>
         points.Select(point => (object)new
         {

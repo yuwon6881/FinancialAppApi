@@ -44,6 +44,7 @@ public partial class InvestmentsController
             return BadRequest(new { message = validation.PositionError });
         if (validation.CashError is not null)
             return BadRequest(new { message = validation.CashError });
+        await ReconcileSplitPricesAsync(transaction);
         try
         {
             await context.SaveChangesAsync(HttpContext.RequestAborted);
@@ -81,9 +82,15 @@ public partial class InvestmentsController
             return BadRequest(new { message = validation.PositionError });
         if (validation.CashError is not null)
             return BadRequest(new { message = validation.CashError });
+        await ReconcileSplitPricesAsync(existing);
         await context.SaveChangesAsync(HttpContext.RequestAborted);
         return NoContent();
     }
+
+    private Task ReconcileSplitPricesAsync(InvestmentTransaction transaction)
+        => transaction.Type == "Split"
+            ? marketDataService.ReconcileSplitPricesAsync(transaction.Instrument, transaction.TradeDate, HttpContext.RequestAborted)
+            : Task.CompletedTask;
 
     [HttpDelete("transactions/{id:guid}")]
     [AllowPersonalApiToken(PersonalApiAccess.WriteInvestmentActivity)]
@@ -148,6 +155,8 @@ public partial class InvestmentsController
                 CashAmount = item.CashAmount,
                 Fees = item.Fees,
                 Taxes = item.Taxes,
+                SplitFrom = item.SplitFrom,
+                SplitTo = item.SplitTo,
                 CreatedAt = item.CreatedAt
             };
             restored.Add(transaction);
@@ -299,6 +308,8 @@ public partial class InvestmentsController
             !SameRecordedAmount(existing.Fees, dto.Fees) || !SameRecordedAmount(existing.Taxes, dto.Taxes))
             return false;
 
+        if (existing.Type == "Split")
+            return existing.SplitFrom == dto.SplitFrom && existing.SplitTo == dto.SplitTo;
         if (existing.Type is not ("Buy" or "Sell"))
             return SameRecordedAmount(existing.CashAmount, dto.CashAmount);
 

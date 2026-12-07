@@ -276,7 +276,10 @@ public sealed record InvestmentTransactionMutationDto(
     decimal Fees,
     decimal Taxes,
     Guid? Id = null,
-    DateTime? CreatedAt = null);
+    DateTime? CreatedAt = null,
+    // Only for a "Split": every SplitFrom units held became SplitTo units.
+    decimal? SplitFrom = null,
+    decimal? SplitTo = null);
 
 public sealed record CashFlowMutationDto(
     Guid AccountId,

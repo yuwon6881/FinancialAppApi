@@ -93,7 +93,9 @@ public partial class TransactionQueryService
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            query = TransactionTextSearch.Apply(query, useIlike, search, searchMode);
+            query = searchMode is "terms" or "terms-text"
+                ? TransactionTermSearch.Apply(query, useIlike, search, includeAmounts: searchMode == "terms")
+                : TransactionTextSearch.Apply(query, useIlike, search, searchMode);
         }
 
         if (!string.IsNullOrWhiteSpace(ledgerCategory))

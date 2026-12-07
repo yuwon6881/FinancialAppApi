@@ -64,9 +64,16 @@ public partial class AppDbContext
             entity.Property(e => e.CashAmount).HasColumnType("numeric(28,10)");
             entity.Property(e => e.Fees).HasColumnType("numeric(28,10)");
             entity.Property(e => e.Taxes).HasColumnType("numeric(28,10)");
+            entity.Property(e => e.SplitFrom).HasColumnType("numeric(28,10)");
+            entity.Property(e => e.SplitTo).HasColumnType("numeric(28,10)");
             entity.Property(e => e.CreatedAt).HasColumnType("timestamp with time zone");
             entity.Property(e => e.UpdatedAt).HasColumnType("timestamp with time zone");
             entity.HasIndex(e => new { e.UserId, e.AccountId, e.InstrumentId, e.TradeDate });
+            // A split carries exactly its ratio; nothing else may.
+            entity.ToTable(table => table.HasCheckConstraint(
+                "ck_investmenttransactions_split_ratio",
+                "(\"Type\" = 'Split' AND \"SplitFrom\" > 0 AND \"SplitTo\" > 0) OR " +
+                "(\"Type\" <> 'Split' AND \"SplitFrom\" IS NULL AND \"SplitTo\" IS NULL)"));
             entity.HasOne(e => e.Account).WithMany().HasForeignKey(e => e.AccountId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(e => e.Instrument).WithMany().HasForeignKey(e => e.InstrumentId).OnDelete(DeleteBehavior.Restrict);
         });

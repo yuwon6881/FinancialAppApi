@@ -348,7 +348,9 @@ Rules:
         }
 
         var rawType = ReadString("type");
-        var supportedTypes = InvestmentKinds.TransactionTypes.Concat(["Deposit", "Withdrawal", "Conversion"]);
+        // A scan reads no split ratio, so a split is entered by hand rather than half-filled here.
+        var supportedTypes = InvestmentKinds.TransactionTypes.Where(value => value != "Split")
+            .Concat(["Deposit", "Withdrawal", "Conversion"]);
         var type = supportedTypes.FirstOrDefault(value =>
             string.Equals(value, rawType, StringComparison.OrdinalIgnoreCase));
         Guid? accountId = Guid.TryParse(ReadString("accountId"), out var parsedAccount) &&

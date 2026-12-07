@@ -111,6 +111,36 @@ public sealed class InstrumentHistoryServiceTests
         Assert.Null(await NewService(context).GetAsync(Guid.NewGuid(), "all", CancellationToken.None));
     }
 
+    [Fact]
+    public async Task ADecadeOfCompactedHistoryKeepsItsShapeAndTheTrueExtremes()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var instrument = new InvestmentInstrument
+        {
+            Symbol = "VOO", Name = "Vanguard S&P 500 ETF", Type = "ETF", Currency = "USD",
+            ProviderSymbol = "VOO", ProviderMic = "ARCX"
+        };
+        context.InvestmentInstruments.Add(instrument);
+        // Ten years retained only as month-ends, then six years of daily closes: the shape
+        // retention leaves behind.
+        for (var month = new DateOnly(2010, 1, 31); month.Year < 2020; month = new DateOnly(month.Year, month.Month, 1).AddMonths(2).AddDays(-1))
+            context.MarketPriceBars.Add(PriceBar(month, 100 + month.Year - 2010));
+        for (var day = new DateOnly(2020, 1, 1); day.Year < 2026; day = day.AddDays(1))
+            context.MarketPriceBars.Add(PriceBar(day, day == new DateOnly(2023, 3, 15) ? 999 : day == new DateOnly(2021, 7, 7) ? 1 : 200));
+        await context.SaveChangesAsync();
+
+        var history = await NewService(context).GetAsync(instrument.Id, "all", CancellationToken.None);
+
+        Assert.NotNull(history);
+        Assert.True(history.Points.Count <= InvestmentChartRange.MaxPoints);
+        // Thinning by position kept about one in thirteen of the old month-ends.
+        Assert.True(history.Points.Count(point => point.Date.Year < 2020) >= 100);
+        Assert.Equal(new DateOnly(2010, 1, 31), history.Points[0].Date);
+        Assert.Equal(new DateOnly(2025, 12, 31), history.Points[^1].Date);
+        Assert.Equal(1m, history.LowPrice);
+        Assert.Equal(999m, history.HighPrice);
+    }
+
     private static InstrumentHistoryService NewService(Database.AppDbContext context)
         => new(context, new InvestmentAccountingService(), new StubProvider());
 
@@ -148,6 +178,31 @@ public sealed class InvestmentChartRangeTests
         Assert.True(sampled.Count <= InvestmentChartRange.MaxPoints + 1);
         Assert.Equal(4999, sampled[^1]);
         Assert.Equal(0, sampled[0]);
+    }
+
+    [Fact]
+    public void SamplesByTimeSoSparseMonthEndsSurviveBesideDenseDailyDates()
+    {
+        var dates = Enumerable.Range(0, 60).Select(index => new DateOnly(2010, 1, 31).AddMonths(index))
+            .Concat(Enumerable.Range(0, 1500).Select(index => new DateOnly(2015, 1, 1).AddDays(index)))
+            .ToList();
+
+        var sampled = InvestmentChartRange.SampleByDate(dates, date => date);
+
+        Assert.True(sampled.Count <= InvestmentChartRange.MaxPoints);
+        Assert.Equal(dates[0], sampled[0]);
+        Assert.Equal(dates[^1], sampled[^1]);
+        Assert.Equal(sampled.Order().ToList(), sampled);
+        // The monthly half of the span keeps about half of the points, as its share of time.
+        Assert.InRange(sampled.Count(date => date.Year < 2015), 55, 60);
+    }
+
+    [Fact]
+    public void SamplingByTimeLeavesShortSeriesUntouched()
+    {
+        var dates = Enumerable.Range(0, 30).Select(index => new DateOnly(2026, 1, 1).AddDays(index)).ToList();
+
+        Assert.Equal(dates, InvestmentChartRange.SampleByDate(dates, date => date));
     }
 
     [Fact]

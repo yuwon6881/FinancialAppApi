@@ -97,6 +97,13 @@ public sealed class InvestmentAccountingService
                     position.Realised -= charge;
                     break;
                 }
+                case "Split":
+                {
+                    if (position.Units <= 0)
+                        throw new InvestmentValidationException("A split cannot be recorded before any units are held.");
+                    position.Units = SplitUnits(position.Units, transaction);
+                    break;
+                }
                 default:
                     throw new InvestmentValidationException($"Unsupported investment transaction type '{transaction.Type}'.");
             }
@@ -114,13 +121,34 @@ public sealed class InvestmentAccountingService
                 .ToList());
     }
 
-    private static IReadOnlyList<InvestmentTransaction> OrderTransactions(
+    /// <summary>
+    /// The order every replay applies activity in. A split comes first on its date: the date is the
+    /// ex-date, so trades on it were already at post-split prices and in post-split units, however
+    /// the user happened to enter them.
+    /// </summary>
+    internal static IOrderedEnumerable<InvestmentTransaction> ReplayOrder(
         IEnumerable<InvestmentTransaction> transactions)
         => transactions
             .OrderBy(value => value.TradeDate)
+            .ThenBy(value => value.Type == "Split" ? 0 : 1)
             .ThenBy(value => value.CreatedAt)
-            .ThenBy(value => value.Id)
-            .ToList();
+            .ThenBy(value => value.Id);
+
+    private static IReadOnlyList<InvestmentTransaction> OrderTransactions(
+        IEnumerable<InvestmentTransaction> transactions)
+        => ReplayOrder(transactions).ToList();
+
+    /// <summary>
+    /// Units after a split, rounded to the precision units are stored at. The cost basis is
+    /// untouched, so the cost of each unit changes instead. Rounding here keeps a replay that
+    /// resumes from a stored month-end identical to one over the whole history.
+    /// </summary>
+    internal static decimal SplitUnits(decimal units, InvestmentTransaction split)
+    {
+        if (split.SplitFrom is not > 0 || split.SplitTo is not > 0)
+            throw new InvestmentValidationException("A split needs a positive ratio.");
+        return Math.Round(units * split.SplitTo.Value / split.SplitFrom.Value, 10);
+    }
 
     internal static decimal CashDelta(InvestmentTransaction transaction)
     {

@@ -78,6 +78,8 @@ public partial class InvestmentsController
             return (null, "Enter a valid trade date.");
         if (dto.Fees < 0 || dto.Taxes < 0)
             return (null, "Fees and taxes cannot be negative.");
+        if (SplitRatioError(type, dto) is { } splitError)
+            return (null, splitError);
         if (dto.Fees > FinancialConstants.MaxInvestmentAmount || dto.Taxes > FinancialConstants.MaxInvestmentAmount)
             return (null, "Fees and taxes exceed the maximum allowed amount.");
         decimal units = dto.Units ?? 0;
@@ -117,6 +119,12 @@ public partial class InvestmentsController
             units = 0;
             unitPrice = null;
         }
+        if (type == "Split")
+        {
+            units = 0;
+            unitPrice = null;
+            cash = null;
+        }
         var value = existing ?? new InvestmentTransaction();
         if (existing is null && dto.CreatedAt.HasValue) value.CreatedAt = dto.CreatedAt.Value.ToUniversalTime();
         value.AccountId = dto.AccountId;
@@ -129,8 +137,33 @@ public partial class InvestmentsController
         value.CashAmount = cash;
         value.Fees = dto.Fees;
         value.Taxes = dto.Taxes;
+        value.SplitFrom = type == "Split" ? dto.SplitFrom : null;
+        value.SplitTo = type == "Split" ? dto.SplitTo : null;
         value.UpdatedAt = DateTime.UtcNow;
         return (value, null);
+    }
+
+    // Largest part of a split ratio. Real splits run to a few hundred to one; this only keeps a
+    // typo from multiplying a holding past what units can store.
+    internal const decimal MaxSplitRatioPart = 1_000_000m;
+
+    /// <summary>
+    /// A split moves no money and has no units, price, or charges of its own: only its ratio. Any
+    /// other activity must not carry a ratio, rather than have one silently dropped.
+    /// </summary>
+    private static string? SplitRatioError(string type, InvestmentTransactionMutationDto dto)
+    {
+        if (type != "Split")
+            return dto.SplitFrom is null && dto.SplitTo is null ? null : "Only a split takes a split ratio.";
+        if (dto.Units is > 0 || dto.UnitPrice is > 0 || dto.CashAmount is > 0)
+            return "A split records only its ratio; leave units, price, and amount empty.";
+        if (dto.Fees != 0 || dto.Taxes != 0)
+            return "A split has no fees or taxes.";
+        if (dto.SplitFrom is not > 0 || dto.SplitTo is not > 0)
+            return "Enter how many units became how many in this split.";
+        if (dto.SplitFrom > MaxSplitRatioPart || dto.SplitTo > MaxSplitRatioPart)
+            return "This split ratio is larger than any supported split.";
+        return dto.SplitFrom == dto.SplitTo ? "A split must change the number of units." : null;
     }
 
     internal static string? ValidateTransactionSnapshot(IReadOnlyList<InvestmentTransactionDto> items)
@@ -140,7 +173,10 @@ public partial class InvestmentsController
                 item.TradeDate == default ||
                 item.TradeDate > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)) ||
                 item.Fees < 0 ||
-                item.Taxes < 0))
+                item.Taxes < 0 ||
+                (InvestmentKinds.CanonicalTransactionType(item.Type) == "Split"
+                    ? item.SplitFrom is not > 0 || item.SplitTo is not > 0
+                    : item.SplitFrom is not null || item.SplitTo is not null)))
         {
             return "The activity snapshot contains invalid values.";
         }

@@ -282,47 +282,9 @@ public partial class FinancialService
         var selectedRemStability = selectedBudgetStability + selectedNetStability;
         var selectedRemRewards = selectedBudgetRewards + selectedNetRewards;
 
-        var trendPoints = new List<ReportTrendPoint>();
-        var last3TrendPoints = new List<ReportTrendPoint>();
-        var last6TrendPoints = new List<ReportTrendPoint>();
-        if (!summaryOnly)
-        {
-            var (currentCycleYear, currentCycleMonthIndex) = CategoryAttributionService
-                .GetCycleYearAndMonthIndexForDate(_financialClock.Today, cycleDay);
-            var yearEndMonth = activeYear < currentCycleYear
-                ? 12
-                : activeYear == currentCycleYear
-                    ? currentCycleMonthIndex
-                    : 0;
-            if (yearEndMonth > 0)
-            {
-                await _cycleBalanceService.EnsureComputedThroughAsync(
-                    activeYear,
-                    yearEndMonth,
-                    cycleDay,
-                    cancellationToken);
-                var yearRows = await _context.CycleBalances
-                    .AsNoTracking()
-                    .Where(balance => balance.Year == activeYear && balance.MonthIndex <= yearEndMonth)
-                    .OrderBy(balance => balance.MonthIndex)
-                    .ToListAsync(cancellationToken);
-                trendPoints = yearRows.Select(ToTrendPoint).ToList();
-                var rollingEndMonth = activeYear == currentCycleYear
-                    ? Math.Min(activeMonthIndex, currentCycleMonthIndex)
-                    : activeMonthIndex;
-                var selectedOrdinal = (activeYear * 12) + rollingEndMonth;
-                var rollingRows = await _context.CycleBalances
-                    .AsNoTracking()
-                    .Where(balance =>
-                        (balance.Year * 12) + balance.MonthIndex <= selectedOrdinal &&
-                        (balance.Year * 12) + balance.MonthIndex > selectedOrdinal - 6)
-                    .OrderBy(balance => balance.Year)
-                    .ThenBy(balance => balance.MonthIndex)
-                    .ToListAsync(cancellationToken);
-                last6TrendPoints = rollingRows.Select(ToTrendPoint).ToList();
-                last3TrendPoints = last6TrendPoints.TakeLast(3).ToList();
-            }
-        }
+        var growthTrends = summaryOnly
+            ? new GrowthTrends([], [], [], [])
+            : await BuildGrowthTrendsAsync(activeYear, activeMonthIndex, cycleDay, cancellationToken);
 
         var selectedCycleIncome = activeCycleTxs
             .Where(TransactionReportSemantics.IsReportableIncome)
@@ -513,9 +475,10 @@ public partial class FinancialService
                     : null
             },
             activeRecurringPayments = selectedMonthRecurring,
-            trendPoints = ObfuscateTrendPoints(trendPoints),
-            last3TrendPoints = ObfuscateTrendPoints(last3TrendPoints),
-            last6TrendPoints = ObfuscateTrendPoints(last6TrendPoints),
+            trendPoints = ObfuscateTrendPoints(growthTrends.Year),
+            last3TrendPoints = ObfuscateTrendPoints(growthTrends.Last3),
+            last6TrendPoints = ObfuscateTrendPoints(growthTrends.Last6),
+            allTimeTrendPoints = ObfuscateTrendPoints(growthTrends.AllTime),
             pendingNotifications,
             monthlyCategoryBreakdown = ObfuscateBreakdown(monthlyCategoryBreakdown),
             todayPlanInsights,

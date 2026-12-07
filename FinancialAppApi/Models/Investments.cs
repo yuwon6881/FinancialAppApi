@@ -16,7 +16,7 @@ public static class InvestmentKinds
 
     public static readonly HashSet<string> TransactionTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Buy", "Sell", "Dividend", "FeeTax"
+        "Buy", "Sell", "Dividend", "FeeTax", "Split"
     };
 
     public static string? CanonicalTransactionType(string value)
@@ -103,6 +103,11 @@ public sealed class InvestmentTransaction : IUserOwnedEntity
     public decimal? CashAmount { get; set; }
     public decimal Fees { get; set; }
     public decimal Taxes { get; set; }
+    // A split's ratio: every SplitFrom units held become SplitTo units (2-for-1 is 1 -> 2, a
+    // 1-for-10 reverse split is 10 -> 1). Set only on a "Split", which moves no money and carries
+    // no units, price, or cash of its own.
+    public decimal? SplitFrom { get; set; }
+    public decimal? SplitTo { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

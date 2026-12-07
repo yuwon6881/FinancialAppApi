@@ -36,7 +36,10 @@ public partial class InvestmentPortfolioService
         {
             foreach (var month in settled)
             {
-                if (month.PeriodEnd >= from) points.Add(new InvestmentChartPointDto(month.PeriodEnd, month.ClosingValue, null));
+                // A month the cache could not value in full (a holding it no longer knows) still
+                // carries a partial sum; drawing it would show an understated figure as known.
+                if (month.PeriodEnd >= from)
+                    points.Add(new InvestmentChartPointDto(month.PeriodEnd, month.IsComplete ? month.ClosingValue : null, null));
             }
             opening = new ChartOpening(settled[^1].PeriodEnd, resume);
         }
@@ -49,7 +52,7 @@ public partial class InvestmentPortfolioService
             .Distinct()
             .Order()
             .ToList();
-        dates = InvestmentChartRange.Sample(dates);
+        dates = InvestmentChartRange.SampleByDate(dates, value => value);
 
         var instrumentById = instruments.ToDictionary(value => value.Id);
         // Resolved once per instrument rather than once per (date, position): this loop runs for
@@ -58,16 +61,47 @@ public partial class InvestmentPortfolioService
         var pricesByInstrument = instruments.ToDictionary(
             value => value.Id,
             value => seriesResolver.ResolvePrices(references.GetValueOrDefault(value.Id), priceBars));
-        var laterTransactions = transactions.Where(value => value.TradeDate > opening.Date).ToList();
-        var laterFlows = cashFlows.Where(value => value.Date > opening.Date).ToList();
+        // One forward pass: each date applies only the trades and flows since the previous date to
+        // the running positions and cash. Re-running the accounting over every trade since the
+        // opening for each charted date made a short range on an old account cost dates x trades.
+        var laterTransactions = InvestmentAccountingService.ReplayOrder(transactions.Where(value => value.TradeDate > opening.Date))
+            .ToList();
+        var laterFlows = cashFlows.Where(value => value.Date > opening.Date).OrderBy(value => value.Date).ToList();
+        IReadOnlyList<CalculatedPosition> positions = opening.Carry.Positions;
+        var cashNative = opening.Carry.Cash.ToDictionary(value => (value.AccountId, value.Currency), value => value.Amount);
+        void AddCash(Guid accountId, string currency, decimal amount)
+        {
+            var key = (accountId, currency);
+            cashNative[key] = cashNative.GetValueOrDefault(key) + amount;
+        }
+        var nextTransaction = 0;
+        var nextFlow = 0;
         foreach (var date in dates)
         {
-            var relevant = laterTransactions.Where(value => value.TradeDate <= date).ToList();
-            var result = accounting.Calculate(relevant, opening.Carry.Positions);
+            var batchStart = nextTransaction;
+            while (nextTransaction < laterTransactions.Count && laterTransactions[nextTransaction].TradeDate <= date) nextTransaction++;
+            if (nextTransaction > batchStart)
+            {
+                var batch = laterTransactions.GetRange(batchStart, nextTransaction - batchStart);
+                positions = accounting.Calculate(batch, positions).Positions;
+                foreach (var transaction in batch)
+                {
+                    var delta = InvestmentAccountingService.CashDelta(transaction);
+                    if (delta != 0) AddCash(transaction.AccountId, transaction.Instrument.Currency, delta);
+                }
+            }
+            for (; nextFlow < laterFlows.Count && laterFlows[nextFlow].Date <= date; nextFlow++)
+            {
+                foreach (var (currency, amount) in InvestmentConstantCurrency.ContributionLegs(laterFlows[nextFlow]))
+                {
+                    AddCash(laterFlows[nextFlow].AccountId, currency, amount);
+                }
+            }
+
             decimal market = 0;
             decimal cash = 0;
             var complete = true;
-            foreach (var position in result.Positions)
+            foreach (var position in positions)
             {
                 if (!instrumentById.TryGetValue(position.InstrumentId, out var instrument))
                 {
@@ -75,32 +109,14 @@ public partial class InvestmentPortfolioService
                     continue;
                 }
                 if (position.Units == 0) continue;
-                var price = pricesByInstrument[instrument.Id].LastOrDefault(value => value.Date <= date);
+                var price = PriceOn(pricesByInstrument[instrument.Id], date);
                 var fx = todayFx(instrument.Currency);
                 if (price is null || fx is null)
                 {
                     complete = false;
                     continue;
                 }
-                market += price.Price * position.Units * fx.Rate;
-            }
-            var cashNative = opening.Carry.Cash.ToDictionary(value => (value.AccountId, value.Currency), value => value.Amount);
-            void AddCash(Guid accountId, string currency, decimal amount)
-            {
-                var key = (accountId, currency);
-                cashNative[key] = cashNative.GetValueOrDefault(key) + amount;
-            }
-            foreach (var flow in laterFlows.Where(value => value.Date <= date))
-            {
-                foreach (var (currency, amount) in InvestmentConstantCurrency.ContributionLegs(flow))
-                {
-                    AddCash(flow.AccountId, currency, amount);
-                }
-            }
-            foreach (var transaction in relevant)
-            {
-                var delta = InvestmentAccountingService.CashDelta(transaction);
-                if (delta != 0) AddCash(transaction.AccountId, transaction.Instrument.Currency, delta);
+                market += price.Value * position.Units * fx.Rate;
             }
             foreach (var balance in cashNative)
             {
@@ -115,7 +131,20 @@ public partial class InvestmentPortfolioService
                 null));
         }
         // Decades of month-ends would outgrow the cap on their own; thin the whole series.
-        return WithNetDeposits(InvestmentChartRange.Sample(points), cashFlows, todayFx);
+        return WithNetDeposits(InvestmentChartRange.SampleByDate(points, point => point.Date), cashFlows, todayFx);
+    }
+
+    /// <summary>The latest close on or before <paramref name="date"/>, from a date-ordered series.</summary>
+    internal static decimal? PriceOn(IReadOnlyList<ResolvedMarketPrice> series, DateOnly date)
+    {
+        int low = 0, high = series.Count - 1, found = -1;
+        while (low <= high)
+        {
+            var middle = low + ((high - low) / 2);
+            if (series[middle].Date <= date) { found = middle; low = middle + 1; }
+            else high = middle - 1;
+        }
+        return found < 0 ? null : series[found].Price;
     }
 
     private static IReadOnlyList<InvestmentChartPointDto> WithNetDeposits(
@@ -183,7 +212,7 @@ public partial class InvestmentPortfolioService
     public static InvestmentTransactionDto ToDto(InvestmentTransaction value) => new(
         value.Id, value.AccountId, value.InstrumentId, value.Type, value.TradeDate,
         value.Units, value.UnitPrice, value.CashAmount, value.Fees, value.Taxes,
-        value.CreatedAt);
+        value.CreatedAt, value.SplitFrom, value.SplitTo);
 
     public static InvestmentCashFlowDto ToDto(InvestmentCashFlow value) => new(
         value.Id, value.AccountId, value.Currency, value.Type, value.Amount, value.Date,

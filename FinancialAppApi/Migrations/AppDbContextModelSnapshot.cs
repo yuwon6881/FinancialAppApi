@@ -474,19 +474,19 @@ namespace FinancialAppApi.Migrations
                         .HasColumnType("jsonb");
 
                     b.Property<decimal>("EssentialsBalance")
-                        .HasColumnType("numeric(12,2)");
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("GrowthBalance")
-                        .HasColumnType("numeric(12,2)");
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("GrowthContributions")
-                        .HasColumnType("numeric(12,2)");
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("RewardsBalance")
-                        .HasColumnType("numeric(12,2)");
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("StabilityBalance")
-                        .HasColumnType("numeric(12,2)");
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<string>("StabilityReloadObligations")
                         .HasColumnType("jsonb");
@@ -495,7 +495,7 @@ namespace FinancialAppApi.Migrations
                         .HasColumnType("date");
 
                     b.Property<decimal>("StabilityReloadOutstanding")
-                        .HasColumnType("numeric(12,2)");
+                        .HasColumnType("numeric(18,2)");
 
                     b.HasKey("UserId", "Year", "MonthIndex");
 
@@ -1015,6 +1015,12 @@ namespace FinancialAppApi.Migrations
                     b.Property<Guid>("InstrumentId")
                         .HasColumnType("uuid");
 
+                    b.Property<decimal?>("SplitFrom")
+                        .HasColumnType("numeric(28,10)");
+
+                    b.Property<decimal?>("SplitTo")
+                        .HasColumnType("numeric(28,10)");
+
                     b.Property<decimal>("Taxes")
                         .HasColumnType("numeric(28,10)");
 
@@ -1047,7 +1053,10 @@ namespace FinancialAppApi.Migrations
 
                     b.HasIndex("UserId", "AccountId", "InstrumentId", "TradeDate");
 
-                    b.ToTable("InvestmentTransactions");
+                    b.ToTable("InvestmentTransactions", t =>
+                        {
+                            t.HasCheckConstraint("ck_investmenttransactions_split_ratio", "(\"Type\" = 'Split' AND \"SplitFrom\" > 0 AND \"SplitTo\" > 0) OR (\"Type\" <> 'Split' AND \"SplitFrom\" IS NULL AND \"SplitTo\" IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("FinancialAppApi.Models.LedgerAccount", b =>

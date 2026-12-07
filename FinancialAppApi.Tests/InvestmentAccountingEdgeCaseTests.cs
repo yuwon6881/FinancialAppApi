@@ -32,12 +32,16 @@ public sealed class InvestmentAccountingEdgeCaseTests
     }
 
     [Fact]
-    public void SplitLikeAdjustmentIsRejectedInsteadOfChangingThePosition()
+    public void ASplitWithoutARatioIsRejectedInsteadOfChangingThePosition()
     {
+        // Units on a split are not a ratio: only SplitFrom and SplitTo may change the position.
         var error = Assert.Throws<InvestmentValidationException>(() => _accounting.Calculate(
-            [Transaction("Split", units: 2, date: new DateOnly(2026, 1, 1))]));
+        [
+            Transaction("Buy", units: 5, cashAmount: 50, date: new DateOnly(2026, 1, 1)),
+            Transaction("Split", units: 2, date: new DateOnly(2026, 2, 1)),
+        ]));
 
-        Assert.Contains("Unsupported investment transaction type", error.Message, StringComparison.Ordinal);
+        Assert.Contains("ratio", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

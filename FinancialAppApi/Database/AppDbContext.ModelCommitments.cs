@@ -132,14 +132,17 @@ public partial class AppDbContext
         modelBuilder.Entity<CycleBalance>(entity =>
         {
             entity.HasKey(e => new { e.UserId, e.Year, e.MonthIndex });
-            entity.Property(e => e.EssentialsBalance).HasColumnType("numeric(12,2)");
-            entity.Property(e => e.GrowthBalance).HasColumnType("numeric(12,2)");
-            entity.Property(e => e.GrowthContributions).HasColumnType("numeric(12,2)");
-            entity.Property(e => e.StabilityBalance).HasColumnType("numeric(12,2)");
-            entity.Property(e => e.StabilityReloadOutstanding).HasColumnType("numeric(12,2)");
+            // Running totals across every cycle since the first, so they can outgrow any single
+            // transaction (capped at numeric(12,2)); a decade in a high-denomination currency would
+            // otherwise overflow the snapshot write and fail the dashboard.
+            entity.Property(e => e.EssentialsBalance).HasColumnType("numeric(18,2)");
+            entity.Property(e => e.GrowthBalance).HasColumnType("numeric(18,2)");
+            entity.Property(e => e.GrowthContributions).HasColumnType("numeric(18,2)");
+            entity.Property(e => e.StabilityBalance).HasColumnType("numeric(18,2)");
+            entity.Property(e => e.StabilityReloadOutstanding).HasColumnType("numeric(18,2)");
             entity.Property(e => e.StabilityReloadOldestDate).HasColumnType("date");
             entity.Property(e => e.StabilityReloadObligations).HasColumnType("jsonb");
-            entity.Property(e => e.RewardsBalance).HasColumnType("numeric(12,2)");
+            entity.Property(e => e.RewardsBalance).HasColumnType("numeric(18,2)");
             entity.Property(e => e.AccountBalances).HasColumnType("jsonb");
         });
 

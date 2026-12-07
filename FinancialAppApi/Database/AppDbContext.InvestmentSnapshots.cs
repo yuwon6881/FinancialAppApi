@@ -24,6 +24,16 @@ public partial class AppDbContext
                      .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
         {
             var userId = entry.Entity.UserId is { Length: > 0 } owner ? owner : CurrentUserId ?? string.Empty;
+            // Recording a split refetches the instrument's older closes as traded (see
+            // InvestmentMarketDataService.ReconcileSplitPricesAsync), which can reprice months
+            // before the split as well as after it.
+            if (entry.Entity.Type == "Split" ||
+                (entry.State != EntityState.Added &&
+                 entry.OriginalValues.GetValue<string>(nameof(InvestmentTransaction.Type)) == "Split"))
+            {
+                Take(userId, DateOnly.MinValue);
+                continue;
+            }
             if (entry.State != EntityState.Added)
                 Take(userId, entry.OriginalValues.GetValue<DateOnly>(nameof(InvestmentTransaction.TradeDate)));
             if (entry.State != EntityState.Deleted) Take(userId, entry.Entity.TradeDate);

@@ -50,4 +50,35 @@ public static class InvestmentChartRange
             sampled.Add(values[^1]);
         return sampled;
     }
+
+    /// <summary>
+    /// Thins a date-ordered series to at most <see cref="MaxPoints"/> by time rather than by position,
+    /// keeping the newest entry of each equal slice of the span plus the very first and last.
+    /// </summary>
+    /// <remarks>
+    /// Price history older than the retention window survives only as month-end bars, so a decade
+    /// of one fund is a few dozen monthly bars followed by years of daily ones. Taking every Nth
+    /// item by position kept nearly all of the daily stretch and dropped most month-ends, drawing
+    /// the older years as long straight lines. Slicing by days keeps every sparse month-end and
+    /// thins only where bars are dense.
+    /// </remarks>
+    public static List<T> SampleByDate<T>(List<T> values, Func<T, DateOnly> dateOf)
+    {
+        if (values.Count <= MaxPoints) return values;
+        var first = dateOf(values[0]).DayNumber;
+        var span = dateOf(values[^1]).DayNumber - first;
+        if (span <= 0) return [values[0], values[^1]];
+        var sampled = new List<T>(MaxPoints + 2) { values[0] };
+        var lastBucket = 0L;
+        for (var index = 1; index < values.Count; index++)
+        {
+            // Bucket 0 is the first entry's own; each later entry replaces the previous one in its
+            // bucket so the bucket keeps its newest value.
+            var bucket = 1 + ((long)(dateOf(values[index]).DayNumber - first) * (MaxPoints - 2) / span);
+            if (bucket == lastBucket && sampled.Count > 1) sampled[^1] = values[index];
+            else sampled.Add(values[index]);
+            lastBucket = bucket;
+        }
+        return sampled;
+    }
 }

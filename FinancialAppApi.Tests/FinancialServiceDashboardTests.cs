@@ -407,6 +407,110 @@ public class FinancialServiceDashboardTests
             points.Select(point => (string)point.GetType().GetProperty("cycleKey")!.GetValue(point)!).ToArray());
     }
 
+    private static (string Key, decimal Balance)[] TrendSeries(object response, string property) =>
+        GetObjects(response, property)
+            .Select(point => (
+                (string)point.GetType().GetProperty("cycleKey")!.GetValue(point)!,
+                ObfuscationHelper.Deobfuscate((string)point.GetType().GetProperty("balance")!.GetValue(point)!)))
+            .ToArray();
+
+    [Fact]
+    public async Task GetDashboardDataAsync_GrowthTrendStartsAtFirstActivityWhateverCyclesWereOpenedBefore()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
+        context.Transactions.AddRange(
+            Tx("first", 2026, 3, 5, "Deposit", 100m, "Growth"),
+            Tx("second", 2026, 5, 5, "Deposit", 50m, "Growth"));
+        await context.SaveChangesAsync();
+        var clock = new DateTimeOffset(2026, 6, 15, 0, 0, 0, TimeSpan.Zero);
+
+        // Opening a cycle before any activity materializes an empty snapshot for it; that must not
+        // surface as a run of zeros at the start of the chart.
+        await NewService(context, clock).GetDashboardDataAsync("Jan", 2026);
+        var response = await NewService(context, clock).GetDashboardDataAsync("Jun", 2026);
+
+        Assert.Equal(
+            new[] { ("2026-03", 100m), ("2026-04", 100m), ("2026-05", 150m), ("2026-06", 150m) },
+            TrendSeries(response, "trendPoints"));
+        Assert.Equal(
+            new[] { ("2026-03", 100m), ("2026-04", 100m), ("2026-05", 150m), ("2026-06", 150m) },
+            TrendSeries(response, "last6TrendPoints"));
+        Assert.Equal(new[] { "2026-04", "2026-05", "2026-06" }, TrendSeries(response, "last3TrendPoints").Select(point => point.Key));
+    }
+
+    [Fact]
+    public async Task GetDashboardDataAsync_GrowthTrendIsEmptyBeforeAnyActivity()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context, new DateTimeOffset(2026, 6, 15, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Jun", 2026);
+
+        Assert.Empty(GetObjects(response, "trendPoints"));
+        Assert.Empty(GetObjects(response, "last6TrendPoints"));
+        Assert.Empty(GetObjects(response, "allTimeTrendPoints"));
+    }
+
+    [Fact]
+    public async Task GetDashboardDataAsync_FutureYearRollsTheRecentRangesBackToTodaysCycle()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
+        context.Transactions.Add(Tx("growth", 2026, 10, 2, "Deposit", 40m, "Growth"));
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context, new DateTimeOffset(2026, 12, 15, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Mar", 2027);
+
+        Assert.Empty(GetObjects(response, "trendPoints"));
+        Assert.Equal(new[] { "2026-10", "2026-11", "2026-12" }, TrendSeries(response, "last6TrendPoints").Select(point => point.Key));
+        Assert.Equal(new[] { "2026-10", "2026-11", "2026-12" }, TrendSeries(response, "allTimeTrendPoints").Select(point => point.Key));
+    }
+
+    [Fact]
+    public async Task GetDashboardDataAsync_AllTimeGrowthTrendCarriesBalancesAcrossADecadeInYearEndPoints()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 25 });
+        for (var year = 2015; year <= 2026; year++)
+        {
+            context.Transactions.Add(Tx($"growth-{year}", year, 6, 1, "Deposit", 100m, "Growth"));
+        }
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context, new DateTimeOffset(2026, 8, 10, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Jul", 2026);
+
+        var allTime = TrendSeries(response, "allTimeTrendPoints");
+        // One point per year-end and the selected cycle last: bounded by years, not cycles.
+        Assert.Equal(
+            Enumerable.Range(2015, 11).Select(year => ($"{year}-12", (year - 2014) * 100m))
+                .Append(("2026-07", 1200m))
+                .ToArray(),
+            allTime);
+        // The yearly series is the true running balance, carried in from earlier years.
+        Assert.Equal(1100m, TrendSeries(response, "trendPoints").First().Balance);
+    }
+
+    [Fact]
+    public async Task GetDashboardDataAsync_AllTimeGrowthTrendStaysMonthlyForAShortHistory()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
+        context.Transactions.Add(Tx("growth", 2025, 11, 2, "Deposit", 10m, "Growth"));
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context, new DateTimeOffset(2026, 2, 15, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Feb", 2026);
+
+        Assert.Equal(
+            new[] { "2025-11", "2025-12", "2026-01", "2026-02" },
+            TrendSeries(response, "allTimeTrendPoints").Select(point => point.Key));
+    }
+
     [Fact]
     public async Task GetDashboardDataAsync_SplitsOddCycleVelocityWithExtraDayInFirstHalf()
     {

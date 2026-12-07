@@ -167,7 +167,9 @@ public sealed record InvestmentTransactionDto(
     decimal? CashAmount,
     decimal Fees,
     decimal Taxes,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    decimal? SplitFrom = null,
+    decimal? SplitTo = null);
 
 public sealed partial class InvestmentPortfolioService(
     AppDbContext context,
@@ -255,13 +257,25 @@ public sealed partial class InvestmentPortfolioService(
             .Where(value => value.Reference is not null)
             .ToDictionary(value => value.Id, value => value.Reference!);
         var externalIds = references.Values.Select(value => value.ExternalId).Distinct().ToArray();
+        // Holdings need only the two newest closes. The chart needs the closes inside its range plus
+        // the last one before it, so a short range on an old account no longer loads every bar
+        // ever stored (years of daily closes and decades of month-ends) for every fund.
         var priceBars = externalIds.Length == 0
             ? []
-            : !includeChart
-                ? await MarketPriceHistory.ReadTrailingAsync(context, providerId, externalIds, DateOnly.MaxValue, 2, cancellationToken)
-                : await context.MarketPriceBars.AsNoTracking()
-                .Where(value => value.Provider == providerId && externalIds.Contains(value.ExternalInstrumentId))
-                .ToListAsync(cancellationToken);
+            : await MarketPriceHistory.ReadTrailingAsync(context, providerId, externalIds, DateOnly.MaxValue, 2, cancellationToken);
+        if (includeChart && externalIds.Length > 0 &&
+            (InvestmentChartRange.StartFor(range, financialClock.Today)
+                ?? transactions.Select(value => (DateOnly?)value.TradeDate)
+                    .Concat(cashFlows.Select(value => (DateOnly?)value.Date))
+                    .Min()) is { } chartFrom)
+        {
+            priceBars.AddRange(await context.MarketPriceBars.AsNoTracking()
+                .Where(value => value.Provider == providerId && externalIds.Contains(value.ExternalInstrumentId) &&
+                                value.MarketDate >= chartFrom)
+                .ToListAsync(cancellationToken));
+            priceBars.AddRange(await MarketPriceHistory.ReadTrailingAsync(
+                context, providerId, externalIds, chartFrom.AddDays(-1), 1, cancellationToken));
+        }
         var currencies = instruments.Select(value => value.Currency)
             .Concat(cashFlows.SelectMany(value => InvestmentConstantCurrency.ContributionLegs(value).Select(leg => leg.Currency)))
             .Append(appCurrency)

@@ -97,7 +97,10 @@ public sealed class TwelveDataMarketDataProvider(
         var (symbol, mic) = ParseReference(instrument.ExternalId);
         // Twelve Data rejects a start date that is still in the future for its own clock.
         var safeStart = Min(startDate, DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1));
-        var path = $"/time_series?symbol={Uri.EscapeDataString(symbol)}&interval=1day&start_date={safeStart:yyyy-MM-dd}{EndDateParameter(endDate)}&outputsize=5000";
+        // As traded, not split-adjusted (Twelve Data's default): valuation multiplies the units held
+        // on a date, which a recorded split changes, by that date's close. An adjusted series would
+        // value the units held before a split at a close already divided by its ratio.
+        var path = $"/time_series?symbol={Uri.EscapeDataString(symbol)}&interval=1day&start_date={safeStart:yyyy-MM-dd}{EndDateParameter(endDate)}&outputsize=5000&adjust=none";
         if (!string.IsNullOrWhiteSpace(mic))
         {
             path += $"&mic_code={Uri.EscapeDataString(mic)}";

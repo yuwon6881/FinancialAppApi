@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using FinancialAppApi.Models;
+using FinancialAppApi.Services;
 
 namespace FinancialAppApi.Database;
 
@@ -12,6 +13,7 @@ public partial class AppDbContext
         // Order is preserved from the single method these calls replaced: entity
         // configuration first, then the tenancy filters that build on it.
         ConfigureLedgerModel(modelBuilder);
+        TransactionTermSearch.ConfigureFunctions(modelBuilder);
         ConfigureIdentityModel(modelBuilder);
         ConfigureCommitmentModel(modelBuilder);
         ConfigureCycleModel(modelBuilder);
