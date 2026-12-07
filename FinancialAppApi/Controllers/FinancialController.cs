@@ -72,8 +72,8 @@ public class FinancialController : ControllerBase
             updateDto.StabilityAlloc,
             updateDto.RewardsAlloc,
             updateDto.CycleDay,
-            updateDto.DarkMode,
-            updateDto.HideSensitive,
+            null,
+            null,
             updateDto.Currency,
             updateDto.StabilityOverflowRedirect),
             HttpContext.RequestAborted);
@@ -155,7 +155,8 @@ public class UpdateSettingsDto
 
 public class UpdateDarkModeDto
 {
-    public bool DarkMode { get; set; }
+    [System.Text.Json.Serialization.JsonRequired]
+    public bool? DarkMode { get; set; }
 }
 
 public class UpdateHideSensitiveDto

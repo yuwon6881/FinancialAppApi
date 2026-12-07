@@ -1,4 +1,7 @@
+using FinancialAppApi.Controllers;
 using FinancialAppApi.Database;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -140,6 +143,38 @@ public class FinancialServiceTests
 
         Assert.Equal("Income allocations must total exactly 100%.", error);
         Assert.Equal(0.10m, context.FinancialSettings.Single().RewardsAlloc);
+    }
+
+    [Fact]
+    public async Task BudgetSave_IgnoresStalePreferences_AndThemeCanReturnToSystem()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var setting = new FinancialSetting { CycleDay = 28, DarkMode = true, HideSensitive = true };
+        context.FinancialSettings.Add(setting);
+        await context.SaveChangesAsync();
+
+        var controller = new FinancialController(NewService(context))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        var result = await controller.UpdateSettings(new UpdateSettingsDto
+        {
+            TargetStabilityFund = ObfuscationHelper.Obfuscate(1234.56m),
+            EssentialsAlloc = 0.50m,
+            GrowthAlloc = 0.25m,
+            StabilityAlloc = 0.15m,
+            RewardsAlloc = 0.10m,
+            CycleDay = 28,
+            DarkMode = false,
+            HideSensitive = false
+        });
+
+        Assert.IsType<NoContentResult>(result);
+        Assert.True(setting.HideSensitive);
+        Assert.True(setting.DarkMode);
+
+        Assert.IsType<NoContentResult>(await controller.UpdateDarkMode(new UpdateDarkModeDto { DarkMode = null }));
+        Assert.Null(setting.DarkMode);
     }
 
     private static FinancialService NewService(AppDbContext context)

@@ -98,7 +98,7 @@ public partial class FinancialService
         return null;
     }
 
-    public async Task UpdateDarkModeAsync(bool darkMode, CancellationToken cancellationToken = default)
+    public async Task UpdateDarkModeAsync(bool? darkMode, CancellationToken cancellationToken = default)
     {
         var setting = await GetOrCreateSettingAsync(cancellationToken);
         setting.DarkMode = darkMode;
