@@ -865,6 +865,23 @@ public class StabilityRecoveryServiceTests
         Assert.Equal(0m, Money(recovery.MarkedTotal));
         Assert.Equal(0m, Money(recovery.RepaidTotal));
         Assert.Null(recovery.RecoveryFromDate);
+        // The plan ended because the fund is full, not because the money went back: say what no
+        // longer has to.
+        Assert.Equal(300m, Money(recovery.ClearedAtTargetThisCycle));
+    }
+
+    [Fact]
+    public async Task BuildAsync_CycleWithNothingOwedReportsNothingClearedAtTarget()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 1000m);
+        Add(context, "opening", new DateTime(2026, 5, 4), "Stability", 1000m);
+        var deposit = Add(context, "deposit", new DateTime(2026, 7, 4), "Stability", 100m);
+        await context.SaveChangesAsync();
+
+        var recovery = await Build(context, setting, 2026, 7, opening: 1000m, current: 1100m, deposit);
+
+        Assert.Equal(0m, Money(recovery.ClearedAtTargetThisCycle));
     }
 
     private static async Task<StabilityRecoveryDto> Build(

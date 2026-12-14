@@ -129,11 +129,65 @@
         "repaidThisRun": 0.0,
         "openMarkedTotal": 0.0,
         "openRepaidTotal": 0.0,
+        "clearedAtTarget": 300.0,
         "obligations": [
           {
             "transactionId": "tx-old",
             "originalAmount": 300.0,
             "remainingAmount": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "salary-refill-drops-remaining-installments",
+      "why": "A 24-cycle plan whose fund is refilled to target by ordinary salary after 375 was put back drops the remaining 2625, and the replay reports that amount so the client can say why the plan ended.",
+      "input": {
+        "opening": {
+          "outstanding": 3000.0,
+          "oldestOutstandingDate": "2026-06-01",
+          "obligations": [
+            {
+              "transactionId": "tx-3000",
+              "originalAmount": 3000.0,
+              "remainingAmount": 3000.0,
+              "date": "2026-06-01"
+            }
+          ]
+        },
+        "openingBalance": 7000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-put-back",
+            "date": "2026-07-01",
+            "change": 375.0,
+            "repayment": 375.0,
+            "marked": false
+          },
+          {
+            "id": "tx-salary",
+            "date": "2026-07-02",
+            "change": 2625.0,
+            "repayment": 0.0,
+            "marked": false
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 0.0,
+        "oldestOutstandingDate": null,
+        "markedThisRun": 0.0,
+        "repaidThisRun": 0.0,
+        "openMarkedTotal": 0.0,
+        "openRepaidTotal": 0.0,
+        "clearedAtTarget": 2625.0,
+        "obligations": [
+          {
+            "transactionId": "tx-3000",
+            "originalAmount": 3000.0,
+            "remainingAmount": 0.0,
+            "date": "2026-06-01"
           }
         ]
       }
@@ -420,6 +474,7 @@
         "repaidThisRun": 0.0,
         "openMarkedTotal": 300.0,
         "openRepaidTotal": 0.0,
+        "clearedAtTarget": 300.0,
         "obligations": [
           {
             "transactionId": "tx-early-drawdown",

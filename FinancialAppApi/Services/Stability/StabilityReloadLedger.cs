@@ -42,7 +42,12 @@ public sealed record ReloadState(
     // Current-run FIFO attribution is transient planning detail. It is deliberately not persisted
     // in CycleBalance: the next cycle starts with zero current-cycle repayment, while the recovery
     // planner needs this map to hold each origin-cycle cohort's requirement still as it is funded.
-    IReadOnlyDictionary<string, decimal>? RepaidByObligationThisRun = null);
+    IReadOnlyDictionary<string, decimal>? RepaidByObligationThisRun = null,
+    // What reaching the target dropped this run: the money still owed at each attainment, after any
+    // put-back in the same movement. Lets the client say a plan ended because the fund is full, not
+    // because the money went back. Transient like the map above and never cached: a cycle replays
+    // from its own opening snapshot, so this is always "dropped in this cycle".
+    decimal ClearedAtTarget = 0m);
 
 /// <summary>
 /// Replays the user's explicit emergency-fund reload choices. Balance movement and reload intent
@@ -110,6 +115,7 @@ public static class StabilityReloadLedger
         var markedThisRun = 0m;
         var repaidThisRun = 0m;
         var repaidByObligationThisRun = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        var clearedAtTarget = 0m;
         var points = planPoints
             .OrderBy(point => Normalize(point.EffectiveAt))
             .ToList();
@@ -125,6 +131,7 @@ public static class StabilityReloadLedger
 
         void ClearAtTarget()
         {
+            clearedAtTarget += Outstanding();
             foreach (var entry in queue)
             {
                 if (entry.TransactionId is not null && obligations.TryGetValue(entry.TransactionId, out var obligation))
@@ -275,7 +282,8 @@ public static class StabilityReloadLedger
             orderedObligations,
             openMarkedTotal,
             openRepaidTotal,
-            repaidByObligationThisRun);
+            repaidByObligationThisRun,
+            clearedAtTarget);
     }
 
     /// <summary>Describes one raw transaction when it is already a logical Stability movement.</summary>

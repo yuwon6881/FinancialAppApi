@@ -110,6 +110,43 @@ public class StabilityReloadLedgerTests
     }
 
     [Fact]
+    public void Replay_AttainmentReportsTheInstallmentsItDropped()
+    {
+        // 3000 taken on a 24-cycle plan, 375 put back, then the salary share refills the fund.
+        var state = StabilityReloadLedger.Replay(
+            new ReloadState(3000m, new DateOnly(2026, 6, 1), 0m, 0m,
+                [new ReloadObligation("tx-3000", 3000m, 3000m, new DateOnly(2026, 6, 1), 24)]),
+            openingBalance: 7000m,
+            target: 10000m,
+            [new ReloadMovement(new DateOnly(2026, 7, 1), 375m, 375m, Marked: false),
+             new ReloadMovement(new DateOnly(2026, 7, 2), 2625m, 0m, Marked: false)]);
+
+        Assert.Equal(0m, state.Outstanding);
+        Assert.Equal(2625m, state.ClearedAtTarget);
+    }
+
+    [Fact]
+    public void Replay_AttainmentWithNothingOwedClearsNothing()
+    {
+        var state = StabilityReloadLedger.Replay(
+            Opening(), 9000m, 10000m,
+            [new ReloadMovement(new DateOnly(2026, 7, 1), 1000m, 0m, Marked: false)]);
+
+        Assert.Equal(0m, state.ClearedAtTarget);
+    }
+
+    [Fact]
+    public void Replay_PutBackThatReachesTheTargetDropsNothing()
+    {
+        var state = StabilityReloadLedger.Replay(
+            Opening(), 10000m, 10000m,
+            [new ReloadMovement(new DateOnly(2026, 7, 1), -500m, 0m, Marked: true),
+             new ReloadMovement(new DateOnly(2026, 7, 2), 500m, 500m, Marked: false)]);
+
+        Assert.Equal(0m, state.ClearedAtTarget);
+    }
+
+    [Fact]
     public void Replay_WithNoTargetOnlyRepaymentClearsTheObligation()
     {
         var state = StabilityReloadLedger.Replay(

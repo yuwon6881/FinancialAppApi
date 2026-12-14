@@ -82,7 +82,11 @@ public sealed record StabilityRecoveryDto(
     // plus each revision saved during it. The client's optimistic replay needs the same timeline;
     // seeding it with only the cycle-end target let a target raised mid-cycle reopen an obligation
     // the server had already cleared under the old one.
-    IReadOnlyList<StabilityPlanPointDto> PlanPoints);
+    IReadOnlyList<StabilityPlanPointDto> PlanPoints,
+    // What the fund reaching its target dropped from put-back plans during this cycle, so Today can
+    // say the plan ended because the fund is full rather than just going quiet. Zero when nothing
+    // was owed at attainment or the target was not reached this cycle.
+    string ClearedAtTargetThisCycle);
 
 /// <summary>One Stability target and when it took effect (ISO-8601 UTC).</summary>
 public sealed record StabilityPlanPointDto(string EffectiveAt, string Target);
@@ -363,6 +367,7 @@ public partial class StabilityRecoveryService
                     DateTime.SpecifyKind(point.EffectiveAt, DateTimeKind.Utc)
                         .ToString("yyyy-MM-ddTHH:mm:ss.fffZ",System.Globalization.CultureInfo.InvariantCulture),
                     ObfuscationHelper.Obfuscate(point.TargetStabilityFund)))
-                .ToList());
+                .ToList(),
+            ObfuscationHelper.Obfuscate(replay.ClearedAtTarget));
     }
 }

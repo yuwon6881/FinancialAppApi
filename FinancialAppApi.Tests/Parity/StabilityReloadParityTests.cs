@@ -80,6 +80,10 @@ public sealed class StabilityReloadParityTests
         Assert.Equal(expected.GetProperty("openRepaidTotal").GetDecimal(), result.OpenRepaidTotal);
         // The reported totals must always account for exactly what is owed.
         Assert.Equal(result.Outstanding, result.OpenMarkedTotal - result.OpenRepaidTotal);
+        // Only cases that reach the target with money owed name what attainment dropped.
+        Assert.Equal(
+            expected.TryGetProperty("clearedAtTarget", out var cleared) ? cleared.GetDecimal() : 0m,
+            result.ClearedAtTarget);
 
         var expOldest = expected.GetProperty("oldestOutstandingDate").ValueKind == JsonValueKind.Null
             ? (DateOnly?)null
