@@ -63,7 +63,9 @@ public partial class SavingsGoalsController : ControllerBase
     [RefreshSlices(RefreshSliceNames.SavingsGoals)]
     public async Task<IActionResult> PutGoal(int id, SavingsGoalMutationDto dto)
     {
-        var result = await _savingsGoalService.UpdateGoalAsync(id, ToGoal(dto), HttpContext.RequestAborted);
+        var goal = ToGoal(dto);
+        if (string.IsNullOrWhiteSpace(dto.FundingBucket)) goal.FundingBucket = string.Empty;
+        var result = await _savingsGoalService.UpdateGoalAsync(id, goal, HttpContext.RequestAborted);
         return result.Status switch
         {
             SavingsGoalMutationStatus.NotFound => NotFound(),
@@ -287,7 +289,9 @@ public class SavingsGoalMutationDto
     public string Priority { get; set; } = "Medium";
     public bool IsRecurring { get; set; }
     public int RecurrenceMonths { get; set; } = 12;
-    public string FundingBucket { get; set; } = SavingsGoalFundingBucket.Rewards;
+    // Null when the caller did not name one: a create defaults to Rewards, an edit keeps the
+    // commitment's current bucket rather than quietly moving it.
+    public string? FundingBucket { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string? ClientKey { get; set; }
 }

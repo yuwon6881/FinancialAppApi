@@ -314,13 +314,14 @@ public partial class SavingsGoalService
                 Message: "A completed goal cannot be edited. Undo its completion from the ledger first.");
         }
 
+        // An edit that names no bucket keeps the commitment where it is; it must not fall back to
+        // Rewards and move an Essentials, Growth or Stability earmark without being asked.
+        if (string.IsNullOrWhiteSpace(updated.FundingBucket)) updated.FundingBucket = goal.FundingBucket;
         var validation = Validate(updated);
         if (validation != null) return validation;
 
         var nextEarmark = Math.Min(goal.EarmarkedAmount, updated.TargetAmount);
-        var nextBucket = string.IsNullOrWhiteSpace(updated.FundingBucket)
-            ? goal.FundingBucket
-            : updated.FundingBucket;
+        var nextBucket = updated.FundingBucket;
         if (!string.Equals(goal.FundingBucket, nextBucket, StringComparison.Ordinal))
         {
             if (nextEarmark > 0m)

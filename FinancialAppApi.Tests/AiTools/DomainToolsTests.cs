@@ -203,6 +203,33 @@ public class DomainToolsTests
         Assert.Contains("Camera", hidden.Output);
     }
 
+    // A Growth commitment's earmark lives in the Growth pool; reporting only Rewards would let the
+    // assistant describe that commitment against money it never draws on.
+    [Fact]
+    public async Task GoalsAndRewards_ReportsAPoolForEveryBucketWithAnOpenCommitment()
+    {
+        await using var db = TestHelpers.NewInMemoryContext();
+        db.SavingsGoals.Add(new SavingsGoal
+        {
+            Name = "Brokerage top-up",
+            TargetAmount = 500m,
+            TargetDate = new DateTime(2026, 12, 20),
+            Status = SavingsGoalStatus.Active,
+            Priority = "Medium",
+            FundingBucket = SavingsGoalFundingBucket.Growth,
+        });
+        await db.SaveChangesAsync();
+        var tool = new GetGoalsAndRewardsTool(db, NewGoalService(db), new AiTransactionQueryService(db));
+
+        var data = Parse(await RunAsync(NewExecutor(tool), NewContext(), "get_goals_and_rewards")).GetProperty("data");
+
+        var buckets = data.GetProperty("pools").EnumerateArray()
+            .Select(pool => pool.GetProperty("fundingBucket").GetString())
+            .ToList();
+        Assert.Equal([SavingsGoalFundingBucket.Rewards, SavingsGoalFundingBucket.Growth], buckets);
+        Assert.Equal("Growth", data.GetProperty("goals")[0].GetProperty("fundingBucket").GetString());
+    }
+
     [Fact]
     public async Task GoalsAndRewards_UsesCurrentBudgetWhenPreviousCyclesHaveNoPositiveRewards()
     {

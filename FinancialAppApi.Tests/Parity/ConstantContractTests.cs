@@ -34,7 +34,7 @@ public sealed class ConstantContractTests
                 StabilityReloadIntent.Required,
                 StabilityReloadIntent.NotRequired],
             ["StabilityOverflowRedirect"] = StabilityOverflowRedirectOptions.All,
-            ["FundingBucket"] = [SavingsGoalFundingBucket.Essentials, SavingsGoalFundingBucket.Rewards],
+            ["FundingBucket"] = SavingsGoalFundingBucket.Values,
             ["LedgerBucket"] = FinancialConstants.BudgetCategories,
             ["PushChannel"] = [PushChannel.BillReminders, PushChannel.CategoryAlerts],
             ["InvestmentChartRange"] = InvestmentChartRange.Allowed,

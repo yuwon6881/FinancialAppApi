@@ -16,7 +16,7 @@
       "Split: Essentials 50%, Rewards 50%",
       "Split: Growth 50%, Rewards 50%"
     ],
-    "FundingBucket": ["Essentials", "Rewards"],
+    "FundingBucket": ["Essentials", "Growth", "Stability", "Rewards"],
     "LedgerBucket": ["Essentials", "Growth", "Stability", "Rewards"],
     "PushChannel": ["billReminders", "categoryAlerts"],
     "InvestmentChartRange": ["1m", "3m", "6m", "1y", "3y", "5y", "all"],

@@ -619,6 +619,39 @@ public class StabilityRecoveryServiceTests
         Assert.Equal(400m, Money(recovery.RewardsCommitted));
     }
 
+    // Commitments may now draw on any bucket. A top-up taken from Essentials or Growth must leave
+    // what those commitments hold and still need this cycle, exactly as Rewards already did.
+    [Fact]
+    public async Task BuildAsync_AddsEachOpenCommitmentToTheFloorOfItsOwnBucket()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 10000m);
+        context.SavingsGoals.AddRange(
+            OpenGoal("Car service", 300m, 300m, SavingsGoalFundingBucket.Essentials),
+            OpenGoal("Brokerage top-up", 250m, 250m, SavingsGoalFundingBucket.Growth),
+            OpenGoal("Concert", 100m, 100m, SavingsGoalFundingBucket.Rewards),
+            OpenGoal("Buffer pocket", 80m, 80m, SavingsGoalFundingBucket.Stability));
+        await context.SaveChangesAsync();
+
+        var recovery = await Build(context, setting, 2026, 7, opening: 0m, current: 0m);
+
+        Assert.Equal(300m, Money(recovery.EssentialsCommitted));
+        Assert.Equal(250m, Money(recovery.GrowthCommitted));
+        Assert.Equal(100m, Money(recovery.RewardsCommitted));
+    }
+
+    // Fully earmarked, so the floor is the earmark alone and does not depend on pacing.
+    private static SavingsGoal OpenGoal(string name, decimal target, decimal earmarked, string bucket) => new()
+    {
+        Name = name,
+        TargetAmount = target,
+        EarmarkedAmount = earmarked,
+        TargetDate = new DateTime(2026, 7, 20),
+        Status = SavingsGoalStatus.Active,
+        Priority = "Medium",
+        FundingBucket = bucket,
+    };
+
     /// <summary>
     /// A goal's pace is measured from today's deadline distance and its tally is keyed to the live
     /// cycle, so asking it about a closed cycle reports a commitment that cannot still be owed.

@@ -181,7 +181,7 @@ public partial class StabilityRecoveryService
     /// can offer a top-up in the first place, so the figure has no reader there anyway.
     /// </para>
     /// </summary>
-    private async Task<decimal> GetGoalCommitmentsAsync(
+    private async Task<IReadOnlyDictionary<string, decimal>> GetGoalCommitmentsAsync(
         int year,
         int monthIndex,
         int cycleDay,
@@ -189,18 +189,22 @@ public partial class StabilityRecoveryService
     {
         var (currentYear, currentMonth) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(
             _financialClock.Today, cycleDay);
-        if (year != currentYear || monthIndex != currentMonth) return 0m;
+        if (year != currentYear || monthIndex != currentMonth) return new Dictionary<string, decimal>();
 
+        // A commitment may draw on any bucket, so each bucket's floor counts only its own goals.
         var active = await _context.SavingsGoals
             .AsNoTracking()
-            .Where(goal => goal.Status == SavingsGoalStatus.Active && goal.FundingBucket == SavingsGoalFundingBucket.Rewards)
+            .Where(goal => goal.Status == SavingsGoalStatus.Active)
             .ToListAsync(cancellationToken);
-        if (active.Count == 0) return 0m;
-
         var cycleKey = StabilityRecoveryPlanner.CycleKey(currentYear, currentMonth);
 
-        return active.Sum(goal => goal.EarmarkedAmount + SavingsGoals.SavingsGoalPacing
-            .ComputePace(goal, _financialClock.Today, cycleDay, cycleKey).OutstandingThisCycle);
+        return active
+            .GroupBy(goal => goal.FundingBucket, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Sum(goal => goal.EarmarkedAmount + SavingsGoals.SavingsGoalPacing
+                    .ComputePace(goal, _financialClock.Today, cycleDay, cycleKey).OutstandingThisCycle),
+                StringComparer.Ordinal);
     }
 
     /// <summary>

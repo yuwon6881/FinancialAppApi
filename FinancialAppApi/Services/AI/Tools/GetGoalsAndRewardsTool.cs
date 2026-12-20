@@ -28,8 +28,9 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
     public string Name => "get_goals_and_rewards";
 
     public string Description =>
-        "The user's savings goals (commitments funded from Rewards) with target, earmarked amount, " +
-        "remaining, deadline, and pace status; the Rewards pool (balance, earmarked, free); and Rewards " +
+        "The user's savings goals (commitments, each funded from one bucket: Essentials, Growth, Stability or Rewards) " +
+        "with target, earmarked amount, remaining, deadline, and pace status; a pool (balance, earmarked, free) for Rewards " +
+        "and for every other bucket that has an open commitment; and Rewards " +
         "wishlist items with price, whether they can be claimed now, and the estimated date they become affordable. " +
         "Use for goals, 'can I afford X from Rewards', and 'when can I get X'. Name rewardName to forecast one item.";
 
@@ -54,6 +55,14 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
         var rewardName = args.OptionalString("rewardName", 120);
         var goals = await _goals.GetGoalsAsync(cancellationToken);
         var rewardsPool = await _goals.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards, cancellationToken);
+        // Rewards is always reported because wishlist claims read it; another bucket only when a
+        // commitment draws on it, so its free money is not mistaken for the Rewards figure.
+        var pools = new List<SavingsGoalPoolSummary> { rewardsPool };
+        foreach (var bucket in SavingsGoalFundingBucket.Values.Where(bucket => bucket != SavingsGoalFundingBucket.Rewards))
+        {
+            if (goals.Any(goal => goal.Status == SavingsGoalStatus.Active && goal.FundingBucket == bucket))
+                pools.Add(await _goals.GetPoolSummaryAsync(bucket, cancellationToken));
+        }
         var wishlist = await _context.WishlistItems
             .AsNoTracking()
             .OrderBy(item => item.IsPurchased)
@@ -69,7 +78,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
 
         return AiToolResult.Of(new
         {
-            pools = new[] { Pool(rewardsPool, goals, context) },
+            pools = pools.Select(pool => Pool(pool, goals, context)).ToList(),
             goals = goals.Select(goal => Goal(goal, rewardsPool.CurrentCycleKey, context)).ToList(),
             rewards = wishlist.Select(item => new
             {

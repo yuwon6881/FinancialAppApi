@@ -67,6 +67,9 @@ public sealed record StabilityRecoveryDto(
     string RepaidTotal,
     string EssentialsCommitted,
     string RewardsCommitted,
+    // What Growth commitments already hold or still need this cycle: a top-up drawn from Growth
+    // must not spend it. Growth has no bills, so this is commitments alone.
+    string GrowthCommitted,
     IReadOnlyList<StabilityRecoveryDrawDto> SuggestedDraws,
     // RecoveryFromDate is the exact date of the oldest still-outstanding marked drawdown, or null
     // when the obligation has been cleared.
@@ -247,9 +250,9 @@ public partial class StabilityRecoveryService
     /// Builds the dashboard's recovery block for the cycle the caller is showing.
     /// <para>
     /// <c>essentialsCommitted</c> is this cycle's unpaid Essentials bills, which the caller already
-    /// has. The caller also supplies unpaid recurring Rewards bills. Active commitments, which are
-    /// always Rewards money, are then added to the Rewards floor, so refilling the buffer never
-    /// spends money already promised somewhere else.
+    /// has. The caller also supplies unpaid recurring Rewards bills. Each active commitment is then
+    /// added to the floor of the bucket it draws on (Essentials, Growth or Rewards), so refilling the
+    /// buffer never spends money already promised somewhere else.
     /// </para>
     /// </summary>
     public async Task<StabilityRecoveryDto> BuildAsync(
@@ -315,8 +318,11 @@ public partial class StabilityRecoveryService
         var pace = cohortPlan.Aggregate;
 
         var goalCommitments = await GetGoalCommitmentsAsync(year, monthIndex, setting.CycleDay, cancellationToken);
-        var committedEssentials = essentialsCommitted;
-        var committedRewards = rewardsRecurringCommitted + goalCommitments;
+        var committedEssentials = essentialsCommitted
+            + goalCommitments.GetValueOrDefault(SavingsGoalFundingBucket.Essentials);
+        var committedRewards = rewardsRecurringCommitted
+            + goalCommitments.GetValueOrDefault(SavingsGoalFundingBucket.Rewards);
+        var committedGrowth = goalCommitments.GetValueOrDefault(SavingsGoalFundingBucket.Growth);
 
         return new StabilityRecoveryDto(
             replay.Outstanding > 0m,
@@ -358,6 +364,7 @@ public partial class StabilityRecoveryService
             ObfuscationHelper.Obfuscate(replay.OpenRepaidTotal),
             ObfuscationHelper.Obfuscate(committedEssentials),
             ObfuscationHelper.Obfuscate(committedRewards),
+            ObfuscationHelper.Obfuscate(committedGrowth),
             BuildSuggestedDraws(setting),
             // The oldest drawdown that still owes money is exactly the set the totals above cover, so
             // "see every movement since then" lands on the rows those figures came from.

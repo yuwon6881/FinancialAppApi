@@ -113,6 +113,26 @@ public class SavingsGoalServiceTests
         Assert.Equal(SavingsGoalFundingBucket.Rewards, (await context.SavingsGoals.FindAsync(move.Id))!.FundingBucket);
     }
 
+    // The PUT controller passes an empty bucket when the caller named none. Treating that as Rewards
+    // would quietly move a Growth earmark into the Rewards pool on an ordinary rename.
+    [Fact]
+    public async Task UpdateGoalAsync_KeepsTheCurrentBucketWhenTheEditNamesNone()
+    {
+        await using var context = NewContext(rewardsBalance: 1000m);
+        var service = NewService(context);
+        var created = await service.CreateGoalAsync(
+            NewGoal("Index fund top-up", 300m, new DateOnly(2026, 9, 20), fundingBucket: SavingsGoalFundingBucket.Growth));
+        Assert.Equal(SavingsGoalMutationStatus.Success, created.Status);
+
+        var rename = NewGoal("Index fund", 300m, new DateOnly(2026, 9, 20), fundingBucket: string.Empty);
+        rename.Id = created.Goal!.Id;
+        var result = await service.UpdateGoalAsync(rename.Id, rename);
+
+        Assert.Equal(SavingsGoalMutationStatus.Success, result.Status);
+        Assert.Equal(SavingsGoalFundingBucket.Growth, result.Goal!.FundingBucket);
+        Assert.Equal("Index fund", result.Goal.Name);
+    }
+
     [Fact]
     public async Task GetPoolSummaryAsync_HoldsPendingRewardsOccurrenceOutOfFreeBalance()
     {
