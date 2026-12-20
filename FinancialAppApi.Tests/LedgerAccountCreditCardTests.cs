@@ -164,6 +164,64 @@ public sealed class LedgerAccountCreditCardTests
         Assert.False((await context.LedgerAccounts.FindAsync("acct-visa"))!.IsArchived);
     }
 
+    private static void AddOverdraft(AppDbContext context, string accountId = "acct-bank", decimal amount = -50m) =>
+        context.Transactions.Add(new Transaction
+        {
+            Id = $"tx-overdraft-{accountId}",
+            UserId = TestHelpers.DefaultUserId,
+            Date = new DateTime(2026, 8, 2, 0, 0, 0, DateTimeKind.Utc),
+            PostedAt = DateTime.UtcNow,
+            Description = "Groceries",
+            Category = "Food",
+            LedgerCategory = "Essentials",
+            Amount = amount,
+            AccountId = accountId,
+        });
+
+    [Fact]
+    public async Task AnOverdrawnNonCardCanBeRenamedButNotClosed()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+        await service.CreateAsync(Bank(openingAmount: 0m));
+        await service.CreateAsync(Bank(id: "acct-savings", openingAmount: 100m) with { Name = "Savings" });
+        AddOverdraft(context);
+        await context.SaveChangesAsync();
+
+        var renamed = await service.UpdateAsync("acct-bank", Bank() with { Name = "Everyday" });
+        Assert.Equal(LedgerAccountMutationStatus.Success, renamed.Status);
+
+        var closed = await service.UpdateAsync("acct-bank", Bank() with { Name = "Everyday", IsArchived = true });
+
+        Assert.Equal(LedgerAccountMutationStatus.Conflict, closed.Status);
+        Assert.Equal("Bring this account back to zero before closing it.", closed.Message);
+        Assert.False((await context.LedgerAccounts.FindAsync("acct-bank"))!.IsArchived);
+    }
+
+    [Fact]
+    public async Task ReconcileWillNotCloseAnUntouchedOverdrawnNonCard()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+        await service.CreateAsync(Bank(openingAmount: 0m));
+        await service.CreateAsync(Bank(id: "acct-savings", openingAmount: 100m) with { Name = "Savings" });
+        AddOverdraft(context);
+        await context.SaveChangesAsync();
+
+        var result = await service.ReconcileAsync(new LedgerAccountReconcileRequest(
+            "close-overdrawn-bank",
+            "Essentials",
+            50m,
+            [
+                new("acct-bank", "Main bank", LedgerAccountKind.Bank, true, -50m, -50m),
+                new("acct-savings", "Savings", LedgerAccountKind.Bank, false, 100m, 100m),
+            ]));
+
+        Assert.Equal(LedgerAccountMutationStatus.Conflict, result.Status);
+        Assert.Equal("Bring this account back to zero before closing it.", result.Message);
+        Assert.False((await context.LedgerAccounts.FindAsync("acct-bank"))!.IsArchived);
+    }
+
     [Fact]
     public async Task ReconcileSetsACardBelowZeroAndAppliesItsLimit()
     {

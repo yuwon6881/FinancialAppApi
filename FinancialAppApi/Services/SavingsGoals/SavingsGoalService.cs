@@ -233,7 +233,7 @@ public partial class SavingsGoalService
             var headroom = await GetUnassignedAsync(goal.FundingBucket, cancellationToken: cancellationToken);
             if (goal.EarmarkedAmount > headroom)
             {
-                return ExceedsAvailable(headroom);
+                return ExceedsAvailable(headroom, goal.FundingBucket);
             }
         }
 
@@ -273,7 +273,7 @@ public partial class SavingsGoalService
         if (snapshot.EarmarkedAmount > 0m)
         {
             var headroom = await GetUnassignedAsync(snapshot.FundingBucket, cancellationToken: cancellationToken);
-            if (snapshot.EarmarkedAmount > headroom) return ExceedsAvailable(headroom);
+            if (snapshot.EarmarkedAmount > headroom) return ExceedsAvailable(headroom, snapshot.FundingBucket);
         }
 
         _context.SavingsGoals.Add(snapshot);
@@ -317,8 +317,22 @@ public partial class SavingsGoalService
         var validation = Validate(updated);
         if (validation != null) return validation;
 
-        // Every open commitment is Rewards money, so an edit never moves an earmark between pools.
         var nextEarmark = Math.Min(goal.EarmarkedAmount, updated.TargetAmount);
+        var nextBucket = string.IsNullOrWhiteSpace(updated.FundingBucket)
+            ? goal.FundingBucket
+            : updated.FundingBucket;
+        if (!string.Equals(goal.FundingBucket, nextBucket, StringComparison.Ordinal))
+        {
+            if (nextEarmark > 0m)
+            {
+                var headroom = await GetUnassignedAsync(nextBucket, cancellationToken: cancellationToken);
+                if (nextEarmark > headroom)
+                {
+                    return ExceedsAvailable(headroom, nextBucket);
+                }
+            }
+            goal.FundingBucket = nextBucket;
+        }
 
         goal.Name = updated.Name;
         goal.TargetAmount = updated.TargetAmount;
@@ -421,7 +435,7 @@ public partial class SavingsGoalService
         if (amount > 0m)
         {
             var headroom = await GetUnassignedAsync(goal.FundingBucket, cancellationToken: cancellationToken);
-            if (amount > headroom) return ExceedsAvailable(headroom);
+            if (amount > headroom) return ExceedsAvailable(headroom, goal.FundingBucket);
         }
 
         // A release cannot take out more than this goal holds, and a top-up cannot push it past its

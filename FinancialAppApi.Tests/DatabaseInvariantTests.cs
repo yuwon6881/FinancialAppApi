@@ -150,7 +150,7 @@ public class DatabaseInvariantTests
             (typeof(RecurringPayment), "ck_recurringpayments_pushremindermode", "\"PushReminderMode\" IN ('Once', 'Daily')"),
             (typeof(RecurringPaymentOccurrence), "ck_recurringpaymentoccurrences_status", "\"Status\" IN ('Pending', 'PartiallyPaid', 'Paid', 'Discarded', 'SettledByLoanPayoff')"),
             (typeof(PushReminderDelivery), "ck_pushreminderdeliveries_kind", "\"Kind\" IN ('Reminder', 'Shortfall')"),
-            (typeof(SavingsGoal), "ck_savingsgoals_fundingbucket", "\"FundingBucket\" IN ('Essentials', 'Rewards')"),
+            (typeof(SavingsGoal), "ck_savingsgoals_fundingbucket", "\"FundingBucket\" IN ('Essentials', 'Growth', 'Stability', 'Rewards')"),
             (typeof(Loan), "ck_loans_interestmethod", "\"InterestMethod\" IN ('ReducingBalance', 'Flat', 'ReducingBalanceDaily', 'InterestOnly')"),
             (typeof(Loan), "ck_loans_ratebasis", "\"RateBasis\" IN ('Yearly', 'Monthly')"),
             (typeof(Loan), "ck_loans_schedulestatus", "\"ScheduleStatus\" IN ('Complete', 'Incomplete')"),

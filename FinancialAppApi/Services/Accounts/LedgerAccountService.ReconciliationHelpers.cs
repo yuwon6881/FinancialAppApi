@@ -71,6 +71,7 @@ public sealed partial class LedgerAccountService
     }
 
     private const string NegativeBalanceMessage = "Only a credit card balance can be negative.";
+    private const string NegativeAccountCloseMessage = "Bring this account back to zero before closing it.";
 
     private static async Task<LedgerAccountReconcileResult> InvalidAsync(
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,

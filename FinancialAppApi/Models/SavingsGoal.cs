@@ -127,6 +127,10 @@ namespace FinancialAppApi.Models
     public static class SavingsGoalFundingBucket
     {
         public const string Essentials = "Essentials";
+        public const string Growth = "Growth";
+        public const string Stability = "Stability";
         public const string Rewards = "Rewards";
+
+        public static readonly string[] Values = [Essentials, Growth, Stability, Rewards];
     }
 }

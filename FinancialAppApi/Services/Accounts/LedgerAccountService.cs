@@ -274,12 +274,13 @@ public sealed partial class LedgerAccountService
                 cancellationToken);
             if (!hasOtherLiveAccount)
                 return Conflict("Every bucket needs one open account. Add another before closing this one.");
-            if (LedgerAccountKind.IsCreditCard(account.Kind))
-            {
-                var balances = await _balanceService.GetBalancesAsync([account], cancellationToken);
-                if (balances.GetValueOrDefault(account.Id) <= -0.005m)
-                    return Conflict("Pay off this card before closing it.");
-            }
+            // A balance below zero is owed money (a card) or a shortfall the bucket still counts (an
+            // overdrawn non-card); closing the account would hide it either way.
+            var closingBalances = await _balanceService.GetBalancesAsync([account], cancellationToken);
+            if (closingBalances.GetValueOrDefault(account.Id) <= -0.005m)
+                return Conflict(LedgerAccountKind.IsCreditCard(account.Kind)
+                    ? "Pay off this card before closing it."
+                    : NegativeAccountCloseMessage);
         }
         // Only a card may sit below zero, so a card still owing cannot become another kind.
         if (LedgerAccountKind.IsCreditCard(account.Kind) && !LedgerAccountKind.IsCreditCard(mutation.Kind))

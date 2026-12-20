@@ -63,7 +63,7 @@ public partial class AppDbContext
                 t.HasCheckConstraint("ck_savingsgoals_earmark_within_target",
                     "\"EarmarkedAmount\" >= 0 AND \"EarmarkedAmount\" <= \"TargetAmount\"");
                 t.HasCheckConstraint("ck_savingsgoals_fundingbucket",
-                    $"\"FundingBucket\" IN ('{SavingsGoalFundingBucket.Essentials}', '{SavingsGoalFundingBucket.Rewards}')");
+                    $"\"FundingBucket\" IN ('{SavingsGoalFundingBucket.Essentials}', '{SavingsGoalFundingBucket.Growth}', '{SavingsGoalFundingBucket.Stability}', '{SavingsGoalFundingBucket.Rewards}')");
             });
         });
 

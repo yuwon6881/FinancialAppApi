@@ -31,12 +31,17 @@ public partial class SavingsGoalsController : ControllerBase
     }
 
     // GET: api/savings-goals/pool
-    // The one-balance view: what the Rewards pool holds, what goals have claimed, what is free.
+    // The one-balance view: what the selected bucket holds, what goals have claimed, what is free.
     [HttpGet("pool")]
     [AllowPersonalApiToken]
-    public async Task<IActionResult> GetPool()
+    public async Task<IActionResult> GetPool([FromQuery] string? bucket = null)
     {
-        var summary = await _savingsGoalService.GetPoolSummaryAsync(HttpContext.RequestAborted);
+        var fundingBucket = string.IsNullOrWhiteSpace(bucket)
+            ? SavingsGoalFundingBucket.Rewards
+            : bucket;
+        if (!SavingsGoalService.IsAllowedFundingBucket(fundingBucket))
+            return BadRequest(new { message = "Choose a valid funding bucket: Essentials, Growth, Stability, or Rewards." });
+        var summary = await _savingsGoalService.GetPoolSummaryAsync(fundingBucket, HttpContext.RequestAborted);
         return Ok(MapToDto(summary));
     }
 

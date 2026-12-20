@@ -30,7 +30,7 @@ public partial class SavingsGoalService
                 [],
                 0m,
                 0m,
-                "Commitments are funded from Rewards only: Essentials is planned through bills, Growth belongs to investments and Stability is reserved for emergency-fund recovery.");
+                "Choose a valid funding bucket: Essentials, Growth, Stability, or Rewards.");
         }
 
         await using var poolLock = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);
@@ -147,10 +147,8 @@ public partial class SavingsGoalService
         }
 
         var cycleDay = await GetCycleDayAsync(cancellationToken);
-        // An action recorded while Essentials commitments existed still restores what it touched,
-        // but only Rewards money is reported back as free to spend.
-        var free = action.FundingBucket == SavingsGoalFundingBucket.Rewards
-            ? await GetUnassignedAsync(SavingsGoalFundingBucket.Rewards, cycleDay, cancellationToken)
+        var free = IsAllowedFundingBucket(action.FundingBucket)
+            ? await GetUnassignedAsync(action.FundingBucket, cycleDay, cancellationToken)
             : 0m;
         return new SavingsGoalFundingResult(
             SavingsGoalMutationStatus.Success,

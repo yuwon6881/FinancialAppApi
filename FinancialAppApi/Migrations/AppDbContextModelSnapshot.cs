@@ -2007,7 +2007,7 @@ namespace FinancialAppApi.Migrations
                         {
                             t.HasCheckConstraint("ck_savingsgoals_earmark_within_target", "\"EarmarkedAmount\" >= 0 AND \"EarmarkedAmount\" <= \"TargetAmount\"");
 
-                            t.HasCheckConstraint("ck_savingsgoals_fundingbucket", "\"FundingBucket\" IN ('Essentials', 'Rewards')");
+                            t.HasCheckConstraint("ck_savingsgoals_fundingbucket", "\"FundingBucket\" IN ('Essentials', 'Growth', 'Stability', 'Rewards')");
 
                             t.HasCheckConstraint("ck_savingsgoals_target_positive", "\"TargetAmount\" > 0");
                         });
@@ -2297,6 +2297,8 @@ namespace FinancialAppApi.Migrations
 
                     b.HasIndex("UserId", "CounterAccountId");
 
+                    b.HasIndex("UserId", "PostedAt");
+
                     b.HasIndex("UserId", "SavingsGoalId");
 
                     b.HasIndex("UserId", "WishlistItemId")
@@ -2308,8 +2310,6 @@ namespace FinancialAppApi.Migrations
 
                     b.HasIndex("UserId", "Date", "PostedAt", "LedgerCategory")
                         .IsDescending(false, true, true, false);
-
-                    b.HasIndex("UserId", "PostedAt");
 
                     b.ToTable("Transactions", t =>
                         {

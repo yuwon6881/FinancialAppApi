@@ -181,6 +181,10 @@ public sealed partial class LedgerAccountService
                                 return await ConflictAsync(databaseTransaction, "An active recurring payment uses this account. Reassign it before closing the account.");
                             if (LedgerAccountKind.IsCreditCard(target.Kind ?? account.Kind) && target.Target <= -0.005m)
                                 return await ConflictAsync(databaseTransaction, "Pay off this card before closing it.");
+                            // An overdrawn non-card may stay untouched while a sibling is corrected,
+                            // but closing it would hide a shortfall the bucket still counts.
+                            if (target.Target <= -0.005m)
+                                return await ConflictAsync(databaseTransaction, NegativeAccountCloseMessage);
                         }
                         account.Name = target.Name;
                         if (target.Kind is not null) account.Kind = target.Kind;

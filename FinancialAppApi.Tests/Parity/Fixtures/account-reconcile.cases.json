@@ -138,6 +138,32 @@
           "isAccountBalanceAdjustment": true
         }
       ]
+    },
+    {
+      "id": "untouched-overdrawn-sibling",
+      "why": "A non-card already below zero (a bill settled from it) may be sent back unchanged while a sibling card is corrected; it gets no adjustment row.",
+      "input": {
+        "operationId": "test-overdrawn-sibling",
+        "createdAt": 1755225600000,
+        "bucket": "Essentials",
+        "expectedBucketTotal": -1050.0,
+        "targets": [
+          { "id": "acct-bank", "name": "Bank", "expectedCurrent": -50.0, "target": -50.0, "isArchived": false },
+          { "id": "acct-visa", "name": "Visa", "kind": "CreditCard", "expectedCurrent": -1000.0, "target": -4872.37, "isArchived": false }
+        ]
+      },
+      "expected": [
+        {
+          "id": "reconcile-test-overdrawn-sibling-adjustment-0",
+          "description": "Account balance adjustment - Visa",
+          "category": "Adjustment",
+          "ledgerCategory": "Essentials",
+          "amount": -3872.37,
+          "accountId": "acct-visa",
+          "counterAccountId": null,
+          "isAccountBalanceAdjustment": true
+        }
+      ]
     }
   ]
 }

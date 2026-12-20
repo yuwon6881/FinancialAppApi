@@ -30,7 +30,14 @@ public partial class SavingsGoalService
             .Where(t => t.Date >= startInclusive && t.Date < endExclusive)
             .ToListAsync(cancellationToken);
 
-        return opening.rewards + cycleTxs.Sum(t => CategoryAttributionService.GetCategoryAmount(t, fundingBucket));
+        var openingBalance = fundingBucket switch
+        {
+            SavingsGoalFundingBucket.Essentials => opening.essentials,
+            SavingsGoalFundingBucket.Growth => opening.growth,
+            SavingsGoalFundingBucket.Stability => opening.stability,
+            _ => opening.rewards,
+        };
+        return openingBalance + cycleTxs.Sum(t => CategoryAttributionService.GetCategoryAmount(t, fundingBucket));
     }
 
     internal async Task<decimal> GetCommittedTotalAsync(
@@ -174,10 +181,10 @@ public partial class SavingsGoalService
         return new DateTime(nextMonth.Year, nextMonth.Month, day);
     }
 
-    private static SavingsGoalResult ExceedsAvailable(decimal headroom) =>
+    private static SavingsGoalResult ExceedsAvailable(decimal headroom, string fundingBucket = SavingsGoalFundingBucket.Rewards) =>
         new(
             SavingsGoalMutationStatus.ExceedsAvailable,
-            Message: $"That would claim more rewards money than you have. Only {headroom:0.00} is unassigned.");
+            Message: $"That would claim more {fundingBucket.ToLowerInvariant()} money than you have. Only {headroom:0.00} is unassigned.");
 
     private static SavingsGoalResult? Validate(SavingsGoal goal)
     {
@@ -201,7 +208,7 @@ public partial class SavingsGoalService
         {
             return new SavingsGoalResult(
                 SavingsGoalMutationStatus.FundingBucketInvalid,
-                Message: "Commitments are funded from Rewards only: Essentials is planned through bills, Growth belongs to investments and Stability is reserved for emergency-fund recovery.");
+                Message: "Choose a valid funding bucket: Essentials, Growth, Stability, or Rewards.");
         }
         if (goal.IsRecurring && (goal.RecurrenceMonths < 1 || goal.RecurrenceMonths > 120))
         {
@@ -216,16 +223,17 @@ public partial class SavingsGoalService
         return null;
     }
 
-    // Essentials stays a valid stored value only for commitments finished before this rule; an
-    // open commitment, new or edited, is always Rewards money.
     internal static bool IsAllowedFundingBucket(string? fundingBucket) =>
-        fundingBucket == SavingsGoalFundingBucket.Rewards;
+        fundingBucket is SavingsGoalFundingBucket.Essentials
+            or SavingsGoalFundingBucket.Growth
+            or SavingsGoalFundingBucket.Stability
+            or SavingsGoalFundingBucket.Rewards;
 
     private static void EnsureFundingBucket(string fundingBucket)
     {
         if (!IsAllowedFundingBucket(fundingBucket))
         {
-            throw new ArgumentException("Commitments are funded from Rewards only: Essentials is planned through bills, Growth belongs to investments and Stability is reserved for emergency-fund recovery.", nameof(fundingBucket));
+            throw new ArgumentException("Choose a valid funding bucket: Essentials, Growth, Stability, or Rewards.", nameof(fundingBucket));
         }
     }
 }
