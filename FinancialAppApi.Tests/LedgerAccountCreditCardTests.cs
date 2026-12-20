@@ -207,6 +207,92 @@ public sealed class LedgerAccountCreditCardTests
     }
 
     [Fact]
+    public async Task ReconcileAllowsUpdatingACardWhenAnUntouchedNonCardSiblingIsAlreadyNegative()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+        await service.CreateAsync(Bank(openingAmount: 0m));
+        await service.CreateAsync(Card(openingAmount: -1000m));
+        context.Transactions.Add(new Transaction
+        {
+            Id = "tx-overdraft",
+            UserId = TestHelpers.DefaultUserId,
+            Date = new DateTime(2026, 8, 2, 0, 0, 0, DateTimeKind.Utc),
+            PostedAt = DateTime.UtcNow,
+            Description = "Groceries",
+            Category = "Food",
+            LedgerCategory = "Essentials",
+            Amount = -50m,
+            AccountId = "acct-bank",
+        });
+        await context.SaveChangesAsync();
+
+        var result = await service.ReconcileAsync(new LedgerAccountReconcileRequest(
+            "card-owed-with-negative-bank",
+            "Essentials",
+            -1050m,
+            [
+                new("acct-bank", "Main bank", LedgerAccountKind.Bank, false, -50m, -50m),
+                new("acct-visa", "Visa", LedgerAccountKind.CreditCard, false, -1000m, -4872.37m),
+            ]));
+
+        Assert.Equal(LedgerAccountMutationStatus.Success, result.Status);
+        var balances = await service.GetBalancesAsync(result.Accounts!);
+        Assert.Equal(-50m, balances["acct-bank"]);
+        Assert.Equal(-4872.37m, balances["acct-visa"]);
+        var adjustment = Assert.Single(result.Transactions!);
+        Assert.Equal("acct-visa", adjustment.AccountId);
+        Assert.Equal(-3872.37m, adjustment.Amount);
+    }
+
+    [Fact]
+    public async Task ReconcileStillRejectsChangingAnAlreadyNegativeNonCardToAnotherNegativeBalance()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+        await service.CreateAsync(Bank(openingAmount: 0m));
+        context.Transactions.Add(new Transaction
+        {
+            Id = "tx-overdraft",
+            UserId = TestHelpers.DefaultUserId,
+            Date = new DateTime(2026, 8, 2, 0, 0, 0, DateTimeKind.Utc),
+            PostedAt = DateTime.UtcNow,
+            Description = "Groceries",
+            Category = "Food",
+            LedgerCategory = "Essentials",
+            Amount = -50m,
+            AccountId = "acct-bank",
+        });
+        await context.SaveChangesAsync();
+
+        var result = await service.ReconcileAsync(new LedgerAccountReconcileRequest(
+            "bank-still-negative",
+            "Essentials",
+            -50m,
+            [new("acct-bank", "Main bank", LedgerAccountKind.Bank, false, -50m, -20m)]));
+
+        Assert.Equal(LedgerAccountMutationStatus.Invalid, result.Status);
+        Assert.Equal("Only a credit card balance can be negative.", result.Message);
+    }
+
+    [Fact]
+    public async Task ReconcileStillRejectsConvertingANegativeCardToANonCardEvenWithoutBalanceChange()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+        await service.CreateAsync(Card(openingAmount: -200m));
+
+        var result = await service.ReconcileAsync(new LedgerAccountReconcileRequest(
+            "card-to-bank-negative",
+            "Essentials",
+            -200m,
+            [new("acct-visa", "Visa", LedgerAccountKind.Bank, false, -200m, -200m)]));
+
+        Assert.Equal(LedgerAccountMutationStatus.Invalid, result.Status);
+        Assert.Equal("Only a credit card balance can be negative.", result.Message);
+    }
+
+    [Fact]
     public async Task CardPurchaseIsSpendingAndPayingTheCardIsAStructuralMoveWithNoBucketEffect()
     {
         await using var context = TestHelpers.NewInMemoryContext();

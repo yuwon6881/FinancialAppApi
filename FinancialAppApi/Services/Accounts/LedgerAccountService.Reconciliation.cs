@@ -40,8 +40,12 @@ public sealed partial class LedgerAccountService
         if (targets.Select(target => target.Name.ToLowerInvariant()).Distinct().Count() != targets.Count)
             return new(LedgerAccountMutationStatus.Invalid, "Account names must be unique.");
         // Only a card may be set below zero, and its kind may come from the stored account, so the
-        // sign is checked again once each row has resolved to an account.
-        if (targets.Any(target => target.Target < 0m && target.Kind is not null && !LedgerAccountKind.IsCreditCard(target.Kind)))
+        // sign is checked again once each row has resolved to an account. An existing non-card
+        // account that already sits below zero may stay untouched while reconciling another account.
+        if (targets.Any(target => target.Target < 0m
+            && target.Kind is not null
+            && !LedgerAccountKind.IsCreditCard(target.Kind)
+            && (target.Id is null || !NearlyEqual(target.ExpectedCurrent, target.Target))))
             return new(LedgerAccountMutationStatus.Invalid, NegativeBalanceMessage);
         if (targets.Any(target => target.Target > FinancialConstants.MaxMoneyAmount || target.Target < -FinancialConstants.MaxMoneyAmount))
             return new(LedgerAccountMutationStatus.Invalid, $"Target balance cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
@@ -147,6 +151,9 @@ public sealed partial class LedgerAccountService
                         : accounts.FirstOrDefault(candidate => candidate.UserId == userId
                             && candidate.Bucket.Equals(bucket, StringComparison.OrdinalIgnoreCase)
                             && candidate.Name.Equals(target.Name, StringComparison.OrdinalIgnoreCase));
+                    var isNewAccount = account is null;
+                    var wasCreditCard = account is not null && LedgerAccountKind.IsCreditCard(account.Kind);
+                    var currentBalance = account is null ? 0m : RoundMoney(balances.GetValueOrDefault(account.Id));
                     if (account is null)
                     {
                         account = new LedgerAccount
@@ -182,7 +189,8 @@ public sealed partial class LedgerAccountService
                     }
                     if (!LedgerAccountKind.IsCreditCard(account.Kind))
                     {
-                        if (target.Target < 0m)
+                        var leavesExistingNonCardUnchanged = !isNewAccount && !wasCreditCard && NearlyEqual(currentBalance, target.Target);
+                        if (target.Target < 0m && !leavesExistingNonCardUnchanged)
                             return await InvalidAsync(databaseTransaction, NegativeBalanceMessage);
                         if (target.HasCreditLimit && target.CreditLimit is not null)
                             return await InvalidAsync(databaseTransaction, "Only a credit card can have a credit limit.");
