@@ -121,7 +121,10 @@ public partial class SavingsGoalService
             !currentById.TryGetValue(expected.Id, out var current)
             || current.EarmarkedAmount != expected.EarmarkedAmount
             || current.CycleFundedKey != expected.CycleFundedKey
-            || current.CycleFundedAmount != expected.CycleFundedAmount);
+            || current.CycleFundedAmount != expected.CycleFundedAmount
+            // An earmark that moved buckets or completed is no longer money this action set aside.
+            || current.FundingBucket != action.FundingBucket
+            || current.Status != SavingsGoalStatus.Active);
         if (stale)
             return new SavingsGoalFundingResult(
                 SavingsGoalMutationStatus.Conflict, [], 0m, 0m,

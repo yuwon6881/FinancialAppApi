@@ -718,6 +718,29 @@ public class SavingsGoalServiceTests
     }
 
     [Fact]
+    public async Task UndoCycleFundingAsync_RejectsAGoalThatMovedToAnotherBucket()
+    {
+        await using var context = NewContext(rewardsBalance: 3000m);
+        var goal = NewGoal("Car service", 1200m, earmarked: 400m, targetDate: new DateOnly(2026, 9, 20));
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+        var funded = await service.FundCurrentCycleAsync();
+
+        // The earmark and cycle stamp are untouched, but the money now sits in Essentials. Undoing
+        // the Rewards funding would release Essentials money it never set aside.
+        goal.FundingBucket = SavingsGoalFundingBucket.Essentials;
+        await context.SaveChangesAsync();
+        var heldAmount = goal.EarmarkedAmount;
+
+        var result = await service.UndoCycleFundingAsync(funded.ActionId!);
+
+        Assert.Equal(SavingsGoalMutationStatus.Conflict, result.Status);
+        Assert.Equal(heldAmount, goal.EarmarkedAmount);
+        Assert.Null(context.SavingsGoalFundingActions.Single().ReversedAt);
+    }
+
+    [Fact]
     public async Task FundCurrentCycleAsync_RefundsOnlyWhatWasReleasedAfterFunding()
     {
         await using var context = NewContext(rewardsBalance: 3000m);
