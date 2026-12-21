@@ -1149,7 +1149,7 @@ public class TransactionPersistenceServiceTests
     }
 
     [Fact]
-    public async Task CreateTransactionAsync_CapsTopUpByTheOutstandingObligationNotTheBalanceGap()
+    public async Task CreateTransactionAsync_CapsTopUpByWhatTheSalaryShareLeavesOwed()
     {
         await using var context = TestHelpers.NewInMemoryContext();
         SeedCategories(context);
@@ -1168,8 +1168,9 @@ public class TransactionPersistenceServiceTests
             NewRequest("salary-cap", ledgerCategory: "Income", amount: 1000m, recoveryTopUp: 300m));
 
         Assert.Equal(TransactionMutationStatus.Created, result.Status);
-        Assert.Equal(300m, result.Transaction!.StabilityRecoveryTopUpAmount);
-        Assert.Equal(450m, (await context.Transactions.SingleAsync(t => t.Id == "salary-cap-split-Stability")).Amount);
+        // 300 is owed and the 15% salary share already puts 150 back, so only 150 more can go.
+        Assert.Equal(150m, result.Transaction!.StabilityRecoveryTopUpAmount);
+        Assert.Equal(300m, (await context.Transactions.SingleAsync(t => t.Id == "salary-cap-split-Stability")).Amount);
     }
 
     [Fact]

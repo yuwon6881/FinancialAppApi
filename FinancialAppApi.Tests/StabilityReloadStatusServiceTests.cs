@@ -235,7 +235,7 @@ public sealed class StabilityReloadStatusServiceTests
             new ReloadState(0m, null, 0m, 0m),
             openingBalance: 0m,
             target: 0m,
-            StabilityReloadLedger.DescribeAll(transactions, 0.15m));
+            StabilityReloadLedger.DescribeAll(transactions));
         var obligations = replay.Obligations!.ToDictionary(item => item.TransactionId);
 
         Assert.Equal(StabilityReloadStatus.Complete, statuses["settled"]);

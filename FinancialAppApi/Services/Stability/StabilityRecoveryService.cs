@@ -7,9 +7,7 @@ namespace FinancialAppApi.Services.Stability;
 /// <summary>One contributing bucket's share of a proposed top-up. A ratio, so not obfuscated.</summary>
 public sealed record StabilityRecoveryDrawDto(string Bucket, decimal Share);
 
-/// <summary>
-/// One carried drawdown. A zero balance retains the paid schedule's credit for optimistic pacing.
-/// </summary>
+/// <summary>One carried drawdown, as the optimistic client replay needs to seed its queue.</summary>
 public sealed record StabilityReloadObligationDto(
     string TransactionId,
     string OriginalAmount,
@@ -18,24 +16,23 @@ public sealed record StabilityReloadObligationDto(
     int? RepaymentCycles);
 
 /// <summary>
-/// The recovery schedule for one origin cycle and repayment term. <c>IsDeferred</c> marks the
-/// spending cycle itself, where the plan is already known but has not opened yet, so
-/// <c>RequiredThisCycle</c> is zero for a reason the client has to be able to say out loud.
+/// One marked withdrawal on the IOU, oldest first. <c>RemainingAtStart</c> lets the client rebuild
+/// the whole plan (payment, estimate and schedule) with <c>lib/stabilityIou.ts</c> from this list.
 /// </summary>
-public sealed record StabilityRecoveryCohortDto(
+public sealed record StabilityIouWithdrawalDto(
+    string TransactionId,
+    string Date,
+    string Description,
     string OriginCycleKey,
-    string FromDate,
-    int TransactionCount,
-    string RemainingShortfall,
-    int CyclesRemaining,
-    string RequiredThisCycle,
-    bool IsOverdue,
-    bool IsDeferred,
-    int? RepaymentCycles);
+    string OriginalAmount,
+    string RemainingAtStart,
+    string RemainingAmount,
+    int RepaymentCycles,
+    string Share);
 
 /// <summary>
-/// The emergency-fund recovery state the dashboard carries. Money fields are obfuscated strings,
-/// matching every other money field in the dashboard payload.
+/// The emergency-fund IOU the dashboard carries. Money fields are obfuscated strings, matching every
+/// other money field in the dashboard payload.
 /// <para>
 /// <c>SuggestedDraws</c> carries shares rather than amounts on purpose: the amount depends on an
 /// income figure the server does not know at dashboard time. The client turns the shares into
@@ -51,19 +48,21 @@ public sealed record StabilityRecoveryDto(
     string OpeningOutstanding,
     string? OpeningOldestDate,
     IReadOnlyList<StabilityReloadObligationDto> OpeningObligations,
-    IReadOnlyList<StabilityRecoveryCohortDto> RecoveryCohorts,
-    int CyclesRemaining,
-    string RequiredThisCycle,
-    string ToppedUpThisCycle,
-    string OutstandingThisCycle,
-    // The part of RequiredThisCycle that is earlier installments not yet put back, so the client can
-    // say why the ask is more than one installment.
-    string CarriedThisCycle,
-    bool IsOverdue,
-    // Every plan that still owes money opens in a later cycle, so nothing is due now. Distinct from
-    // being ahead of the plan, which the amounts on their own cannot tell it apart from.
+    string CycleKey,
+    // The fixed payment this cycle, what has gone back so far (salary share included) and what is
+    // still due. A missed payment is never carried into the next one.
+    string PaymentThisCycle,
+    string PutBackThisCycle,
+    string DueThisCycle,
+    string PaymentNextCycle,
+    // Owed money exists but every withdrawal left this cycle, so the first payment is next cycle.
     bool IsDeferred,
-    string? LastDrawdownCycleKey,
+    // clear | deferred | covered | due (StabilityIouStatus).
+    string Status,
+    // Cycles left and the cycle the IOU clears in if exactly the payment goes back each cycle.
+    int EstimatedCyclesLeft,
+    string? EstimatedClearCycleKey,
+    IReadOnlyList<StabilityIouWithdrawalDto> Withdrawals,
     string RepaidTotal,
     string EssentialsCommitted,
     string RewardsCommitted,
@@ -71,24 +70,14 @@ public sealed record StabilityRecoveryDto(
     // must not spend it. Growth has no bills, so this is commitments alone.
     string GrowthCommitted,
     IReadOnlyList<StabilityRecoveryDrawDto> SuggestedDraws,
-    // RecoveryFromDate is the exact date of the oldest still-outstanding marked drawdown, or null
-    // when the obligation has been cleared.
-    //
-    // A date rather than an amount because the client's only use for it is a ledger date filter:
-    // the shortfall is a difference between two balances, and the transactions that produced it are
-    // every Stability-attributed row since the fund was last full. Cycle-boundary granularity is
-    // deliberate -- an intra-cycle attainment cannot be expressed as a ledger filter at all, and
-    // opening the window early can only include movement the user genuinely made, never exclude
-    // movement they did not.
+    // The exact date of the oldest still-outstanding marked drawdown, or null when nothing is owed.
+    // A ledger date filter is its only use.
     string? RecoveryFromDate,
     // The Stability targets the cycle's replay used, oldest first: the one in force at its start
-    // plus each revision saved during it. The client's optimistic replay needs the same timeline;
-    // seeding it with only the cycle-end target let a target raised mid-cycle reopen an obligation
-    // the server had already cleared under the old one.
+    // plus each revision saved during it. The client's optimistic replay needs the same timeline.
     IReadOnlyList<StabilityPlanPointDto> PlanPoints,
-    // What the fund reaching its target dropped from put-back plans during this cycle, so Today can
-    // say the plan ended because the fund is full rather than just going quiet. Zero when nothing
-    // was owed at attainment or the target was not reached this cycle.
+    // What the fund reaching its target dropped from the IOU during this cycle, so the app can say
+    // it ended because the fund is full. Zero when nothing was owed at attainment.
     string ClearedAtTargetThisCycle);
 
 /// <summary>One Stability target and when it took effect (ISO-8601 UTC).</summary>
@@ -102,18 +91,19 @@ public sealed record StabilityState(
     int Year,
     int MonthIndex);
 
-/// <summary>The recovery plan in one cycle, in plain decimals for server-side readers.</summary>
+/// <summary>The IOU in one cycle, in plain decimals for server-side readers.</summary>
 public sealed record StabilityRecoverySchedule(
     string CycleKey,
     decimal CurrentBalance,
     decimal Target,
     decimal Outstanding,
-    IReadOnlyList<RecoveryCohortInput> Cohorts,
-    RecoveryCohortPlan Plan);
+    IReadOnlyList<StabilityIouEntry> Entries,
+    StabilityIouPlan Plan,
+    decimal ClearedAtTargetThisCycle = 0m);
 
 
 /// <summary>
-/// Loads the state <see cref="StabilityRecoveryPlanner"/> needs and packages its output for the
+/// Loads the state <see cref="StabilityIouPlanner"/> needs and packages its output for the
 /// dashboard. The EF half of the feature; every decision worth testing lives in the planner.
 /// </summary>
 public partial class StabilityRecoveryService
@@ -197,57 +187,8 @@ public partial class StabilityRecoveryService
         return opening;
     }
 
-    private async Task BackfillCurrentCycleRecoveryIntentAsync(
-        FinancialSetting setting,
-        int year,
-        int monthIndex,
-        IReadOnlyList<Transaction> cycleTxs,
-        IReadOnlyList<StabilityPlanSnapshot> planRevisions,
-        CancellationToken cancellationToken)
-    {
-        var current = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(
-            _financialClock.Today, setting.CycleDay);
-        if (current != (year, monthIndex)) return;
-
-        var changed = false;
-        foreach (var parent in cycleTxs.Where(transaction =>
-                     transaction.StabilityRecoveryTopUpAmount == null
-                     && transaction.Amount > 0m
-                     && IsIncome(transaction)
-                     && !transaction.Id.Contains("-split-", StringComparison.Ordinal)))
-        {
-            var childPrefix = parent.Id + "-split-";
-            var stabilityCredit = cycleTxs
-                .Where(candidate => candidate.Id.StartsWith(childPrefix, StringComparison.Ordinal))
-                .Sum(candidate => Math.Max(0m,
-                    CategoryAttributionService.GetCategoryAmount(candidate, Stability)));
-            var inferred = Math.Round(
-                Math.Max(
-                    0m,
-                    stabilityCredit - parent.Amount * StabilityPlanRevisionService.At(
-                        planRevisions,
-                        parent.PostedAt).StabilityAlloc),
-                2,
-                MidpointRounding.AwayFromZero);
-            var stored = await _context.Transactions.FirstOrDefaultAsync(
-                transaction => transaction.Id == parent.Id
-                    && transaction.StabilityRecoveryTopUpAmount == null,
-                cancellationToken);
-            if (stored == null) continue;
-            stored.StabilityRecoveryTopUpAmount = Math.Max(0m, inferred);
-            changed = true;
-        }
-        if (changed)
-        {
-            await _context.SaveChangesAsync(cancellationToken);
-            // The inferred value changes replay, so a cache built before this compatibility
-            // repair must not carry the old obligation into later cycles.
-            await _cycleBalanceService.InvalidateFromAsync(year, monthIndex, cancellationToken);
-        }
-    }
-
     /// <summary>
-    /// Builds the dashboard's recovery block for the cycle the caller is showing.
+    /// Builds the dashboard's IOU block for the cycle the caller is showing.
     /// <para>
     /// <c>essentialsCommitted</c> is this cycle's unpaid Essentials bills, which the caller already
     /// has. The caller also supplies unpaid recurring Rewards bills. Each active commitment is then
@@ -267,17 +208,15 @@ public partial class StabilityRecoveryService
         decimal rewardsRecurringCommitted = 0m)
     {
         var planRevisions = await _planRevisionService.GetAsync(setting, cancellationToken);
-        await BackfillCurrentCycleRecoveryIntentAsync(
-            setting, year, monthIndex, activeCycleTxs, planRevisions, cancellationToken);
 
         // Rebuild the cache before reading the prior reload state. InvalidateFromAsync deletes
         // cached rows on every transaction mutation, so replaying from a partially-invalidated
         // table would silently forget an older obligation.
         await _cycleBalanceService.EnsureComputedThroughAsync(year, monthIndex, setting.CycleDay, cancellationToken);
 
-        // The preceding snapshot carries the open FIFO identities and unexpired credits. If a
-        // legacy or malformed row lacks that detail, LoadOpeningReloadAsync replaces the derived
-        // snapshots from authoritative history before any cohort deadline is calculated.
+        // The preceding snapshot carries the open FIFO identities. If a legacy or malformed row
+        // lacks that detail, LoadOpeningReloadAsync replaces the derived snapshots from
+        // authoritative history before any withdrawal is placed in its cycle.
         var openingReload = await LoadOpeningReloadAsync(
             year, monthIndex, setting.CycleDay, cancellationToken);
         var (cycleStart, cycleEnd, _) = CategoryAttributionService.GetCycleRange(year, monthIndex, setting.CycleDay);
@@ -289,33 +228,16 @@ public partial class StabilityRecoveryService
             openingReload,
             openingStability,
             planPoints,
-            StabilityReloadLedger.DescribeAll(
-                activeCycleTxs,
-                transaction => StabilityPlanRevisionService.At(
-                    planRevisions,
-                    transaction.PostedAt).StabilityAlloc));
+            StabilityReloadLedger.DescribeAll(activeCycleTxs));
 
-        // The pace is anchored on the oldest drawdown that still owes money, which FIFO order puts
-        // at the head of the queue. Anchoring on the last cycle that recorded any marked amount kept
-        // a drawdown that has since been put back in full driving the deadline -- and reporting the
-        // recovery as overdue on the strength of money that is already back.
+        var currentCycleKey = StabilityIouPlanner.CycleKey(year, monthIndex);
+        var entries = BuildIouEntries(openingReload, replay, setting.CycleDay);
+        var plan = StabilityIouPlanner.Compute(currentCycleKey, replay.RepaidThisRun, entries);
+        var descriptions = await LoadDescriptionsAsync(entries, activeCycleTxs, cancellationToken);
+        var entryDates = (replay.Obligations ?? [])
+            .Where(obligation => obligation.Date.HasValue)
+            .ToDictionary(obligation => obligation.TransactionId, obligation => obligation.Date!.Value.ToString("yyyy-MM-dd"), StringComparer.Ordinal);
         var anchorDate = replay.Outstanding > 0m ? replay.OldestOutstandingDate : null;
-        string? lastDrawdownCycleKey = null;
-        if (anchorDate.HasValue)
-        {
-            var (anchorYear, anchorMonthIndex) = CategoryAttributionService
-                .GetCycleYearAndMonthIndexForDate(anchorDate.Value, setting.CycleDay);
-            lastDrawdownCycleKey = StabilityRecoveryPlanner.CycleKey(anchorYear, anchorMonthIndex);
-        }
-        var cohortInputs = BuildCohortInputs(replay, setting.CycleDay);
-        var currentCycleKey = StabilityRecoveryPlanner.CycleKey(year, monthIndex);
-        var cohortPlan = StabilityRecoveryPlanner.ComputeCohortPlan(
-            cohortInputs,
-            currentCycleKey,
-            FinancialConstants.StabilityRecoveryCycles,
-            replay.Outstanding,
-            replay.RepaidThisRun);
-        var pace = cohortPlan.Aggregate;
 
         var goalCommitments = await GetGoalCommitmentsAsync(year, monthIndex, setting.CycleDay, cancellationToken);
         var committedEssentials = essentialsCommitted
@@ -341,33 +263,32 @@ public partial class StabilityRecoveryService
                     obligation.Date?.ToString("yyyy-MM-dd"),
                     obligation.RepaymentCycles))
                 .ToList(),
-            cohortPlan.Cohorts
-                .Select(cohort => new StabilityRecoveryCohortDto(
-                    cohort.OriginCycleKey,
-                    cohort.FromDate.ToString("yyyy-MM-dd"),
-                    cohort.TransactionCount,
-                    ObfuscationHelper.Obfuscate(cohort.RemainingShortfall),
-                    cohort.CyclesRemaining,
-                    ObfuscationHelper.Obfuscate(cohort.RequiredThisCycle),
-                    cohort.IsOverdue,
-                    cohort.IsDeferred,
-                    cohort.RepaymentCycles))
+            currentCycleKey,
+            ObfuscationHelper.Obfuscate(plan.PaymentThisCycle),
+            ObfuscationHelper.Obfuscate(plan.PutBackThisCycle),
+            ObfuscationHelper.Obfuscate(plan.DueThisCycle),
+            ObfuscationHelper.Obfuscate(plan.PaymentNextCycle),
+            plan.IsDeferred,
+            plan.Status,
+            plan.EstimatedCyclesLeft,
+            plan.EstimatedClearCycleKey,
+            entries.Zip(plan.Entries)
+                .Select(pair => new StabilityIouWithdrawalDto(
+                    pair.First.Id,
+                    entryDates.GetValueOrDefault(pair.First.Id, string.Empty),
+                    descriptions.GetValueOrDefault(pair.First.Id, string.Empty),
+                    pair.First.OriginCycleKey,
+                    ObfuscationHelper.Obfuscate(pair.Second.OriginalAmount),
+                    ObfuscationHelper.Obfuscate(pair.First.RemainingAtStart),
+                    ObfuscationHelper.Obfuscate(pair.Second.Remaining),
+                    pair.Second.RepaymentCycles,
+                    ObfuscationHelper.Obfuscate(pair.Second.Share)))
                 .ToList(),
-            pace.CyclesRemaining,
-            ObfuscationHelper.Obfuscate(pace.RequiredThisCycle),
-            ObfuscationHelper.Obfuscate(pace.ToppedUpThisCycle),
-            ObfuscationHelper.Obfuscate(pace.OutstandingThisCycle),
-            ObfuscationHelper.Obfuscate(pace.CarriedThisCycle),
-            pace.IsOverdue,
-            pace.IsDeferred,
-            lastDrawdownCycleKey,
             ObfuscationHelper.Obfuscate(replay.OpenRepaidTotal),
             ObfuscationHelper.Obfuscate(committedEssentials),
             ObfuscationHelper.Obfuscate(committedRewards),
             ObfuscationHelper.Obfuscate(committedGrowth),
             BuildSuggestedDraws(setting),
-            // The oldest drawdown that still owes money is exactly the set the totals above cover, so
-            // "see every movement since then" lands on the rows those figures came from.
             anchorDate?.ToString("yyyy-MM-dd"),
             planPoints
                 .Select(point => new StabilityPlanPointDto(
@@ -376,5 +297,26 @@ public partial class StabilityRecoveryService
                     ObfuscationHelper.Obfuscate(point.TargetStabilityFund)))
                 .ToList(),
             ObfuscationHelper.Obfuscate(replay.ClearedAtTarget));
+    }
+
+    // Descriptions for the withdrawal list. Older withdrawals are outside this cycle's rows, so the
+    // few still on the IOU are looked up by id (tenancy filters apply).
+    private async Task<IReadOnlyDictionary<string, string>> LoadDescriptionsAsync(
+        IReadOnlyList<StabilityIouEntry> entries,
+        IReadOnlyList<Transaction> cycleTxs,
+        CancellationToken cancellationToken)
+    {
+        var result = cycleTxs
+            .Where(transaction => entries.Any(entry => entry.Id == transaction.Id))
+            .ToDictionary(transaction => transaction.Id, transaction => transaction.Description, StringComparer.Ordinal);
+        var missing = entries.Select(entry => entry.Id).Where(id => !result.ContainsKey(id)).ToList();
+        if (missing.Count == 0) return result;
+        var older = await _context.Transactions
+            .AsNoTracking()
+            .Where(transaction => missing.Contains(transaction.Id))
+            .Select(transaction => new { transaction.Id, transaction.Description })
+            .ToListAsync(cancellationToken);
+        foreach (var item in older) result[item.Id] = item.Description;
+        return result;
     }
 }

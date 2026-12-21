@@ -199,13 +199,9 @@ public class CycleBalanceService
                     reloadState,
                     stabilityOpening,
                     StabilityPlanRevisionService.PointsForCycle(planRevisions, cycleStart, cycleEnd, _clock),
-                    StabilityReloadLedger.DescribeAll(
-                        cycleTxs,
-                        transaction => StabilityPlanRevisionService.At(
-                            planRevisions,
-                            transaction.PostedAt).StabilityAlloc));
+                    StabilityReloadLedger.DescribeAll(cycleTxs));
                 var carriedObligations = (reloaded.Obligations ?? [])
-                    .Where(obligation => StabilityRecoveryService.CarriesIntoNextCycle(obligation, y, m, cycleDay))
+                    .Where(obligation => StabilityRecoveryService.CarriesIntoNextCycle(obligation))
                     .ToList();
                 reloadState = new ReloadState(
                     reloaded.Outstanding,

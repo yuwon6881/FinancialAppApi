@@ -69,9 +69,7 @@ public sealed class StabilityReloadStatusService
         foreach (var transaction in candidates)
         {
             if (transaction.IsAccountBalanceAdjustment) continue;
-            var described = StabilityReloadLedger.Describe(
-                transaction,
-                StabilityPlanRevisionService.At(revisions, transaction.PostedAt).StabilityAlloc);
+            var described = StabilityReloadLedger.Describe(transaction);
             if (described is not { Change: < 0m } movement) continue;
 
             var id = transaction.Id;
@@ -184,8 +182,7 @@ public sealed class StabilityReloadStatusService
             var items = history.GetValueOrDefault((year, month)) ?? [];
             state = StabilityReloadLedger.Replay(
                 state, balance, StabilityPlanRevisionService.PointsForCycle(revisions, start, end, _clock),
-                StabilityReloadLedger.DescribeAll(items, transaction =>
-                    StabilityPlanRevisionService.At(revisions, transaction.PostedAt).StabilityAlloc));
+                StabilityReloadLedger.DescribeAll(items));
             balance += items.Sum(transaction => CategoryAttributionService.GetCategoryAmount(transaction, "Stability"));
             // Paid schedules can carry forward across cycles. Record the same withdrawal once
             // for Ledger status while leaving its schedule credit in the FIFO replay state.

@@ -31,9 +31,9 @@ public partial class StabilityRecoveryService
     }
 
     /// <summary>
-    /// The recovery plan as it stands on <paramref name="date"/>: each origin cycle's remaining
-    /// shortfall and what it asks for in that date's cycle. Read-only over user records; like the
-    /// dashboard, it may rebuild the derived cycle cache when cohort detail is incomplete.
+    /// The IOU as it stands on <paramref name="date"/>: what each open withdrawal still owes and what
+    /// that date's cycle asks for. Read-only over user records; like the dashboard, it may rebuild
+    /// the derived cycle cache when withdrawal detail is incomplete.
     /// </summary>
     public async Task<StabilityRecoverySchedule> GetRecoveryScheduleAsync(
         FinancialSetting setting,
@@ -41,51 +41,51 @@ public partial class StabilityRecoveryService
         CancellationToken cancellationToken = default)
     {
         var cycle = await ReplayCycleAsync(setting, date, null, requireCohortDetail: true, cancellationToken);
-        var cycleKey = StabilityRecoveryPlanner.CycleKey(cycle.Year, cycle.MonthIndex);
-        var cohorts = BuildCohortInputs(cycle.Replay, setting.CycleDay);
-        var plan = StabilityRecoveryPlanner.ComputeCohortPlan(
-            cohorts,
-            cycleKey,
-            FinancialConstants.StabilityRecoveryCycles,
-            cycle.Replay.Outstanding,
-            cycle.Replay.RepaidThisRun);
-        return new StabilityRecoverySchedule(cycleKey, cycle.CurrentBalance, cycle.Target, cycle.Replay.Outstanding, cohorts, plan);
+        var cycleKey = StabilityIouPlanner.CycleKey(cycle.Year, cycle.MonthIndex);
+        var entries = BuildIouEntries(cycle.Opening, cycle.Replay, setting.CycleDay);
+        var plan = StabilityIouPlanner.Compute(cycleKey, cycle.Replay.RepaidThisRun, entries);
+        return new StabilityRecoverySchedule(
+            cycleKey, cycle.CurrentBalance, cycle.Target, cycle.Replay.Outstanding, entries, plan, cycle.Replay.ClearedAtTarget);
     }
 
-    // Keep individual obligations for FIFO projections. The planner groups matching terms.
-    private static List<RecoveryCohortInput> BuildCohortInputs(ReloadState replay, int cycleDay)
+    /// <summary>
+    /// The withdrawals the IOU lists, oldest first: every one still owing, plus any put back in full
+    /// during this cycle so the list can say so once. What each owed when the cycle opened comes from
+    /// the opening snapshot; one taken out during the cycle owed its whole amount. Once the fund has
+    /// reached its target this cycle, everything owed before then is settled and what went back is
+    /// reset, so only withdrawals still owing remain: a settled one would otherwise keep charging its
+    /// share against money that no longer counts.
+    /// </summary>
+    internal static List<StabilityIouEntry> BuildIouEntries(ReloadState opening, ReloadState replay, int cycleDay)
     {
-        var repaidByObligation = replay.RepaidByObligationThisRun
-            ?? new Dictionary<string, decimal>(StringComparer.Ordinal);
+        var atStart = (opening.Obligations ?? [])
+            .GroupBy(obligation => obligation.TransactionId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Last().RemainingAmount, StringComparer.Ordinal);
         return (replay.Obligations ?? [])
-            .Where(obligation => obligation.Date.HasValue
-                && (obligation.RemainingAmount > 0m || obligation.PaidInFull))
+            .Where(obligation => obligation.Date.HasValue)
             .Select(obligation =>
             {
                 var date = obligation.Date!.Value;
                 var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(date, cycleDay);
-                return new RecoveryCohortInput(
-                    StabilityRecoveryPlanner.CycleKey(year, monthIndex),
-                    date,
-                    1,
+                var remainingAtStart = atStart.TryGetValue(obligation.TransactionId, out var carried)
+                    ? carried
+                    : obligation.OriginalAmount;
+                return new StabilityIouEntry(
+                    obligation.TransactionId,
+                    StabilityIouPlanner.CycleKey(year, monthIndex),
+                    obligation.OriginalAmount,
+                    remainingAtStart,
                     obligation.RemainingAmount,
-                    repaidByObligation.GetValueOrDefault(obligation.TransactionId),
-                    obligation.RepaymentCycles,
-                    obligation.OriginalAmount);
+                    obligation.RepaymentCycles);
             })
+            .Where(entry => entry.Remaining > 0m || (!replay.ReachedTargetThisRun && entry.RemainingAtStart > 0m))
             .ToList();
     }
 
-    internal static bool CarriesIntoNextCycle(ReloadObligation obligation, int year, int monthIndex, int cycleDay)
-    {
-        if (obligation.RemainingAmount > 0m) return true;
-        if (!obligation.PaidInFull || obligation.Date is not { } date) return false;
-        var (originYear, originMonth) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(date, cycleDay);
-        var elapsed = (year - originYear) * 12 + monthIndex - originMonth;
-        return elapsed < (obligation.RepaymentCycles ?? FinancialConstants.StabilityRecoveryCycles);
-    }
+    /// <summary>Only withdrawals that still owe money carry into the next cycle's snapshot.</summary>
+    internal static bool CarriesIntoNextCycle(ReloadObligation obligation) => obligation.RemainingAmount > 0m;
 
-    private sealed record CycleReplay(int Year, int MonthIndex, decimal CurrentBalance, decimal Target, ReloadState Replay);
+    private sealed record CycleReplay(int Year, int MonthIndex, decimal CurrentBalance, decimal Target, ReloadState Opening, ReloadState Replay);
 
     // The fund's balance and reload queue through the cycle containing `date`, replayed from the
     // previous cycle's snapshot. `excludeTransactionId` drops that transaction and its generated
@@ -147,11 +147,7 @@ public partial class StabilityRecoveryService
             openingReload,
             openingStability,
             StabilityPlanRevisionService.PointsForCycle(planRevisions, start, end, _financialClock),
-            StabilityReloadLedger.DescribeAll(
-                cycleTxs,
-                transaction => StabilityPlanRevisionService.At(
-                    planRevisions,
-                    transaction.PostedAt).StabilityAlloc));
+            StabilityReloadLedger.DescribeAll(cycleTxs));
 
         return new CycleReplay(
             year,
@@ -160,6 +156,7 @@ public partial class StabilityRecoveryService
             StabilityPlanRevisionService.At(
                 planRevisions,
                 _financialClock.UtcAtStartOfDay(date.AddDays(1)).AddTicks(-1)).TargetStabilityFund,
+            openingReload,
             replay);
     }
 
@@ -196,7 +193,7 @@ public partial class StabilityRecoveryService
             .AsNoTracking()
             .Where(goal => goal.Status == SavingsGoalStatus.Active)
             .ToListAsync(cancellationToken);
-        var cycleKey = StabilityRecoveryPlanner.CycleKey(currentYear, currentMonth);
+        var cycleKey = StabilityIouPlanner.CycleKey(currentYear, currentMonth);
 
         return active
             .GroupBy(goal => goal.FundingBucket, StringComparer.Ordinal)
@@ -239,11 +236,5 @@ public partial class StabilityRecoveryService
         }
         draws[largest] = draws[largest] with { Share = draws[largest].Share + (1m - draws.Sum(draw => draw.Share)) };
         return draws;
-    }
-
-    private static bool IsIncome(Transaction transaction)
-    {
-        return string.Equals(transaction.LedgerCategory, "Income", StringComparison.OrdinalIgnoreCase)
-            || transaction.LedgerCategory.StartsWith("IncomeSplit:", StringComparison.OrdinalIgnoreCase);
     }
 }

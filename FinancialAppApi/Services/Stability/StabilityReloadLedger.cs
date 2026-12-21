@@ -47,12 +47,14 @@ public sealed record ReloadState(
     // put-back in the same movement. Lets the client say a plan ended because the fund is full, not
     // because the money went back. Transient like the map above and never cached: a cycle replays
     // from its own opening snapshot, so this is always "dropped in this cycle".
-    decimal ClearedAtTarget = 0m);
+    decimal ClearedAtTarget = 0m,
+    // The fund reached its target at least once this run, which settled every withdrawal owed
+    // before then -- including ones already put back in full, which ClearedAtTarget cannot show.
+    bool ReachedTargetThisRun = false);
 
 /// <summary>
-/// Replays the user's explicit emergency-fund reload choices. Balance movement and reload intent
-/// are deliberately separate: an ordinary salary share is money into Stability, but it is not a
-/// promise to replace a marked withdrawal. Plan points are processed chronologically, so a later
+/// Replays the user's emergency-fund IOU: marked withdrawals join a FIFO queue and every
+/// non-adjustment inflow (salary share included) repays it oldest first. Plan points are processed chronologically, so a later
 /// target change cannot reopen an obligation cleared under the target that was previously active.
 /// </summary>
 public static class StabilityReloadLedger
@@ -116,6 +118,7 @@ public static class StabilityReloadLedger
         var repaidThisRun = 0m;
         var repaidByObligationThisRun = new Dictionary<string, decimal>(StringComparer.Ordinal);
         var clearedAtTarget = 0m;
+        var reachedTarget = false;
         var points = planPoints
             .OrderBy(point => Normalize(point.EffectiveAt))
             .ToList();
@@ -131,6 +134,7 @@ public static class StabilityReloadLedger
 
         void ClearAtTarget()
         {
+            reachedTarget = true;
             clearedAtTarget += Outstanding();
             foreach (var entry in queue)
             {
@@ -283,55 +287,32 @@ public static class StabilityReloadLedger
             openMarkedTotal,
             openRepaidTotal,
             repaidByObligationThisRun,
-            clearedAtTarget);
+            clearedAtTarget,
+            reachedTarget);
     }
 
     /// <summary>Describes one raw transaction when it is already a logical Stability movement.</summary>
-    public static ReloadMovement? Describe(Transaction transaction, decimal stabilityAlloc)
+    public static ReloadMovement? Describe(Transaction transaction)
     {
         var change = CategoryAttributionService.GetCategoryAmount(transaction, "Stability");
-        if (change == 0m) return null;
-
-        return DescribeCore(
-            transaction,
-            change,
-            IsIncome(transaction) ? Math.Max(0m, transaction.Amount * stabilityAlloc) : 0m,
-            IsIncome(transaction) ? transaction.StabilityRecoveryTopUpAmount : null);
+        return change == 0m ? null : DescribeCore(transaction, change);
     }
 
     public static bool CanCarryReloadStatus(Transaction transaction) =>
-        !transaction.IsAccountBalanceAdjustment && Describe(transaction, 0m) is { Change: < 0m };
+        !transaction.IsAccountBalanceAdjustment && Describe(transaction) is { Change: < 0m };
 
     /// <summary>
     /// Describes the generated Stability child together with its income parent. The parent is the
     /// logical salary movement; the child is only how the persisted balance is materialized.
     /// </summary>
-    public static ReloadMovement? DescribeIncomeSplit(
-        Transaction parent,
-        decimal stabilityAlloc,
-        decimal stabilityChange)
-    {
-        if (stabilityChange == 0m) return null;
-        return DescribeCore(
-            parent,
-            stabilityChange,
-            Math.Max(0m, parent.Amount * stabilityAlloc),
-            parent.StabilityRecoveryTopUpAmount);
-    }
-
-    public static IReadOnlyList<ReloadMovement> DescribeAll(
-        IEnumerable<Transaction> transactions,
-        decimal stabilityAlloc) =>
-        DescribeAll(transactions, _ => stabilityAlloc);
+    public static ReloadMovement? DescribeIncomeSplit(Transaction parent, decimal stabilityChange) =>
+        stabilityChange == 0m ? null : DescribeCore(parent, stabilityChange);
 
     /// <summary>
-    /// Describes a cycle's logical movements, omitting generated income children so an ordinary
-    /// salary is not replayed twice. Allocation is resolved per parent transaction from the plan
-    /// revision that was active when it was posted.
+    /// Describes a cycle's logical movements, omitting generated income children so a salary is not
+    /// replayed twice.
     /// </summary>
-    public static IReadOnlyList<ReloadMovement> DescribeAll(
-        IEnumerable<Transaction> transactions,
-        Func<Transaction, decimal> stabilityAllocation)
+    public static IReadOnlyList<ReloadMovement> DescribeAll(IEnumerable<Transaction> transactions)
     {
         var ordered = transactions
             .OrderBy(transaction => transaction.Date)
@@ -347,17 +328,12 @@ public static class StabilityReloadLedger
         {
             if (transaction.Id.Contains("-split-", StringComparison.Ordinal)) continue;
 
-            ReloadMovement? movement;
-            if (IsIncome(transaction)
-                && stabilityChildren.TryGetValue(transaction.Id, out var stabilityChild))
-            {
-                var change = CategoryAttributionService.GetCategoryAmount(stabilityChild, "Stability");
-                movement = DescribeIncomeSplit(transaction, stabilityAllocation(transaction), change);
-            }
-            else
-            {
-                movement = Describe(transaction, stabilityAllocation(transaction));
-            }
+            var movement = IsIncome(transaction)
+                && stabilityChildren.TryGetValue(transaction.Id, out var stabilityChild)
+                    ? DescribeIncomeSplit(
+                        transaction,
+                        CategoryAttributionService.GetCategoryAmount(stabilityChild, "Stability"))
+                    : Describe(transaction);
 
             if (movement.HasValue) movements.Add(movement.Value);
         }
@@ -365,19 +341,13 @@ public static class StabilityReloadLedger
         return movements;
     }
 
-    private static ReloadMovement DescribeCore(
-        Transaction transaction,
-        decimal change,
-        decimal normalSalaryShare,
-        decimal? storedRepayment)
+    private static ReloadMovement DescribeCore(Transaction transaction, decimal change)
     {
-        // Whole cents, like the client replay: a legacy salary's inferred repayment is a difference
-        // against a six-place share, and a sub-cent remainder cannot round-trip through the
-        // numeric(18,2) cycle cache, which then disagrees with its own obligation detail.
+        // Every non-adjustment inflow puts money back: the salary share, an accepted top-up and a
+        // transfer in all count. Whole cents, like the client replay, so the figure round-trips
+        // through the numeric(18,2) cycle cache.
         var repayment = !transaction.IsAccountBalanceAdjustment && change > 0m
-            ? Math.Round(storedRepayment.HasValue
-                ? Math.Max(0m, storedRepayment.Value)
-                : Math.Max(0m, change - normalSalaryShare), 2, MidpointRounding.AwayFromZero)
+            ? Math.Round(change, 2, MidpointRounding.AwayFromZero)
             : 0m;
         var marked = !transaction.IsAccountBalanceAdjustment && change < 0m
             && !string.Equals(

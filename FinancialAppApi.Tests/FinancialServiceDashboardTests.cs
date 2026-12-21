@@ -1146,7 +1146,8 @@ public class FinancialServiceDashboardTests
         var recovery = response.GetType().GetProperty("stabilityRecovery")!.GetValue(response)!;
         Assert.True((bool)recovery.GetType().GetProperty("IsActive")!.GetValue(recovery)!);
         Assert.Equal(900m, GetAmount(recovery, "OutstandingShortfall"));
-        Assert.Equal("2026-06", recovery.GetType().GetProperty("LastDrawdownCycleKey")!.GetValue(recovery));
+        Assert.Equal(300m, GetAmount(recovery, "PaymentThisCycle"));
+        Assert.Equal("due", recovery.GetType().GetProperty("Status")!.GetValue(recovery));
     }
 
     [Fact]

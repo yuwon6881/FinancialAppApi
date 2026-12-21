@@ -16,7 +16,7 @@ public class StabilityRecoveryServiceTests
     private const int CycleDay = 1;
 
     [Fact]
-    public async Task BuildAsync_PreservesPooledCreditForAWithdrawalRepaidBeforeItsTermEnds()
+    public async Task BuildAsync_PayingOffAWithdrawalDropsItsShareWithoutLendingCredit()
     {
         await using var context = NewContext();
         var setting = SeedSetting(context, 10000m);
@@ -28,11 +28,16 @@ public class StabilityRecoveryServiceTests
 
         var march = await Build(context, setting, 2026, 3, 2700m, 2700m);
         Assert.Equal(300m, Money(march.OutstandingShortfall));
-        Assert.Equal(0m, Money(march.RequiredThisCycle));
-        Assert.Contains(march.OpeningObligations, item => item.TransactionId == "older" && Money(item.RemainingAmount) == 0m);
+        // The older withdrawal is back in full, so only the newer one's 100 share is asked for.
+        Assert.Equal(100m, Money(march.PaymentThisCycle));
+        Assert.Equal(100m, Money(march.DueThisCycle));
+        Assert.DoesNotContain(march.OpeningObligations, item => item.TransactionId == "older");
+        Assert.Equal(["newer"], march.Withdrawals.Select(item => item.TransactionId));
 
+        // Nothing went back in March, and the missed payment is not added to April's.
         var april = await Build(context, setting, 2026, 4, 2700m, 2700m);
-        Assert.Equal(50m, Money(april.RequiredThisCycle));
+        Assert.Equal(100m, Money(april.PaymentThisCycle));
+        Assert.Equal(3, april.EstimatedCyclesLeft);
     }
 
     [Fact]
@@ -59,21 +64,21 @@ public class StabilityRecoveryServiceTests
             currentRepayment);
 
         Assert.Equal(800m, Money(recovery.OutstandingShortfall));
-        // June's early 300 already covered its first installment. July's plan has yet to start.
-        Assert.Equal(0m, Money(recovery.RequiredThisCycle));
-        Assert.Equal(100m, Money(recovery.ToppedUpThisCycle));
-        Assert.Equal(0m, Money(recovery.OutstandingThisCycle));
-        Assert.Equal(["2026-06", "2026-07"], recovery.RecoveryCohorts.Select(cohort => cohort.OriginCycleKey));
-        Assert.Equal([3, 3], recovery.RecoveryCohorts.Select(cohort => cohort.CyclesRemaining));
-        Assert.Equal([false, true], recovery.RecoveryCohorts.Select(cohort => cohort.IsDeferred));
-        Assert.Equal(
-            [0m, 0m],
-            recovery.RecoveryCohorts.Select(cohort => Money(cohort.RequiredThisCycle)));
+        // June's withdrawal asks its 300 share; July's waits for next cycle. Money put back early in
+        // June shortened June's withdrawal rather than banking credit.
+        Assert.Equal(300m, Money(recovery.PaymentThisCycle));
+        Assert.Equal(100m, Money(recovery.PutBackThisCycle));
+        Assert.Equal(200m, Money(recovery.DueThisCycle));
+        Assert.Equal(StabilityIouStatus.Due, recovery.Status);
+        Assert.Equal(["2026-06", "2026-07"], recovery.Withdrawals.Select(item => item.OriginCycleKey));
+        Assert.Equal([500m, 300m], recovery.Withdrawals.Select(item => Money(item.RemainingAmount)));
+        Assert.Equal([300m, 100m], recovery.Withdrawals.Select(item => Money(item.Share)));
+        Assert.Equal(400m, Money(recovery.PaymentNextCycle));
         Assert.False(recovery.IsDeferred);
     }
 
     [Fact]
-    public async Task BuildAsync_CarriesUnpaidInstallmentAcrossTheYearAndAddsOverlappingPlan()
+    public async Task BuildAsync_DoesNotCarryAMissedPaymentAcrossTheYear()
     {
         await using var context = NewContext();
         var setting = SeedSetting(context, target: 10000m);
@@ -88,11 +93,11 @@ public class StabilityRecoveryServiceTests
 
         var recovery = await Build(context, setting, 2027, 1, 2640m, 2665m, currentRepayment);
 
-        Assert.Equal([160m, 50m], recovery.RecoveryCohorts.Select(cohort => Money(cohort.RequiredThisCycle)));
-        Assert.Equal(210m, Money(recovery.RequiredThisCycle));
-        // The unpaid 60 of December's installment rides along with January's own 100 and the new plan's 50.
-        Assert.Equal(60m, Money(recovery.CarriedThisCycle));
-        Assert.Equal(185m, Money(recovery.OutstandingThisCycle));
+        // December paid 40 of its 100; the missing 60 is not added to January. January asks each open
+        // withdrawal's share: 100 for November's and 50 for December's.
+        Assert.Equal(150m, Money(recovery.PaymentThisCycle));
+        Assert.Equal(25m, Money(recovery.PutBackThisCycle));
+        Assert.Equal(125m, Money(recovery.DueThisCycle));
         Assert.Equal(335m, Money(recovery.OutstandingShortfall));
     }
 
@@ -124,12 +129,12 @@ public class StabilityRecoveryServiceTests
 
         Assert.True(recovery.IsActive);
         Assert.Equal(900m, Money(recovery.OutstandingShortfall));
-        Assert.Equal("2026-06", recovery.LastDrawdownCycleKey);
         Assert.Equal(900m, Money(recovery.MarkedTotal));
-        // The cycle after the spending cycle is the plan's first instalment, so all three are still
-        // ahead and this one asks for a third.
-        Assert.Equal(3, recovery.CyclesRemaining);
-        Assert.Equal(300m, Money(recovery.RequiredThisCycle));
+        // The cycle after the spending cycle is the first payment: a third of 900.
+        Assert.Equal(300m, Money(recovery.PaymentThisCycle));
+        Assert.Equal(300m, Money(recovery.DueThisCycle));
+        Assert.Equal(3, recovery.EstimatedCyclesLeft);
+        Assert.Equal("2026-09", recovery.EstimatedClearCycleKey);
         Assert.False(recovery.IsDeferred);
     }
 
@@ -186,7 +191,7 @@ public class StabilityRecoveryServiceTests
             Money(recovery.OutstandingShortfall),
             Money(recovery.MarkedTotal) - Money(recovery.RepaidTotal));
         // What went back during the cycle is a separate figure and still counts the whole 520.
-        Assert.Equal(520m, Money(recovery.ToppedUpThisCycle));
+        Assert.Equal(520m, Money(recovery.PutBackThisCycle));
         // The jump lands on the oldest row that still owes, which is the only row the figures cover.
         Assert.Equal("2026-08-09", recovery.RecoveryFromDate);
         Assert.NotNull(opening);
@@ -208,12 +213,12 @@ public class StabilityRecoveryServiceTests
 
         var recovery = await Build(context, setting, 2026, 7, opening: 2000m, current: 1500m, thisCycle);
 
-        Assert.Equal("2026-07", recovery.LastDrawdownCycleKey);
-        Assert.Equal(3, recovery.CyclesRemaining);
         Assert.Equal(500m, Money(recovery.OutstandingShortfall));
         Assert.True(recovery.IsDeferred);
-        Assert.Equal(0m, Money(recovery.RequiredThisCycle));
-        Assert.Equal(0m, Money(recovery.OutstandingThisCycle));
+        Assert.Equal(StabilityIouStatus.Deferred, recovery.Status);
+        Assert.Equal(0m, Money(recovery.PaymentThisCycle));
+        Assert.Equal(0m, Money(recovery.DueThisCycle));
+        Assert.Equal(166.67m, Money(recovery.PaymentNextCycle));
         Assert.True(recovery.IsActive);
     }
 
@@ -354,10 +359,8 @@ public class StabilityRecoveryServiceTests
         Assert.Equal(100m, Money(recovery.RepaidTotal));
         Assert.Equal(200m, Money(recovery.OutstandingShortfall));
         Assert.Equal("2027-01-04", recovery.RecoveryFromDate);
-        // The pace anchors on what is still owed, so a settled June drawdown cannot report the
-        // recovery as overdue seven cycles later.
-        Assert.Equal("2027-01", recovery.LastDrawdownCycleKey);
-        Assert.False(recovery.IsOverdue);
+        // June's share was due this cycle and the repayment covered it; January's starts next cycle.
+        Assert.Equal(StabilityIouStatus.Covered, recovery.Status);
     }
 
     /// <summary>
@@ -440,7 +443,7 @@ public class StabilityRecoveryServiceTests
         Assert.Equal(200m, Money(recovery.RepaidTotal));
         Assert.Equal(300m, Money(recovery.OutstandingShortfall));
         Assert.Equal("2026-06-04", recovery.RecoveryFromDate);
-        Assert.Equal("2026-06", recovery.LastDrawdownCycleKey);
+        Assert.Equal("2026-06", Assert.Single(recovery.Withdrawals).OriginCycleKey);
     }
 
     /// <summary>
@@ -487,7 +490,7 @@ public class StabilityRecoveryServiceTests
         var recovery = await Build(context, setting, 2026, 7, opening: 2000m, current: 2300m, topUp);
 
         Assert.False(recovery.IsActive);
-        Assert.Null(recovery.LastDrawdownCycleKey);
+        Assert.Empty(recovery.Withdrawals);
     }
 
     /// <summary>
@@ -534,10 +537,10 @@ public class StabilityRecoveryServiceTests
 
         var recovery = await Build(context, setting, 2026, 7, opening: 700m, current: 700m);
 
-        var cohort = Assert.Single(recovery.RecoveryCohorts);
-        Assert.Equal("2026-06", cohort.OriginCycleKey);
-        Assert.Equal(3, cohort.CyclesRemaining);
-        Assert.Equal(100m, Money(cohort.RequiredThisCycle));
+        var withdrawal = Assert.Single(recovery.Withdrawals);
+        Assert.Equal("2026-06", withdrawal.OriginCycleKey);
+        Assert.Equal(3, withdrawal.RepaymentCycles);
+        Assert.Equal(100m, Money(recovery.PaymentThisCycle));
         var rebuiltJune = await context.CycleBalances.SingleAsync(
             balance => balance.Year == 2026 && balance.MonthIndex == 6);
         Assert.False(string.IsNullOrWhiteSpace(rebuiltJune.StabilityReloadObligations));
@@ -558,8 +561,9 @@ public class StabilityRecoveryServiceTests
         var recovery = await Build(context, setting, 2026, 7, opening: 760m, current: 760m);
 
         Assert.Equal(24, Assert.Single(recovery.OpeningObligations).RepaymentCycles);
-        Assert.Equal(24, Assert.Single(recovery.RecoveryCohorts).CyclesRemaining);
-        Assert.Equal(10m, Money(recovery.RequiredThisCycle));
+        Assert.Equal(24, Assert.Single(recovery.Withdrawals).RepaymentCycles);
+        Assert.Equal(10m, Money(recovery.PaymentThisCycle));
+        Assert.Equal(24, recovery.EstimatedCyclesLeft);
     }
 
     [Fact]
@@ -861,11 +865,11 @@ public class StabilityRecoveryServiceTests
         var recovery = await Build(context, setting, 2026, 7, opening: 5000m, current: 5000m);
 
         Assert.False(recovery.IsActive);
-        Assert.Null(recovery.LastDrawdownCycleKey);
+        Assert.Equal(StabilityIouStatus.Clear, recovery.Status);
     }
 
     [Fact]
-    public async Task BuildAsync_OrdinarySalaryThatRestoresTheTargetCompletesACarriedObligation()
+    public async Task BuildAsync_OrdinarySalarySharePutsTheWithdrawalBack()
     {
         await using var context = NewContext();
         var setting = SeedSetting(context, target: 1000m);
@@ -898,9 +902,9 @@ public class StabilityRecoveryServiceTests
         Assert.Equal(0m, Money(recovery.MarkedTotal));
         Assert.Equal(0m, Money(recovery.RepaidTotal));
         Assert.Null(recovery.RecoveryFromDate);
-        // The plan ended because the fund is full, not because the money went back: say what no
-        // longer has to.
-        Assert.Equal(300m, Money(recovery.ClearedAtTargetThisCycle));
+        // The salary share itself put the 300 back, so nothing was left for the target to clear.
+        Assert.Equal(0m, Money(recovery.ClearedAtTargetThisCycle));
+        Assert.Equal(StabilityIouStatus.Clear, recovery.Status);
     }
 
     [Fact]

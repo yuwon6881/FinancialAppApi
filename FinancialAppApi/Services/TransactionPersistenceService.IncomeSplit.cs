@@ -154,8 +154,10 @@ public partial class TransactionPersistenceService
             ? Math.Max(0m, state.Target - state.CurrentBalance - normalStability)
             : decimal.MaxValue;
         var otherShare = shares.Essentials + shares.Growth + shares.Rewards;
+        // The salary's own Stability share already puts money back, so the top-up only covers what
+        // is still owed after it.
         var capacity = Math.Min(
-            state.OutstandingObligation,
+            Math.Max(0m, state.OutstandingObligation - normalStability),
             Math.Min(targetRoomAfterNormal, incomeAmount * otherShare));
         return Math.Floor(Math.Max(0m, capacity) * 100m) / 100m;
     }

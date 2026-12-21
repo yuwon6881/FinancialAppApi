@@ -96,7 +96,7 @@ public class DomainToolsTests
 
     // "If I took another RM200 from the emergency fund, how much do I repay next cycle?" was answered
     // as "everything owed plus 200", because the tool only gave the total. The schedule and the
-    // what-if now come from the recovery planner.
+    // what-if now come from the IOU planner.
     [Fact]
     public async Task BudgetPlan_GivesTheReloadScheduleAndAWithdrawalWhatIf()
     {
@@ -117,19 +117,22 @@ public class DomainToolsTests
 
         Assert.Equal(400m, data.GetProperty("stabilityFund").GetProperty("owedBackFromDrawdowns").GetDecimal());
         var plan = data.GetProperty("reloadPlan");
-        // August's 300 is in its first repayment cycle; September's 100 has not opened yet.
+        // August's 300 asks its 100 share; September's 100 adds 33.34 from next cycle.
         Assert.Equal(100m, plan.GetProperty("currentCycle").GetProperty("dueThisCycle").GetDecimal());
-        var cohorts = plan.GetProperty("byWithdrawalCycle").EnumerateArray().ToList();
-        Assert.Equal(["2026-08", "2026-09"], cohorts.Select(cohort => cohort.GetProperty("tookOutInCycle").GetString()));
-        Assert.True(cohorts[1].GetProperty("startsNextCycle").GetBoolean());
-        Assert.Equal([133.34m, 133.33m, 33.33m], PutBacks(plan.GetProperty("upcoming")));
-        Assert.Equal("2026-10-25", plan.GetProperty("upcoming")[0].GetProperty("cycle").GetProperty("from").GetString());
+        Assert.Equal(133.34m, plan.GetProperty("paymentNextCycle").GetDecimal());
+        var withdrawals = plan.GetProperty("withdrawals").EnumerateArray().ToList();
+        Assert.Equal(["2026-08", "2026-09"], withdrawals.Select(item => item.GetProperty("tookOutInCycle").GetString()));
+        Assert.Equal([100m, 33.34m], withdrawals.Select(item => item.GetProperty("perCycle").GetDecimal()));
+        // Oldest first: the payment finishes August's withdrawal before September's, and a paid-off
+        // withdrawal's share drops out.
+        Assert.Equal([100m, 133.34m, 100m, 33.34m, 33.32m], PutBacks(plan.GetProperty("upcoming")));
+        Assert.Equal("2026-09-25", plan.GetProperty("upcoming")[0].GetProperty("cycle").GetProperty("from").GetString());
 
         var whatIf = data.GetProperty("whatIf");
         Assert.True(whatIf.GetProperty("createsObligation").GetBoolean());
         Assert.Equal(100m, whatIf.GetProperty("dueThisCycle").GetDecimal());
-        Assert.Equal([200.01m, 200m, 99.99m], PutBacks(whatIf.GetProperty("upcoming")));
-        Assert.Equal(66.67m, whatIf.GetProperty("upcoming")[0].GetProperty("changeFromCurrentPlan").GetDecimal());
+        Assert.Equal([100m, 200.01m, 100.01m, 66.67m, 66.67m, 66.64m], PutBacks(whatIf.GetProperty("upcoming")));
+        Assert.Equal(66.67m, whatIf.GetProperty("upcoming")[1].GetProperty("changeFromCurrentPlan").GetDecimal());
 
         var hidden = Parse(await RunAsync(NewExecutor(tool), NewContext(sensitive: true), "get_budget_plan", """{"extraWithdrawal":200}""")).GetProperty("data");
         Assert.False(hidden.TryGetProperty("reloadPlan", out _));

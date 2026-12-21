@@ -30,46 +30,42 @@ public class StabilityReloadLedgerTests
     }
 
     [Fact]
-    public void Describe_OrdinarySalaryShareRepaysNothing()
+    public void Describe_OrdinarySalaryShareRepaysInFull()
     {
         var movement = StabilityReloadLedger.Describe(
-            Transaction("salary", "IncomeSplit:50,25,15,10", 1000m),
-            stabilityAlloc: 0.15m);
+            Transaction("salary", "IncomeSplit:50,25,15,10", 1000m));
 
         Assert.NotNull(movement);
         Assert.Equal(150m, movement.Value.Change);
-        Assert.Equal(0m, movement.Value.Repayment);
+        Assert.Equal(150m, movement.Value.Repayment);
     }
 
     [Fact]
-    public void Describe_ExplicitTopUpRepaysTheAmountAboveTheNormalShare()
+    public void Describe_SalaryWithTopUpRepaysTheWholeInflow()
     {
         var movement = StabilityReloadLedger.Describe(
-            Transaction("salary", "IncomeSplit:50,25,24,1", 1000m),
-            stabilityAlloc: 0.15m);
+            Transaction("salary", "IncomeSplit:50,25,24,1", 1000m));
 
         Assert.NotNull(movement);
         Assert.Equal(240m, movement.Value.Change);
-        Assert.Equal(90m, movement.Value.Repayment);
+        Assert.Equal(240m, movement.Value.Repayment);
     }
 
     [Fact]
-    public void Describe_UsesStoredSalaryTopUpForHistoricalRows()
+    public void Describe_StoredTopUpDoesNotNarrowTheRepayment()
     {
         var movement = StabilityReloadLedger.Describe(
-            Transaction("salary", "IncomeSplit:50,25,24,1", 1000m, stabilityRecoveryTopUp: 30m),
-            stabilityAlloc: 0.15m);
+            Transaction("salary", "IncomeSplit:50,25,24,1", 1000m, stabilityRecoveryTopUp: 30m));
 
         Assert.NotNull(movement);
-        Assert.Equal(30m, movement.Value.Repayment);
+        Assert.Equal(240m, movement.Value.Repayment);
     }
 
     [Fact]
     public void Describe_TransferIntoStabilityRepaysTheObligation()
     {
         var movement = StabilityReloadLedger.Describe(
-            Transaction("transfer", "Transfer:Rewards->Stability", 300m),
-            stabilityAlloc: 0.15m);
+            Transaction("transfer", "Transfer:Rewards->Stability", 300m));
 
         Assert.Equal(300m, movement!.Value.Repayment);
     }
@@ -78,8 +74,7 @@ public class StabilityReloadLedgerTests
     public void Describe_PositiveStabilityAdjustmentRepaysTheObligation()
     {
         var movement = StabilityReloadLedger.Describe(
-            Transaction("adjustment", "Stability", 125m),
-            stabilityAlloc: 0.15m);
+            Transaction("adjustment", "Stability", 125m));
 
         Assert.Equal(125m, movement!.Value.Repayment);
     }
@@ -88,8 +83,7 @@ public class StabilityReloadLedgerTests
     public void Describe_AccountBalanceCorrectionMovesMoneyWithoutPutBackLifecycle()
     {
         var movement = StabilityReloadLedger.Describe(
-            Transaction("balance-correction", "Stability", 125m, isAccountBalanceAdjustment: true),
-            stabilityAlloc: 0.15m);
+            Transaction("balance-correction", "Stability", 125m, isAccountBalanceAdjustment: true));
 
         Assert.NotNull(movement);
         Assert.Equal(125m, movement.Value.Change);
@@ -490,23 +484,23 @@ public class StabilityReloadLedgerTests
     }
 
     [Fact]
-    public void Describe_LegacySalaryRepaymentIsWholeCents()
+    public void Describe_SalaryRepaymentIsWholeCents()
     {
-        // 100.01 at 25% leaves a 0.0075 remainder over the normal share. A sub-cent repayment
+        // The repayment is the Stability child in whole cents. A sub-cent repayment
         // cannot round-trip through the numeric(18,2) cache column, and the mismatch with the
         // cached obligation detail made every later dashboard rebuild throw.
         var salary = Transaction("salary", "Income", 100.01m);
         var child = Transaction("salary-split-Stability", "Transfer:Income->Stability", 25.01m);
 
-        var movement = Assert.Single(StabilityReloadLedger.DescribeAll([salary, child], 0.25m));
+        var movement = Assert.Single(StabilityReloadLedger.DescribeAll([salary, child]));
 
         Assert.Equal(25.01m, movement.Change);
-        Assert.Equal(0.01m, movement.Repayment);
+        Assert.Equal(25.01m, movement.Repayment);
         var state = StabilityReloadLedger.Replay(
             new ReloadState(300m, new DateOnly(2026, 6, 1), 0m, 0m,
                 [new ReloadObligation("old", 300m, 300m, new DateOnly(2026, 6, 1), 3)]),
             0m, 10000m, [movement]);
-        Assert.Equal(299.99m, state.Outstanding);
+        Assert.Equal(274.99m, state.Outstanding);
         Assert.Equal(Math.Round(state.Outstanding, 2), state.Outstanding);
     }
 
