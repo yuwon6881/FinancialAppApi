@@ -168,7 +168,7 @@ public static class SavingsGoalPacing
     }
 
     /// <summary>
-    /// Money in the Rewards pool that no goal or pending Rewards bill has claimed. Floored at zero
+    /// Money in a funding bucket that no goal or pending bill in that bucket has claimed. Floored at zero
     /// so a balance that has dropped below the outstanding claims (a correction, a refund reversal)
     /// reports "nothing free" rather than a negative amount.
     /// </summary>

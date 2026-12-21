@@ -93,6 +93,7 @@ public partial class AiAssistantService
         "openDashboard",
         "openRecurring",
         "openWishlist",
+        "openEmergencyFund",
         "openReports",
         "openInvestments",
         "openAddLedgerDraft",

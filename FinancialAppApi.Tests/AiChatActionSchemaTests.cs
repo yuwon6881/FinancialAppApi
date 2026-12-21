@@ -94,4 +94,57 @@ public class AiChatActionSchemaTests
 
         Assert.Equal(["Once", "Daily"], modes);
     }
+
+    [Fact]
+    public void ChatSchema_AllowsAllFourFundingBucketsAndPlanNavigation()
+    {
+        var root = ChatSchemaRoot();
+        var declared = root
+            .GetProperty("properties").GetProperty("actions")
+            .GetProperty("items").GetProperty("properties").GetProperty("type")
+            .GetProperty("enum")
+            .EnumerateArray()
+            .Select(value => value.GetString()!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Assert.Contains("openEmergencyFund", declared);
+
+        var props = ActionPayloadProperties(root);
+        var expectedBuckets = new[] { "Essentials", "Growth", "Stability", "Rewards" };
+
+        var topLevelBuckets = props.GetProperty("fundingBucket").GetProperty("enum")
+            .EnumerateArray().Select(value => value.GetString()).ToArray();
+        Assert.Equal(expectedBuckets, topLevelBuckets);
+
+        var changeBuckets = props.GetProperty("changes").GetProperty("properties")
+            .GetProperty("fundingBucket").GetProperty("enum")
+            .EnumerateArray().Select(value => value.GetString()).ToArray();
+        Assert.Equal(expectedBuckets, changeBuckets);
+
+        var sections = props.GetProperty("section").GetProperty("enum")
+            .EnumerateArray().Select(value => value.GetString()).ToList();
+        Assert.Equal(["commitments", "rewards"], sections);
+    }
+
+    [Fact]
+    public void IsActionSafe_ValidatesOpenEmergencyFundAndOpenWishlistSection()
+    {
+        var context = new AiAssistantService.AiContext(
+            SensitiveMode: false,
+            Categories: ["Food"],
+            LedgerCategories: ["Essentials", "Growth", "Stability", "Rewards", "Income"],
+            RecentTransactions: [],
+            RecurringPayments: [],
+            WishlistItems: [],
+            SavingsGoalIds: new HashSet<string>(),
+            LedgerAccountContext: null);
+
+        Assert.True(AiAssistantService.IsActionSafe("openEmergencyFund", [], context));
+        Assert.False(AiAssistantService.IsActionSafe("openEmergencyFund", new() { ["extra"] = "x" }, context));
+
+        Assert.True(AiAssistantService.IsActionSafe("openWishlist", new() { ["section"] = "rewards" }, context));
+        Assert.True(AiAssistantService.IsActionSafe("openWishlist", new() { ["section"] = "commitments" }, context));
+        Assert.False(AiAssistantService.IsActionSafe("openWishlist", new() { ["section"] = "other" }, context));
+        Assert.True(AiAssistantService.IsActionSafe("openWishlist", new() { ["savingsGoalId"] = 7 }, context));
+    }
 }

@@ -62,7 +62,7 @@ public sealed record SavingsGoalPoolSummary(
 }
 
 /// <summary>
-/// Owns dated savings commitments funded from the Rewards pool.
+/// Owns dated savings commitments funded from any of the four funding buckets (Essentials, Growth, Stability, or Rewards).
 ///
 /// Two rules hold everything together:
     /// 1. Earmarks are bookkeeping on money that already exists. Completing a goal consumes its

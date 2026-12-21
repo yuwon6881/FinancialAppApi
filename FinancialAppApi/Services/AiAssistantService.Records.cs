@@ -35,7 +35,7 @@ public partial class AiAssistantService
 
     // What action validation may rely on: the user's categories and the records a tool surfaced
     // this turn, re-read from the database. A record absent here cannot be targeted.
-    private sealed record AiContext(
+    internal sealed record AiContext(
         bool SensitiveMode,
         IReadOnlyList<string> Categories,
         IReadOnlyList<string> LedgerCategories,

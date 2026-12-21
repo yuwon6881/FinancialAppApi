@@ -29,7 +29,7 @@ internal static class AiResponseSchemas
                 {
                     ["type"] = Str(enums:
                     [
-                        "openLedger", "openDashboard", "openRecurring", "openWishlist", "openReports", "openInvestments",
+                        "openLedger", "openDashboard", "openRecurring", "openWishlist", "openEmergencyFund", "openReports", "openInvestments",
                         "openAddLedgerDraft", "openAddRecurringDraft", "openAddWishlistDraft",
                         "openEditLedgerDraft", "openEditRecurringDraft", "openEditWishlistDraft",
                         "openAddSavingsGoalDraft", "openEditSavingsGoalDraft",
@@ -233,13 +233,14 @@ internal static class AiResponseSchemas
         ["endDate"] = Str(),
         // openReports opens one cycle's report; openLedger shows one cycle.
         ["cycleKey"] = Str("Cycle key in YYYY-MM format. openReports: the report to open. openLedger: show only that cycle."),
-        // Savings goal drafts, and openWishlist focused on one goal.
+        // Savings goal drafts, and openWishlist focused on one goal or section.
         ["savingsGoalId"] = Int(),
+        ["section"] = Str("Which Plan section to open for openWishlist: commitments or rewards.", enums: ["commitments", "rewards"]),
         ["targetAmount"] = Num("Positive target amount.", 0),
         ["targetDate"] = Str("Target date in YYYY-MM-DD format."),
         ["isRecurring"] = Bool(),
         ["recurrenceMonths"] = Int(),
-        ["fundingBucket"] = Str("Commitments are always funded from Rewards.", enums: ["Rewards"]),
+        ["fundingBucket"] = Str("Which bucket funds this commitment: Essentials, Growth, Stability, or Rewards.", enums: ["Essentials", "Growth", "Stability", "Rewards"]),
         ["changes"] = Obj(new Dictionary<string, object>
         {
             ["description"] = Str(), ["name"] = Str(), ["amount"] = Num(), ["price"] = Num(),
@@ -250,7 +251,7 @@ internal static class AiResponseSchemas
             ["priority"] = Str(), ["isActive"] = Bool(), ["startDate"] = Str(), ["endDate"] = Str(),
             ["targetAmount"] = Num(minimum: 0), ["targetDate"] = Str(),
             ["isRecurring"] = Bool(), ["recurrenceMonths"] = Int(),
-            ["fundingBucket"] = Str("Commitments are always funded from Rewards.", enums: ["Rewards"])
+            ["fundingBucket"] = Str("Which bucket funds this commitment: Essentials, Growth, Stability, or Rewards.", enums: ["Essentials", "Growth", "Stability", "Rewards"])
         })
     };
 

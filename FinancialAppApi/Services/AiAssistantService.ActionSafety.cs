@@ -84,7 +84,7 @@ public partial class AiAssistantService
 
     private static readonly HashSet<string> NavigationActionTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "openLedger", "openDashboard", "openRecurring", "openWishlist", "openReports", "openInvestments", "openLedgerExport"
+        "openLedger", "openDashboard", "openRecurring", "openWishlist", "openEmergencyFund", "openReports", "openInvestments", "openLedgerExport"
     };
 
     private static readonly HashSet<string> MutationActionTypes = new(StringComparer.OrdinalIgnoreCase)
