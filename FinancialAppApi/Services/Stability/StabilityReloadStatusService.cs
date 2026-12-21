@@ -184,8 +184,8 @@ public sealed class StabilityReloadStatusService
                 state, balance, StabilityPlanRevisionService.PointsForCycle(revisions, start, end, _clock),
                 StabilityReloadLedger.DescribeAll(items));
             balance += items.Sum(transaction => CategoryAttributionService.GetCategoryAmount(transaction, "Stability"));
-            // Paid schedules can carry forward across cycles. Record the same withdrawal once
-            // for Ledger status while leaving its schedule credit in the FIFO replay state.
+            // A withdrawal settled in this cycle is not carried into the next one, so remember it
+            // here for Ledger status.
             foreach (var obligation in (state.Obligations ?? []).Where(obligation => obligation.RemainingAmount <= 0m))
                 obligationsById[obligation.TransactionId] = obligation;
         }

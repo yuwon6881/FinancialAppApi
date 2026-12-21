@@ -39,30 +39,24 @@ public sealed record SavingsGoalFundingResult(
     decimal TotalGranted,
     decimal FreeToSpend,
     string? Message = null,
-    string? ActionId = null)
-{
-    public decimal RewardsFreeToSpend => FreeToSpend;
-}
+    string? ActionId = null);
 
 // OutstandingThisCycleTotal is what every active goal still needs this cycle.
 // Zero means there is nothing left to fund.
 /// <summary>
-/// The whole-pool picture the Rewards page renders: one balance, split into what goals have
-/// claimed and what is genuinely free. The balance is reduced first by pending Rewards bills,
-/// because those are already spoken for even though their ledger rows do not exist yet.
+/// One funding bucket's pool: its balance, split into what commitments have claimed and what is
+/// genuinely free. The balance is reduced first by the bucket's pending bills, because those are
+/// already spoken for even though their ledger rows do not exist yet.
 /// </summary>
 public sealed record SavingsGoalPoolSummary(
-    decimal RewardsBalance,
+    string FundingBucket,
+    decimal Balance,
     decimal TotalEarmarked,
     decimal Unassigned,
     decimal RequiredPerCycleTotal,
     decimal OutstandingThisCycleTotal,
     string CurrentCycleKey)
 {
-    // Kept as an alias because the Rewards pool is the long-standing API shape; Rewards is the only
-    // bucket an open commitment can draw on.
-    public string FundingBucket { get; init; } = SavingsGoalFundingBucket.Rewards;
-    public decimal Balance => RewardsBalance;
     internal decimal CoverageDeficit { get; init; }
     internal decimal UnfinishedRequiredPerCycle { get; init; }
 }
@@ -148,9 +142,6 @@ public partial class SavingsGoalService
             .ToList();
     }
 
-    public async Task<SavingsGoalPoolSummary> GetPoolSummaryAsync(CancellationToken cancellationToken = default)
-        => await GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards, cancellationToken);
-
     public async Task<SavingsGoalPoolSummary> GetPoolSummaryAsync(
         string fundingBucket,
         CancellationToken cancellationToken = default)
@@ -180,6 +171,7 @@ public partial class SavingsGoalService
         }
 
         return new SavingsGoalPoolSummary(
+            fundingBucket,
             availableBucket,
             totalEarmarked,
             SavingsGoalPacing.Unassigned(availableBucket, totalEarmarked),
@@ -187,7 +179,6 @@ public partial class SavingsGoalService
             outstandingThisCycleTotal,
             cycleKey)
         {
-            FundingBucket = fundingBucket,
             CoverageDeficit = Math.Max(0m, totalEarmarked + pendingBucket - bucketBalance),
             UnfinishedRequiredPerCycle = unfinishedRequiredPerCycle,
         };
@@ -221,9 +212,6 @@ public partial class SavingsGoalService
         goal.CycleFundedKey = null;
         goal.CycleFundedAmount = 0m;
         goal.EarmarkedAmount = Math.Max(0m, goal.EarmarkedAmount);
-        goal.FundingBucket = string.IsNullOrWhiteSpace(goal.FundingBucket)
-            ? SavingsGoalFundingBucket.Rewards
-            : goal.FundingBucket;
         goal.RecurrenceDayOfMonth = goal.IsRecurring ? goal.TargetDate.Day : null;
         goal.LastCompletionTransactionId = null;
 

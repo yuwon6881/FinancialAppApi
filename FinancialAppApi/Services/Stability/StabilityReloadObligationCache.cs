@@ -30,11 +30,11 @@ public static class StabilityReloadObligationCache
         string? Date,
         int? RepaymentCycles);
 
-    /// <summary>Returns null when no obligations or schedule credits carry forward.</summary>
+    /// <summary>Returns null when no withdrawal still owes money.</summary>
     public static string? Serialize(IReadOnlyList<ReloadObligation>? obligations)
     {
         var open = (obligations ?? [])
-            .Where(obligation => obligation.RemainingAmount > 0m || obligation.PaidInFull)
+            .Where(obligation => obligation.RemainingAmount > 0m)
             .Select(obligation => new CachedObligation(
                 obligation.TransactionId,
                 obligation.OriginalAmount,
@@ -67,21 +67,23 @@ public static class StabilityReloadObligationCache
         if (parsed.Any(obligation => string.IsNullOrEmpty(obligation.TransactionId)
                 || obligation.OriginalAmount < obligation.RemainingAmount
                 || obligation.OriginalAmount <= 0m || obligation.RemainingAmount < 0m
-                || (obligation.RemainingAmount == 0m && !DateOnly.TryParse(obligation.Date, out _)))
+)
             || parsed.Select(obligation => obligation.TransactionId)
                 .Distinct(StringComparer.Ordinal).Count() != parsed.Count)
         {
             return null;
         }
 
-        return parsed.Select(obligation => new ReloadObligation(
+        // Older rows also carried withdrawals already settled; they have nothing left to repay.
+        var open = parsed.Where(obligation => obligation.RemainingAmount > 0m)
+            .Select(obligation => new ReloadObligation(
                 obligation.TransactionId,
                 obligation.OriginalAmount,
                 obligation.RemainingAmount,
                 DateOnly.TryParse(obligation.Date, out var date) ? date : null,
-                obligation.RepaymentCycles,
-                PaidInFull: obligation.RemainingAmount == 0m))
+                obligation.RepaymentCycles))
             .ToList();
+        return open.Count == 0 ? null : open;
     }
 
     /// <summary>

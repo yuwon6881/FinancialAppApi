@@ -131,7 +131,7 @@ public static class StabilityIouPlanner
     }
 
     public static int Term(int? repaymentCycles) => Math.Clamp(
-        repaymentCycles ?? FinancialConstants.StabilityRecoveryCycles,
+        repaymentCycles ?? FinancialConstants.DefaultStabilityRepaymentCycles,
         1,
         FinancialConstants.MaxStabilityRepaymentCycles);
 

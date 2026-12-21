@@ -22,7 +22,7 @@ public partial class AiAssistantService
                 .Select(item => new { item.Price, item.IsPurchased })
                 .SingleOrDefaultAsync(cancellationToken);
             if (wishlistItem == null || wishlistItem.IsPurchased) return false;
-            var pool = await _savingsGoalService.GetPoolSummaryAsync(cancellationToken);
+            var pool = await _savingsGoalService.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards, cancellationToken);
             return pool.Unassigned >= wishlistItem.Price;
         }
         if (type.Equals("requestDeleteRecurring", StringComparison.OrdinalIgnoreCase))

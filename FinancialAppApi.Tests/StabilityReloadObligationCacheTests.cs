@@ -43,6 +43,17 @@ public class StabilityReloadObligationCacheTests
         Assert.Null(StabilityReloadObligationCache.Serialize(null));
     }
 
+    [Fact]
+    public void Deserialize_DropsSettledObligationsAnOlderRowStillCarries()
+    {
+        const string mixed = """[{"transactionId":"settled","originalAmount":100,"remainingAmount":0,"date":"2026-07-01"},{"transactionId":"owing","originalAmount":80,"remainingAmount":80,"date":"2026-07-02"}]""";
+        const string settledOnly = """[{"transactionId":"settled","originalAmount":100,"remainingAmount":0,"date":"2026-07-01"}]""";
+
+        Assert.Equal(["owing"], StabilityReloadObligationCache.Deserialize(mixed)!.Select(item => item.TransactionId));
+        // Nothing left owing is "no identities", never an empty list claiming nothing is owed.
+        Assert.Null(StabilityReloadObligationCache.Deserialize(settledOnly));
+    }
+
     /// <summary>
     /// Unreadable cached state must fall back to the aggregate rather than claim nothing is owed.
     /// </summary>

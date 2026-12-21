@@ -20,7 +20,7 @@ public partial class SavingsGoalService
     /// and tapping twice with nothing outstanding is a no-op.
     /// </summary>
     public async Task<SavingsGoalFundingResult> FundCurrentCycleAsync(
-        string fundingBucket = SavingsGoalFundingBucket.Rewards,
+        string? fundingBucket,
         CancellationToken cancellationToken = default)
     {
         if (!IsAllowedFundingBucket(fundingBucket))

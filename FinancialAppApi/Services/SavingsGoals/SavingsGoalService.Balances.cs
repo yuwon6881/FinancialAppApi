@@ -55,7 +55,7 @@ public partial class SavingsGoalService
     }
 
     private async Task<decimal> GetUnassignedAsync(
-        string fundingBucket = SavingsGoalFundingBucket.Rewards,
+        string fundingBucket,
         int? cycleDay = null,
         CancellationToken cancellationToken = default)
     {
@@ -181,7 +181,7 @@ public partial class SavingsGoalService
         return new DateTime(nextMonth.Year, nextMonth.Month, day);
     }
 
-    private static SavingsGoalResult ExceedsAvailable(decimal headroom, string fundingBucket = SavingsGoalFundingBucket.Rewards) =>
+    private static SavingsGoalResult ExceedsAvailable(decimal headroom, string fundingBucket) =>
         new(
             SavingsGoalMutationStatus.ExceedsAvailable,
             Message: $"That would claim more {fundingBucket.ToLowerInvariant()} money than you have. Only {headroom:0.00} is unassigned.");
@@ -223,7 +223,7 @@ public partial class SavingsGoalService
         return null;
     }
 
-    internal static bool IsAllowedFundingBucket(string? fundingBucket) =>
+    internal static bool IsAllowedFundingBucket([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? fundingBucket) =>
         fundingBucket is SavingsGoalFundingBucket.Essentials
             or SavingsGoalFundingBucket.Growth
             or SavingsGoalFundingBucket.Stability

@@ -22,7 +22,7 @@ public sealed class SharedPoolDoubleSpendTests
         await using (second)
         {
             var sharedLock = new KeyedMutationLock(TestHelpers.DefaultUserId);
-            var fundTask = CreateSavingsGoalService(first, sharedLock).FundCurrentCycleAsync();
+            var fundTask = CreateSavingsGoalService(first, sharedLock).FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
             var claimTask = CreateWishlistService(second, sharedLock).PurchaseWishlistItemAsync(
                 1,
                 accountId: TestHelpers.AccountIdFor("Rewards"));
@@ -51,7 +51,7 @@ public sealed class SharedPoolDoubleSpendTests
         await using (second)
         {
             var disabledLock = new NoOpMutationLock();
-            var fundTask = CreateSavingsGoalService(first, disabledLock).FundCurrentCycleAsync();
+            var fundTask = CreateSavingsGoalService(first, disabledLock).FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
             var claimTask = CreateWishlistService(second, disabledLock).PurchaseWishlistItemAsync(
                 1,
                 accountId: TestHelpers.AccountIdFor("Rewards"));

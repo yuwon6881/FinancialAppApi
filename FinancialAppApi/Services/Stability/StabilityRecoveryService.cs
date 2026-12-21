@@ -161,28 +161,28 @@ public partial class StabilityRecoveryService
                     row.Value.OldestDate,
                     row.Value.Obligations);
 
-        static bool HasCompleteCohortDetail(ReloadState opening) =>
+        static bool HasCompleteObligationDetail(ReloadState opening) =>
             opening.Outstanding <= 0m
             || opening.Obligations is { Count: > 0 }
                 && opening.Obligations.All(obligation => obligation.Date.HasValue)
                 && opening.Obligations.Sum(obligation => obligation.RemainingAmount) == opening.Outstanding;
 
         var opening = ToOpening(await LoadPreviousAsync());
-        if (!rebuildIncompleteDetail || HasCompleteCohortDetail(opening)) return opening;
+        if (!rebuildIncompleteDetail || HasCompleteObligationDetail(opening)) return opening;
 
         // An anonymous aggregate can preserve the amount but cannot assign independent deadlines.
         // CycleBalance is derived, so rebuild it from the authoritative transaction history once
         // instead of silently giving old money a new three-cycle window.
         _logger?.LogWarning(
-            "Rebuilding derived cycle balances because Stability recovery cohort detail is incomplete");
+            "Rebuilding derived cycle balances because Stability IOU obligation detail is incomplete");
         await _cycleBalanceService.InvalidateAllAsync(cancellationToken);
         await _cycleBalanceService.EnsureComputedThroughAsync(
             year, monthIndex, cycleDay, cancellationToken);
         opening = ToOpening(await LoadPreviousAsync());
-        if (!HasCompleteCohortDetail(opening))
+        if (!HasCompleteObligationDetail(opening))
         {
             throw new InvalidOperationException(
-                "Stability recovery cohort detail could not be rebuilt from transaction history.");
+                "Stability IOU obligation detail could not be rebuilt from transaction history.");
         }
         return opening;
     }

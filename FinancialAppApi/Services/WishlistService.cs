@@ -345,7 +345,7 @@ public class WishlistService
                 Message: "A wishlist claim date cannot be in the future.");
         }
 
-        var poolSummary = await _savingsGoalService.GetPoolSummaryAsync(cancellationToken);
+        var poolSummary = await _savingsGoalService.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards, cancellationToken);
         if (poolSummary.Unassigned < item.Price)
         {
             return new WishlistPurchaseResult(

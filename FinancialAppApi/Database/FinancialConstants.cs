@@ -15,19 +15,13 @@ public static class FinancialConstants
     public const int DefaultCycleDay = 28;
 
     /// <summary>
-    /// How many cycles the app spreads an emergency-fund recovery over. Three rather than one
-    /// because a single large withdrawal repaid in full next cycle can exceed what the other
-    /// buckets have spare, and an offer that never fits is an offer nobody takes.
-    /// <para>
-    /// These three are the cycles *after* the one the money left in — see
-    /// <c>StabilityIouPlanner</c>. The spending cycle asks for nothing.
-    /// </para>
-    /// <para>
-    /// Deliberately a constant and not a <see cref="Models.FinancialSetting"/> column: a setting
-    /// with no UI is an orphaned feature, and this one has no screen to live on.
-    /// </para>
+    /// The put-back term, in cycles, of a marked withdrawal that has none of its own: the form's
+    /// default, and the term of withdrawals saved before terms could be chosen. Three rather than
+    /// one because a large withdrawal repaid in full next cycle can exceed what the other buckets
+    /// have spare. The cycles are those *after* the one the money left in — see
+    /// <c>StabilityIouPlanner</c>.
     /// </summary>
-    public const int StabilityRecoveryCycles = 3;
+    public const int DefaultStabilityRepaymentCycles = 3;
     public const int MaxStabilityRepaymentCycles = 24;
     // PostgreSQL money columns are numeric(12,2), whose largest magnitude is 9,999,999,999.99.
     public const decimal MaxMoneyAmount = 9_999_999_999.99m;

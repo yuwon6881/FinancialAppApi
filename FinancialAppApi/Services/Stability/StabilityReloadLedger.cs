@@ -17,8 +17,7 @@ public sealed record ReloadObligation(
     decimal OriginalAmount,
     decimal RemainingAmount,
     DateOnly? Date = null,
-    int? RepaymentCycles = null,
-    bool PaidInFull = false);
+    int? RepaymentCycles = null);
 
 public sealed record ReloadPlanPoint(DateTime EffectiveAt, decimal TargetStabilityFund);
 
@@ -39,13 +38,9 @@ public sealed record ReloadState(
     // was owed.
     decimal OpenMarkedTotal = 0m,
     decimal OpenRepaidTotal = 0m,
-    // Current-run FIFO attribution is transient planning detail. It is deliberately not persisted
-    // in CycleBalance: the next cycle starts with zero current-cycle repayment, while the recovery
-    // planner needs this map to hold each origin-cycle cohort's requirement still as it is funded.
-    IReadOnlyDictionary<string, decimal>? RepaidByObligationThisRun = null,
     // What reaching the target dropped this run: the money still owed at each attainment, after any
-    // put-back in the same movement. Lets the client say a plan ended because the fund is full, not
-    // because the money went back. Transient like the map above and never cached: a cycle replays
+    // put-back in the same movement. Lets the client say the IOU ended because the fund is full, not
+    // because the money went back. Transient and never cached: a cycle replays
     // from its own opening snapshot, so this is always "dropped in this cycle".
     decimal ClearedAtTarget = 0m,
     // The fund reached its target at least once this run, which settled every withdrawal owed
@@ -83,18 +78,16 @@ public static class StabilityReloadLedger
         var queue = new LinkedList<ReloadQueueEntry>();
         var obligations = new Dictionary<string, ReloadObligation>(StringComparer.Ordinal);
         var obligationOrder = new List<string>();
-        var paidInFull = new HashSet<string>(StringComparer.Ordinal);
         if (opening.Obligations is { Count: > 0 })
         {
             foreach (var obligation in opening.Obligations)
             {
-                if (obligation.RemainingAmount <= 0m && !obligation.PaidInFull) continue;
-                if (obligation.RemainingAmount > 0m)
-                    queue.AddLast(new ReloadQueueEntry(
-                        obligation.TransactionId,
-                        obligation.Date,
-                        obligation.RemainingAmount));
-                else paidInFull.Add(obligation.TransactionId);
+                // A withdrawal settled in an earlier cycle has nothing left to repay or report.
+                if (obligation.RemainingAmount <= 0m) continue;
+                queue.AddLast(new ReloadQueueEntry(
+                    obligation.TransactionId,
+                    obligation.Date,
+                    obligation.RemainingAmount));
                 obligations[obligation.TransactionId] = obligation;
                 obligationOrder.Add(obligation.TransactionId);
             }
@@ -116,7 +109,6 @@ public static class StabilityReloadLedger
         var running = openingBalance;
         var markedThisRun = 0m;
         var repaidThisRun = 0m;
-        var repaidByObligationThisRun = new Dictionary<string, decimal>(StringComparer.Ordinal);
         var clearedAtTarget = 0m;
         var reachedTarget = false;
         var points = planPoints
@@ -144,13 +136,9 @@ public static class StabilityReloadLedger
                 }
             }
             queue.Clear();
-            foreach (var id in paidInFull)
-                obligations[id] = obligations[id] with { PaidInFull = false };
-            paidInFull.Clear();
             // Attainment settles everything: nothing is owed, so nothing is reported as owed. Only
             // MarkedThisRun survives, as an audit total of what left the fund during this run.
             repaidThisRun = 0m;
-            repaidByObligationThisRun.Clear();
         }
 
         void ApplyPlanPoint(ReloadPlanPoint point)
@@ -208,12 +196,8 @@ public static class StabilityReloadLedger
                 {
                     obligations[oldest.TransactionId] = obligation with
                     {
-                        RemainingAmount = Math.Max(0m, obligation.RemainingAmount - discharged),
-                        PaidInFull = left == 0m
+                        RemainingAmount = Math.Max(0m, obligation.RemainingAmount - discharged)
                     };
-                    repaidByObligationThisRun[oldest.TransactionId] =
-                        repaidByObligationThisRun.GetValueOrDefault(oldest.TransactionId) + discharged;
-                    if (left == 0m) paidInFull.Add(oldest.TransactionId);
                 }
                 if (left > 0m)
                 {
@@ -286,7 +270,6 @@ public static class StabilityReloadLedger
             orderedObligations,
             openMarkedTotal,
             openRepaidTotal,
-            repaidByObligationThisRun,
             clearedAtTarget,
             reachedTarget);
     }

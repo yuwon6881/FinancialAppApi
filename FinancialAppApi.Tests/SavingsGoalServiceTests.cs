@@ -21,9 +21,9 @@ public class SavingsGoalServiceTests
         context.SavingsGoals.Add(NewGoal("House deposit", 60000m, earmarked: 2000m, targetDate: new DateOnly(2032, 7, 1)));
         await context.SaveChangesAsync();
 
-        var summary = await NewService(context).GetPoolSummaryAsync();
+        var summary = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
 
-        Assert.Equal(3000m, summary.RewardsBalance);
+        Assert.Equal(3000m, summary.Balance);
         Assert.Equal(2400m, summary.TotalEarmarked);
         // This -- not the 3000 -- is what a wishlist reward can actually be claimed against.
         Assert.Equal(600m, summary.Unassigned);
@@ -40,12 +40,12 @@ public class SavingsGoalServiceTests
         setting.SelectedYear = 2025;
         await context.SaveChangesAsync();
 
-        var historicalSelection = await NewService(context).GetPoolSummaryAsync();
+        var historicalSelection = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
 
         setting.SelectedMonth = "Dec";
         setting.SelectedYear = 2030;
         await context.SaveChangesAsync();
-        var futureSelection = await NewService(context).GetPoolSummaryAsync();
+        var futureSelection = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
 
         Assert.Equal("2026-07", historicalSelection.CurrentCycleKey);
         Assert.Equal(historicalSelection, futureSelection);
@@ -62,7 +62,7 @@ public class SavingsGoalServiceTests
         context.SavingsGoals.Add(goal);
         await context.SaveChangesAsync();
 
-        var result = await NewService(context).FundCurrentCycleAsync();
+        var result = await NewService(context).FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
         Assert.Equal(SavingsGoalMutationStatus.Success, result.Status);
         Assert.True(result.TotalGranted > 0m);
@@ -86,6 +86,11 @@ public class SavingsGoalServiceTests
         var unknown = await service.CreateGoalAsync(
             NewGoal("Bad bucket", 100m, new DateOnly(2026, 9, 20), fundingBucket: "Vacation"));
         Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, unknown.Status);
+
+        // A commitment no longer belongs to Rewards by default: a create must name its bucket.
+        var unnamed = await service.CreateGoalAsync(
+            NewGoal("No bucket", 100m, new DateOnly(2026, 9, 20), fundingBucket: string.Empty));
+        Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, unnamed.Status);
 
         var toMove = context.SavingsGoals.First(goal => goal.FundingBucket == SavingsGoalFundingBucket.Rewards);
         var movedRequest = NewGoal(toMove.Name, toMove.TargetAmount, DateOnly.FromDateTime(toMove.TargetDate), fundingBucket: SavingsGoalFundingBucket.Essentials);
@@ -174,9 +179,9 @@ public class SavingsGoalServiceTests
         });
         await context.SaveChangesAsync();
 
-        var summary = await NewService(context).GetPoolSummaryAsync();
+        var summary = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
 
-        Assert.Equal(850m, summary.RewardsBalance);
+        Assert.Equal(850m, summary.Balance);
         Assert.Equal(100m, summary.TotalEarmarked);
         Assert.Equal(750m, summary.Unassigned);
     }
@@ -220,10 +225,10 @@ public class SavingsGoalServiceTests
         });
         await context.SaveChangesAsync();
 
-        var summary = await NewService(context).GetPoolSummaryAsync();
+        var summary = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
 
         // 1900 on hand, less June's 300 remainder and July's 400.
-        Assert.Equal(1200m, summary.RewardsBalance);
+        Assert.Equal(1200m, summary.Balance);
         Assert.Equal(200m, summary.Unassigned);
     }
 
@@ -272,7 +277,7 @@ public class SavingsGoalServiceTests
         });
         await context.SaveChangesAsync();
 
-        var summary = await NewService(context).GetPoolSummaryAsync();
+        var summary = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
 
         Assert.Equal(1000m, summary.Unassigned);
     }
@@ -314,7 +319,7 @@ public class SavingsGoalServiceTests
         });
         await context.SaveChangesAsync();
 
-        var summary = await NewService(context).GetPoolSummaryAsync();
+        var summary = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
 
         Assert.Equal(1000m, summary.Unassigned);
     }
@@ -328,7 +333,7 @@ public class SavingsGoalServiceTests
         context.SavingsGoals.Add(done);
         await context.SaveChangesAsync();
 
-        var summary = await NewService(context).GetPoolSummaryAsync();
+        var summary = await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
 
         Assert.Equal(0m, summary.TotalEarmarked);
         Assert.Equal(1000m, summary.Unassigned);
@@ -538,7 +543,7 @@ public class SavingsGoalServiceTests
             Priority = "Medium"
         });
 
-        var summary = await service.GetPoolSummaryAsync();
+        var summary = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
         Assert.True(summary.OutstandingThisCycleTotal > 0m);
     }
 
@@ -576,7 +581,7 @@ public class SavingsGoalServiceTests
 
         Assert.Equal(SavingsGoalMutationStatus.Success, await service.DeleteGoalAsync(goal.Id));
 
-        var summary = await service.GetPoolSummaryAsync();
+        var summary = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
         Assert.Equal(0m, summary.TotalEarmarked);
         Assert.Equal(3000m, summary.Unassigned);
     }
@@ -591,7 +596,7 @@ public class SavingsGoalServiceTests
         await context.SaveChangesAsync();
 
         // 600 unassigned. Car needs 266.67, house wants the rest and is capped by what is left.
-        var result = await NewService(context).FundCurrentCycleAsync();
+        var result = await NewService(context).FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
         Assert.Equal(SavingsGoalMutationStatus.Success, result.Status);
         Assert.Equal(600m, result.TotalGranted);
@@ -623,6 +628,8 @@ public class SavingsGoalServiceTests
 
         var invalid = await NewService(context).FundCurrentCycleAsync("InvalidBucket");
         Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, invalid.Status);
+        var unnamed = await NewService(context).FundCurrentCycleAsync(null);
+        Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, unnamed.Status);
 
         var result = await NewService(context).FundCurrentCycleAsync(SavingsGoalFundingBucket.Essentials);
         Assert.Equal(SavingsGoalMutationStatus.Success, result.Status);
@@ -641,12 +648,12 @@ public class SavingsGoalServiceTests
         await context.SaveChangesAsync();
         var service = NewService(context);
 
-        await service.FundCurrentCycleAsync();
+        await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
-        var summary = await service.GetPoolSummaryAsync();
+        var summary = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
         Assert.Equal(1000m, summary.TotalEarmarked);
         Assert.Equal(0m, summary.Unassigned);
-        Assert.True(summary.TotalEarmarked <= summary.RewardsBalance);
+        Assert.True(summary.TotalEarmarked <= summary.Balance);
     }
 
     [Fact]
@@ -658,9 +665,9 @@ public class SavingsGoalServiceTests
         await context.SaveChangesAsync();
         var service = NewService(context);
 
-        await service.FundCurrentCycleAsync();
+        await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
         var afterFirst = context.SavingsGoals.Single().EarmarkedAmount;
-        var second = await service.FundCurrentCycleAsync();
+        var second = await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
         // A second tap in the same cycle must not double-contribute.
         Assert.Equal(0m, second.TotalGranted);
@@ -678,7 +685,7 @@ public class SavingsGoalServiceTests
         await context.SaveChangesAsync();
         var service = NewService(context);
 
-        var funded = await service.FundCurrentCycleAsync();
+        var funded = await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
         Assert.NotNull(funded.ActionId);
         Assert.All(context.SavingsGoals, goal => Assert.True(goal.EarmarkedAmount > 400m));
 
@@ -704,7 +711,7 @@ public class SavingsGoalServiceTests
         context.SavingsGoals.Add(goal);
         await context.SaveChangesAsync();
         var service = NewService(context);
-        var funded = await service.FundCurrentCycleAsync();
+        var funded = await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
         goal.EarmarkedAmount += 25m;
         await context.SaveChangesAsync();
@@ -725,7 +732,7 @@ public class SavingsGoalServiceTests
         context.SavingsGoals.Add(goal);
         await context.SaveChangesAsync();
         var service = NewService(context);
-        var funded = await service.FundCurrentCycleAsync();
+        var funded = await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
         // The earmark and cycle stamp are untouched, but the money now sits in Essentials. Undoing
         // the Rewards funding would release Essentials money it never set aside.
@@ -749,12 +756,12 @@ public class SavingsGoalServiceTests
         await context.SaveChangesAsync();
         var service = NewService(context);
 
-        await service.FundCurrentCycleAsync();
+        await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
         Assert.Equal(666.67m, context.SavingsGoals.Single().EarmarkedAmount);
 
         // Release 100 of what was just set aside, then fund again.
         await service.ContributeAsync(goal.Id, -100m);
-        var second = await service.FundCurrentCycleAsync();
+        var second = await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
         // Exactly the released 100 comes back -- not another full per-cycle contribution.
         Assert.Equal(100m, second.TotalGranted);
@@ -773,7 +780,7 @@ public class SavingsGoalServiceTests
 
         // Cover this cycle's pace by hand first.
         await service.ContributeAsync(manual.Id, 266.67m);
-        var result = await service.FundCurrentCycleAsync();
+        var result = await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
         // Only the goal that had nothing this cycle receives anything.
         Assert.Equal(266.67m, result.TotalGranted);
@@ -788,7 +795,7 @@ public class SavingsGoalServiceTests
         context.SavingsGoals.Add(NewGoal("Car service", 1200m, earmarked: 0m, targetDate: new DateOnly(2026, 9, 20)));
         await context.SaveChangesAsync();
 
-        var result = await NewService(context).FundCurrentCycleAsync();
+        var result = await NewService(context).FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
         // Nothing was contributed, so nothing is recorded against the cycle -- the goal stays
         // fundable the moment money arrives, rather than being latched shut for the cycle.
@@ -805,12 +812,12 @@ public class SavingsGoalServiceTests
         await context.SaveChangesAsync();
         var service = NewService(context);
 
-        var before = await service.GetPoolSummaryAsync();
+        var before = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
         Assert.Equal(266.67m, before.OutstandingThisCycleTotal);
 
-        await service.FundCurrentCycleAsync();
+        await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Rewards);
 
-        var after = await service.GetPoolSummaryAsync();
+        var after = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
         // This is what the UI keys the funding action off, so it must go to zero once paced.
         Assert.Equal(0m, after.OutstandingThisCycleTotal);
         // The per-cycle requirement itself is unchanged -- only the outstanding part moved.
@@ -835,7 +842,7 @@ public class SavingsGoalServiceTests
         // one cycle's pace when funding next runs. That pace is re-derived from the new position
         // (700 still needed over 3 cycles), not from the pre-release one.
         Assert.Equal(0m, context.SavingsGoals.Single().CycleFundedAmount);
-        var summary = await service.GetPoolSummaryAsync();
+        var summary = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
         Assert.Equal(233.34m, summary.OutstandingThisCycleTotal);
     }
 
@@ -846,7 +853,7 @@ public class SavingsGoalServiceTests
         var goal = NewGoal("Car service", 1200m, earmarked: 1200m, targetDate: new DateOnly(2026, 9, 20));
         context.SavingsGoals.Add(goal);
         await context.SaveChangesAsync();
-        var freeBefore = (await NewService(context).GetPoolSummaryAsync()).Unassigned;
+        var freeBefore = (await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards)).Unassigned;
 
         var result = await NewService(context).CompleteGoalAsync(goal.Id, "acct-rewards");
 
@@ -862,7 +869,7 @@ public class SavingsGoalServiceTests
         Assert.Equal(transaction.Id, stored.LastCompletionTransactionId);
         Assert.Single(context.SavingsGoalCompletions);
         // Balance and earmark fall together, so Done cannot turn already-spoken-for money into free cash.
-        Assert.Equal(freeBefore, (await NewService(context).GetPoolSummaryAsync()).Unassigned);
+        Assert.Equal(freeBefore, (await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards)).Unassigned);
     }
 
     [Fact]

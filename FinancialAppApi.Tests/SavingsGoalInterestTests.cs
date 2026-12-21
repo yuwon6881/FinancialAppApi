@@ -23,7 +23,7 @@ public class SavingsGoalInterestTests
 
         var service = NewService(context);
         var summaryBefore = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
-        Assert.Equal(3000m, summaryBefore.RewardsBalance);
+        Assert.Equal(3000m, summaryBefore.Balance);
         Assert.Equal(400m, summaryBefore.TotalEarmarked);
         Assert.Equal(2600m, summaryBefore.Unassigned);
 
@@ -58,7 +58,7 @@ public class SavingsGoalInterestTests
 
         // Free-to-spend (unassigned) remains exactly what it was before
         var summaryAfter = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
-        Assert.Equal(3050m, summaryAfter.RewardsBalance);
+        Assert.Equal(3050m, summaryAfter.Balance);
         Assert.Equal(450m, summaryAfter.TotalEarmarked);
         Assert.Equal(summaryBefore.Unassigned, summaryAfter.Unassigned);
         Assert.Equal(2600m, summaryAfter.Unassigned);

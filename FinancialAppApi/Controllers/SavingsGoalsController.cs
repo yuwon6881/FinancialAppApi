@@ -32,6 +32,7 @@ public partial class SavingsGoalsController : ControllerBase
 
     // GET: api/savings-goals/pool
     // The one-balance view: what the selected bucket holds, what goals have claimed, what is free.
+    // Without a bucket it describes Rewards, the pool wishlist claims are paid from.
     [HttpGet("pool")]
     [AllowPersonalApiToken]
     public async Task<IActionResult> GetPool([FromQuery] string? bucket = null)
@@ -64,7 +65,6 @@ public partial class SavingsGoalsController : ControllerBase
     public async Task<IActionResult> PutGoal(int id, SavingsGoalMutationDto dto)
     {
         var goal = ToGoal(dto);
-        if (string.IsNullOrWhiteSpace(dto.FundingBucket)) goal.FundingBucket = string.Empty;
         var result = await _savingsGoalService.UpdateGoalAsync(id, goal, HttpContext.RequestAborted);
         return result.Status switch
         {
@@ -129,15 +129,12 @@ public partial class SavingsGoalsController : ControllerBase
     }
 
     // POST: api/savings-goals/fund
-    // Distributes the selected bucket's unassigned money across its goals at their deadline-derived pace.
-    // Idempotent within a cycle. An omitted body keeps the long-standing Rewards default.
+    // Distributes the named bucket's unassigned money across its goals at their deadline-derived pace.
+    // Idempotent within a cycle.
     [HttpPost("fund")]
-    public async Task<IActionResult> FundCurrentCycle([FromBody] SavingsGoalFundingRequestDto? dto = null)
+    public async Task<IActionResult> FundCurrentCycle([FromBody] SavingsGoalFundingRequestDto? dto)
     {
-        var fundingBucket = string.IsNullOrWhiteSpace(dto?.FundingBucket)
-            ? SavingsGoalFundingBucket.Rewards
-            : dto.FundingBucket;
-        var result = await _savingsGoalService.FundCurrentCycleAsync(fundingBucket, HttpContext.RequestAborted);
+        var result = await _savingsGoalService.FundCurrentCycleAsync(dto?.FundingBucket, HttpContext.RequestAborted);
         if (result.Status == SavingsGoalMutationStatus.Conflict)
         {
             return Conflict(new { message = result.Message });
@@ -150,8 +147,7 @@ public partial class SavingsGoalsController : ControllerBase
         {
             goals = result.Goals.Select(MapToDto).ToList(),
             totalGranted = ObfuscationHelper.Obfuscate(result.TotalGranted),
-            freeToSpend = ObfuscationHelper.Obfuscate(result.RewardsFreeToSpend),
-            rewardsFreeToSpend = ObfuscationHelper.Obfuscate(result.RewardsFreeToSpend),
+            freeToSpend = ObfuscationHelper.Obfuscate(result.FreeToSpend),
             actionId = result.ActionId
         });
     }
@@ -208,9 +204,7 @@ public partial class SavingsGoalsController : ControllerBase
             Priority = dto.Priority,
             IsRecurring = dto.IsRecurring,
             RecurrenceMonths = dto.RecurrenceMonths,
-            FundingBucket = string.IsNullOrWhiteSpace(dto.FundingBucket)
-                ? SavingsGoalFundingBucket.Rewards
-                : dto.FundingBucket,
+            FundingBucket = dto.FundingBucket?.Trim() ?? string.Empty,
             CreatedAt = dto.CreatedAt == default ? DateTime.UtcNow : dto.CreatedAt,
             ClientKey = dto.ClientKey
         };
@@ -259,7 +253,8 @@ public partial class SavingsGoalsController : ControllerBase
     {
         return new SavingsGoalPoolDto
         {
-            RewardsBalance = ObfuscationHelper.Obfuscate(summary.RewardsBalance),
+            FundingBucket = summary.FundingBucket,
+            Balance = ObfuscationHelper.Obfuscate(summary.Balance),
             TotalEarmarked = ObfuscationHelper.Obfuscate(summary.TotalEarmarked),
             Unassigned = ObfuscationHelper.Obfuscate(summary.Unassigned),
             RequiredPerCycleTotal = ObfuscationHelper.Obfuscate(summary.RequiredPerCycleTotal),
@@ -289,8 +284,8 @@ public class SavingsGoalMutationDto
     public string Priority { get; set; } = "Medium";
     public bool IsRecurring { get; set; }
     public int RecurrenceMonths { get; set; } = 12;
-    // Null when the caller did not name one: a create defaults to Rewards, an edit keeps the
-    // commitment's current bucket rather than quietly moving it.
+    // Required on create. An edit that names none keeps the commitment's current bucket rather
+    // than quietly moving it.
     public string? FundingBucket { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string? ClientKey { get; set; }
@@ -330,7 +325,7 @@ public class SavingsGoalDto
     public string Status { get; set; } = SavingsGoalStatus.Active;
     public bool IsRecurring { get; set; }
     public int RecurrenceMonths { get; set; }
-    public string FundingBucket { get; set; } = SavingsGoalFundingBucket.Rewards;
+    public string FundingBucket { get; set; } = string.Empty;
     public string? CycleFundedKey { get; set; }
     public string CycleFundedAmount { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
@@ -346,7 +341,8 @@ public class SavingsGoalContributionResultDto : SavingsGoalDto
 
 public class SavingsGoalPoolDto
 {
-    public string RewardsBalance { get; set; } = string.Empty;
+    public string FundingBucket { get; set; } = string.Empty;
+    public string Balance { get; set; } = string.Empty;
     public string TotalEarmarked { get; set; } = string.Empty;
     public string Unassigned { get; set; } = string.Empty;
     public string RequiredPerCycleTotal { get; set; } = string.Empty;

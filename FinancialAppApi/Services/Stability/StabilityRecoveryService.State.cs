@@ -21,7 +21,7 @@ public partial class StabilityRecoveryService
         CancellationToken cancellationToken = default)
     {
         var cycle = await ReplayCycleAsync(
-            setting, transactionDate, excludeTransactionId, requireCohortDetail: false, cancellationToken);
+            setting, transactionDate, excludeTransactionId, requireObligationDetail: false, cancellationToken);
         return new StabilityState(
             cycle.CurrentBalance,
             cycle.Target,
@@ -40,7 +40,7 @@ public partial class StabilityRecoveryService
         DateOnly date,
         CancellationToken cancellationToken = default)
     {
-        var cycle = await ReplayCycleAsync(setting, date, null, requireCohortDetail: true, cancellationToken);
+        var cycle = await ReplayCycleAsync(setting, date, null, requireObligationDetail: true, cancellationToken);
         var cycleKey = StabilityIouPlanner.CycleKey(cycle.Year, cycle.MonthIndex);
         var entries = BuildIouEntries(cycle.Opening, cycle.Replay, setting.CycleDay);
         var plan = StabilityIouPlanner.Compute(cycleKey, cycle.Replay.RepaidThisRun, entries);
@@ -94,7 +94,7 @@ public partial class StabilityRecoveryService
         FinancialSetting setting,
         DateOnly date,
         string? excludeTransactionId,
-        bool requireCohortDetail,
+        bool requireObligationDetail,
         CancellationToken cancellationToken)
     {
         var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(
@@ -142,7 +142,7 @@ public partial class StabilityRecoveryService
 
         var currentBalance = openingStability + net;
         var openingReload = await LoadOpeningReloadAsync(
-            year, monthIndex, setting.CycleDay, cancellationToken, rebuildIncompleteDetail: requireCohortDetail);
+            year, monthIndex, setting.CycleDay, cancellationToken, rebuildIncompleteDetail: requireObligationDetail);
         var replay = StabilityReloadLedger.Replay(
             openingReload,
             openingStability,
