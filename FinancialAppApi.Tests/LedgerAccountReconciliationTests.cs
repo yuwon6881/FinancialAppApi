@@ -137,6 +137,95 @@ public sealed class LedgerAccountReconciliationTests
         Assert.Equal(70m, context.SavingsGoals.Single().EarmarkedAmount);
     }
 
+    // "Update balances" and any older client send no committed figure. The rule is the bucket's, not
+    // the editor's, so it holds for them too.
+    [Theory]
+    [InlineData("Rewards", 60, false)]
+    [InlineData("Rewards", 70, true)]
+    [InlineData("Growth", 60, false)]
+    [InlineData("Growth", 90, true)]
+    public async Task ACorrectionThatNamesNoCommittedAmountStillCannotSpendIt(string bucket, int target, bool allowed)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedBucketAsync(context, bucket, balance: 100m, earmarked: 70m);
+
+        var result = await Service(context).ReconcileAsync(new(
+            "update-balances", bucket, 100m,
+            [new("acct", "Bank", LedgerAccountKind.Bank, false, 100m, target)]));
+
+        Assert.Equal(allowed ? LedgerAccountMutationStatus.Success : LedgerAccountMutationStatus.Conflict, result.Status);
+        if (!allowed) Assert.Equal($"{bucket} cannot go below what is committed to goals and bills.", result.Message);
+        Assert.Equal(allowed ? 2 : 1, context.Transactions.Count());
+    }
+
+    // Spending can already have crossed the earmarks. Raising the total part of the way, or only
+    // moving it between accounts, must stay possible or the shortfall could never be put right.
+    [Theory]
+    [InlineData(60, 0, true)]
+    [InlineData(20, 30, true)]
+    [InlineData(40, 0, false)]
+    public async Task ABucketAlreadyShortCanBeRaisedOrRearrangedButNotLowered(int bank, int cash, bool allowed)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedBucketAsync(context, "Rewards", balance: 50m, earmarked: 70m);
+
+        var result = await Service(context).ReconcileAsync(new(
+            "short-bucket", "Rewards", 50m,
+            [
+                new("acct", "Bank", LedgerAccountKind.Bank, false, 50m, bank),
+                new("cash", "Cash", LedgerAccountKind.Cash, false, 0m, cash),
+            ]));
+
+        Assert.Equal(allowed ? LedgerAccountMutationStatus.Success : LedgerAccountMutationStatus.Conflict, result.Status);
+    }
+
+    [Fact]
+    public async Task ANewCardsDebtCannotBeTakenOutOfCommittedMoney()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedBucketAsync(context, "Rewards", balance: 100m, earmarked: 70m);
+
+        var result = await Service(context).ReconcileAsync(new(
+            "new-card", "Rewards", 100m,
+            [
+                new("acct", "Bank", LedgerAccountKind.Bank, false, 100m, 100m),
+                new("card", "Visa", LedgerAccountKind.CreditCard, false, 0m, -40m),
+            ]));
+
+        Assert.Equal(LedgerAccountMutationStatus.Conflict, result.Status);
+    }
+
+    // Bills alone do not lock Essentials: with no commitment there, its balance is edited directly.
+    [Fact]
+    public async Task ABucketWithoutCommitmentsCanBeCorrectedToAnyBalance()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedBucketAsync(context, "Essentials", balance: 100m, earmarked: 0m);
+
+        var result = await Service(context).ReconcileAsync(new(
+            "essentials", "Essentials", 100m,
+            [new("acct", "Bank", LedgerAccountKind.Bank, false, 100m, 5m)]));
+
+        Assert.Equal(LedgerAccountMutationStatus.Success, result.Status);
+    }
+
+    private static async Task SeedBucketAsync(AppDbContext context, string bucket, decimal balance, decimal earmarked)
+    {
+        context.LedgerAccounts.Add(new LedgerAccount { Id = "acct", Name = "Bank", Bucket = bucket, Kind = LedgerAccountKind.Bank });
+        context.Transactions.Add(new Transaction
+        {
+            Id = "opening", Description = "Opening balance", Date = DateTime.UtcNow,
+            Amount = balance, Category = "Adjustment", LedgerCategory = bucket, AccountId = "acct"
+        });
+        if (earmarked > 0m)
+            context.SavingsGoals.Add(new SavingsGoal
+            {
+                Name = "Car service", FundingBucket = bucket, TargetDate = DateTime.UtcNow.AddMonths(1),
+                TargetAmount = 100m, EarmarkedAmount = earmarked,
+            });
+        await context.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task RewardsFreeBalanceCorrectionSucceedsWhenCommittedMatchesGoalsAndPendingBills()
     {

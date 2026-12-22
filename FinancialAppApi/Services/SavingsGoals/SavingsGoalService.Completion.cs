@@ -180,7 +180,7 @@ public partial class SavingsGoalService
 
         try
         {
-            await SaveCompletionAndInvalidateAsync(transactionDate, cancellationToken);
+            await SaveAndInvalidateAsync(transactionDate, cancellationToken);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -191,7 +191,11 @@ public partial class SavingsGoalService
         return new SavingsGoalResult(SavingsGoalMutationStatus.Success, goal, transaction);
     }
 
-    private async Task SaveCompletionAndInvalidateAsync(DateTime transactionDate, CancellationToken cancellationToken)
+    /// <summary>
+    /// Saves the goal and its ledger row, and drops the balance cache from that row's cycle, as one
+    /// step: a cache left behind by a failure in between would report the old balance as current.
+    /// </summary>
+    private async Task SaveAndInvalidateAsync(DateTime transactionDate, CancellationToken cancellationToken)
     {
         var cycleDay = await GetCycleDayAsync(cancellationToken);
         var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(

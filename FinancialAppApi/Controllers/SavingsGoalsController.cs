@@ -102,6 +102,7 @@ public partial class SavingsGoalsController : ControllerBase
     {
         var goal = ToGoal(dto);
         goal.CycleFundedKey = dto.CycleFundedKey;
+        goal.RecurrenceDayOfMonth = dto.RecurrenceDayOfMonth;
         goal.CycleFundedAmount = Math.Round(ReadWireAmount(dto.CycleFundedAmount), 2, MidpointRounding.AwayFromZero);
         var result = await _savingsGoalService.RestoreDeletedGoalAsync(goal, HttpContext.RequestAborted);
         return result.Status switch
@@ -239,6 +240,7 @@ public partial class SavingsGoalsController : ControllerBase
         dto.Status = goal.Status;
         dto.IsRecurring = goal.IsRecurring;
         dto.RecurrenceMonths = goal.RecurrenceMonths;
+        dto.RecurrenceDayOfMonth = goal.RecurrenceDayOfMonth;
         dto.FundingBucket = goal.FundingBucket;
         dto.CycleFundedKey = goal.CycleFundedKey;
         dto.CycleFundedAmount = ObfuscationHelper.Obfuscate(goal.CycleFundedAmount);
@@ -318,6 +320,8 @@ public sealed class SavingsGoalRestoreDto : SavingsGoalMutationDto
 {
     public string? CycleFundedKey { get; set; }
     public JsonElement CycleFundedAmount { get; set; }
+    /// <summary>The day the commitment repeats on, which a month-end deadline cannot show.</summary>
+    public int? RecurrenceDayOfMonth { get; set; }
 }
 
 public class SavingsGoalCompletionRequestDto
@@ -343,6 +347,7 @@ public class SavingsGoalDto
     public string Status { get; set; } = SavingsGoalStatus.Active;
     public bool IsRecurring { get; set; }
     public int RecurrenceMonths { get; set; }
+    public int? RecurrenceDayOfMonth { get; set; }
     public string FundingBucket { get; set; } = string.Empty;
     public string? CycleFundedKey { get; set; }
     public string CycleFundedAmount { get; set; } = string.Empty;

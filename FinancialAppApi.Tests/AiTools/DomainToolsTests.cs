@@ -233,6 +233,37 @@ public class DomainToolsTests
         Assert.Equal("Growth", data.GetProperty("goals")[0].GetProperty("fundingBucket").GetString());
     }
 
+    // The Accounts page shows the whole balance. Quoting it with the bills already taken off gave a
+    // second "balance" for the same bucket, with nothing to explain the gap.
+    [Fact]
+    public async Task GoalsAndRewards_ReportsTheWholeBalanceAndTheBillsHeldFromIt()
+    {
+        await using var db = TestHelpers.NewInMemoryContext();
+        TestHelpers.SeedLedgerAccounts(db);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.Date);
+        db.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
+        var deposit = Txn("deposit", today, "Rewards deposit", 500m, "Savings", "Rewards");
+        deposit.AccountId = TestHelpers.AccountIdFor("Rewards");
+        db.Transactions.Add(deposit);
+        db.RecurringPayments.Add(new RecurringPayment
+        {
+            Id = "music", Name = "Music", Amount = 87.25m, Category = "Subscriptions", LedgerCategory = "Rewards",
+            AccountId = TestHelpers.AccountIdFor("Rewards"), Frequency = "Monthly", DueDate = today.Day,
+            StartDate = today.ToString("yyyy-MM-dd"), NextDueDate = today.ToString("yyyy-MM-dd"), Active = true,
+        });
+        await db.SaveChangesAsync();
+        var tool = new GetGoalsAndRewardsTool(db, NewGoalService(db), new AiTransactionQueryService(db));
+
+        var pool = Parse(await RunAsync(NewExecutor(tool), NewContext(), "get_goals_and_rewards"))
+            .GetProperty("data").GetProperty("pools")[0];
+        var hidden = await RunAsync(NewExecutor(tool), NewContext(sensitive: true), "get_goals_and_rewards");
+
+        Assert.Equal(500m, pool.GetProperty("balance").GetDecimal());
+        Assert.Equal(87.25m, pool.GetProperty("billsReserved").GetDecimal());
+        Assert.Equal(412.75m, pool.GetProperty("free").GetDecimal());
+        Assert.DoesNotContain("87.25", hidden.Output);
+    }
+
     [Fact]
     public async Task GoalsAndRewards_UsesCurrentBudgetWhenPreviousCyclesHaveNoPositiveRewards()
     {

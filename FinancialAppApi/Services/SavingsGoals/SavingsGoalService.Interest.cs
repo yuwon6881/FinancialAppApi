@@ -140,7 +140,7 @@ public partial class SavingsGoalService
 
         try
         {
-            await _context.SaveChangesAsync(cancellationToken);
+            await SaveAndInvalidateAsync(transaction.Date, cancellationToken);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -148,12 +148,6 @@ public partial class SavingsGoalService
                 SavingsGoalMutationStatus.Conflict,
                 Message: "This commitment changed while money was being moved. Refresh and try again.");
         }
-
-        var cycleDay = await GetCycleDayAsync(cancellationToken);
-        var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(
-            _financialClock.Today,
-            cycleDay);
-        await _cycleBalanceService.InvalidateFromAsync(year, monthIndex, cancellationToken);
 
         return new SavingsGoalResult(SavingsGoalMutationStatus.Success, goal);
     }

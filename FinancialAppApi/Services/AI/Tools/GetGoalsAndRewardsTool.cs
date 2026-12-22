@@ -30,7 +30,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
 
     public string Description =>
         "The user's savings goals (commitments, each funded from one bucket: Essentials, Growth, Stability or Rewards) " +
-        "with target, earmarked amount, remaining, deadline, and pace status; a pool (balance, earmarked, free) for Rewards " +
+        "with target, earmarked amount, remaining, deadline, and pace status; a pool (balance, bills still to pay from it, earmarked, free) for Rewards " +
         "and for every other bucket that has an open commitment; and Rewards " +
         "wishlist items with price, whether they can be claimed now, and the estimated date they become affordable. " +
         "Use for goals, 'can I afford X from Rewards', and 'when can I get X'. Name rewardName to forecast one item.";
@@ -45,7 +45,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
     public IReadOnlySet<string> AmountProperties { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         "targetAmount", "earmarkedAmount", "pacePerCycle", "fundedThisCycle", "outstandingThisCycle",
-        "totalEarmarked", "free", "requiredPerCycleTotal", "outstandingThisCycleTotal", "amountRemaining",
+        "totalEarmarked", "billsReserved", "free", "requiredPerCycleTotal", "outstandingThisCycleTotal", "amountRemaining",
         "claimable", "forecast"
     };
 
@@ -170,7 +170,8 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
     private static object Pool(SavingsGoalPoolSummary pool, IReadOnlyList<SavingsGoal> goals, AiToolContext context) => new
     {
         fundingBucket = pool.FundingBucket,
-        balance = pool.Balance,
+        balance = pool.LedgerBalance,
+        billsReserved = pool.BillsReserved,
         totalEarmarked = pool.TotalEarmarked,
         free = pool.Unassigned,
         requiredPerCycleTotal = pool.RequiredPerCycleTotal,

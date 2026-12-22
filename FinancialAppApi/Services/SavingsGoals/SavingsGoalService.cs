@@ -58,6 +58,10 @@ public sealed record SavingsGoalPoolSummary(
     decimal OutstandingThisCycleTotal,
     string CurrentCycleKey)
 {
+    /// <summary>What the bucket's accounts add up to, before anything is held back.</summary>
+    internal decimal LedgerBalance { get; init; }
+    /// <summary>Bills still to pay from this bucket, earlier cycles included.</summary>
+    internal decimal BillsReserved { get; init; }
     internal decimal CoverageDeficit { get; init; }
     internal decimal UnfinishedRequiredPerCycle { get; init; }
 }
@@ -180,6 +184,8 @@ public partial class SavingsGoalService
             outstandingThisCycleTotal,
             cycleKey)
         {
+            LedgerBalance = MoneyRounding.RoundMoney(bucketBalance),
+            BillsReserved = MoneyRounding.RoundMoney(Math.Max(0m, pendingBucket)),
             CoverageDeficit = Math.Max(0m, totalEarmarked + pendingBucket - bucketBalance),
             UnfinishedRequiredPerCycle = unfinishedRequiredPerCycle,
         };
@@ -257,7 +263,9 @@ public partial class SavingsGoalService
         snapshot.EarmarkedAmount = Math.Clamp(snapshot.EarmarkedAmount, 0m, snapshot.TargetAmount);
         snapshot.CycleFundedAmount = Math.Clamp(snapshot.CycleFundedAmount, 0m, snapshot.EarmarkedAmount);
         snapshot.CreatedAt = snapshot.CreatedAt == default ? DateTime.UtcNow : snapshot.CreatedAt.ToUniversalTime();
-        snapshot.RecurrenceDayOfMonth = snapshot.IsRecurring ? snapshot.TargetDate.Day : null;
+        snapshot.RecurrenceDayOfMonth = snapshot.IsRecurring
+            ? RestoredRecurrenceDay(snapshot.RecurrenceDayOfMonth, snapshot.TargetDate)
+            : null;
 
         if (snapshot.EarmarkedAmount > 0m)
         {

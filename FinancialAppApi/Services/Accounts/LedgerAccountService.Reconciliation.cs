@@ -214,7 +214,14 @@ public sealed partial class LedgerAccountService
                 foreach (var target in resolvedTargets.Where(target => !balances.ContainsKey(target.Id!)))
                     working[target.Id!] = 0m;
 
-                if (request.ExpectedCommitted.HasValue)
+                var nextBucketTotal = RoundMoney(working.Keys.Sum(id =>
+                    resolvedTargets.FirstOrDefault(target => target.Id == id)?.Target ?? working[id]));
+                // Every correction that takes money out of the bucket is held to this, whichever
+                // editor sent it. One that leaves the total alone or raises it is let through even
+                // while the bucket is already short, or a shortfall could never be put right.
+                var takesMoneyOut = actualBucketTotal - nextBucketTotal >= 0.005m;
+                if (request.ExpectedCommitted.HasValue
+                    || (takesMoneyOut && await HoldsCommittedMoneyAsync(bucket, cancellationToken)))
                 {
                     var actualCommitted = await new SavingsGoals.SavingsGoalService(
                             _context,
@@ -222,12 +229,11 @@ public sealed partial class LedgerAccountService
                             _clock,
                             sharedPoolMutationLock: _sharedPoolMutationLock)
                         .GetCommittedTotalAsync(bucket, cancellationToken);
-                    if (!NearlyEqual(actualCommitted, request.ExpectedCommitted.Value))
+                    if (request.ExpectedCommitted.HasValue
+                        && !NearlyEqual(actualCommitted, request.ExpectedCommitted.Value))
                         return await ConflictAsync(databaseTransaction, $"The amount committed in {bucket} changed while this editor was open.");
 
-                    var nextBucketTotal = RoundMoney(working.Keys.Sum(id =>
-                        resolvedTargets.FirstOrDefault(target => target.Id == id)?.Target ?? working[id]));
-                    if (actualCommitted - nextBucketTotal >= 0.005m)
+                    if (takesMoneyOut && actualCommitted - nextBucketTotal >= 0.005m)
                         return await ConflictAsync(databaseTransaction, $"{bucket} cannot go below what is committed to goals and bills.");
                 }
 
@@ -274,5 +280,15 @@ public sealed partial class LedgerAccountService
         });
 
     }
+
+    // Rewards always holds bills and commitments aside, because rewards are claimed from what is
+    // free. Another bucket does so once a commitment has set money aside in it.
+    private async Task<bool> HoldsCommittedMoneyAsync(string bucket, CancellationToken cancellationToken) =>
+        string.Equals(bucket, SavingsGoalFundingBucket.Rewards, StringComparison.OrdinalIgnoreCase)
+        || await _context.SavingsGoals.AnyAsync(
+            goal => goal.Status == SavingsGoalStatus.Active
+                && goal.FundingBucket == bucket
+                && goal.EarmarkedAmount > 0m,
+            cancellationToken);
 
 }

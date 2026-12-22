@@ -1216,6 +1216,36 @@ public class SavingsGoalServiceTests
         Assert.Single(context.SavingsGoals);
     }
 
+    // A commitment set for the 31st sits on 28 February for one round. Deleting it and pressing Undo
+    // must not turn it into one that repeats on the 28th for good.
+    [Theory]
+    [InlineData(31, 31)]
+    [InlineData(15, 28)]
+    [InlineData(null, 28)]
+    public async Task RestoreDeletedGoalAsync_KeepsTheDayItRepeatsOn(int? sent, int expected)
+    {
+        await using var context = NewContext(rewardsBalance: 3000m);
+        var snapshot = NewGoal("Rent review", 1200m, new DateOnly(2027, 2, 28), earmarked: 0m);
+        snapshot.ClientKey = "undo-delete-month-end";
+        snapshot.IsRecurring = true;
+        snapshot.RecurrenceMonths = 1;
+        snapshot.RecurrenceDayOfMonth = sent;
+
+        var restored = await NewService(context).RestoreDeletedGoalAsync(snapshot);
+
+        Assert.Equal(SavingsGoalMutationStatus.Success, restored.Status);
+        Assert.Equal(expected, restored.Goal!.RecurrenceDayOfMonth);
+    }
+
+    [Fact]
+    public void AGoalSentToTheClientCarriesTheDayItRepeatsOn()
+    {
+        var goal = NewGoal("Rent review", 1200m, new DateOnly(2027, 2, 28));
+        goal.RecurrenceDayOfMonth = 31;
+
+        Assert.Equal(31, FinancialAppApi.Controllers.SavingsGoalsController.MapToDto(goal).RecurrenceDayOfMonth);
+    }
+
     [Fact]
     public async Task DeletingACompletionTransaction_RejectsOverwritingNewerGoalFunding()
     {

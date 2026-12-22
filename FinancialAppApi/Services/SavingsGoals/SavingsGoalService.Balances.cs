@@ -174,6 +174,17 @@ public partial class SavingsGoalService
         return Math.Clamp(recurrenceDay ?? fallbackDay, 1, 31);
     }
 
+    /// <summary>
+    /// The day a restored commitment repeats on. A deadline on the last day of a short month can
+    /// stand for a later one (28 February for the 31st), so the remembered day is kept as long as it
+    /// still lands on that deadline; anything else falls back to the deadline's own day.
+    /// </summary>
+    private static int RestoredRecurrenceDay(int? recurrenceDay, DateTime targetDate) =>
+        recurrenceDay is >= 1 and <= 31
+        && Math.Min(recurrenceDay.Value, DateTime.DaysInMonth(targetDate.Year, targetDate.Month)) == targetDate.Day
+            ? recurrenceDay.Value
+            : targetDate.Day;
+
     private static DateTime AddRecurringPeriod(DateTime currentDate, int recurrenceMonths, int recurrenceDay)
     {
         var nextMonth = currentDate.AddMonths(recurrenceMonths);
