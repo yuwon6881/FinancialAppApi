@@ -334,7 +334,7 @@ public sealed class LedgerAccountsControllerTests
     }
 
     [Fact]
-    public async Task Reconcile_ParsesObfuscatedExpectedRewardsCommittedAndRejectsConflict()
+    public async Task Reconcile_ParsesObfuscatedExpectedCommittedAndRejectsConflict()
     {
         await using var context = TestHelpers.NewInMemoryContext();
         context.LedgerAccounts.Add(new LedgerAccount
@@ -374,7 +374,7 @@ public sealed class LedgerAccountsControllerTests
             OperationId = "op-rewards-conflict",
             Bucket = "Rewards",
             ExpectedBucketTotal = ToJsonElement(ObfuscationHelper.Obfuscate(1052.43m)),
-            ExpectedRewardsCommitted = ToJsonElement(ObfuscationHelper.Obfuscate(487.25m)),
+            ExpectedCommitted = ToJsonElement(ObfuscationHelper.Obfuscate(487.25m)),
             Targets =
             [
                 new LedgerAccountReconcileTargetDto
@@ -394,7 +394,7 @@ public sealed class LedgerAccountsControllerTests
             OperationId = "op-rewards-ok",
             Bucket = "Rewards",
             ExpectedBucketTotal = ToJsonElement(ObfuscationHelper.Obfuscate(1052.43m)),
-            ExpectedRewardsCommitted = ToJsonElement(ObfuscationHelper.Obfuscate(487.25m)),
+            ExpectedCommitted = ToJsonElement(ObfuscationHelper.Obfuscate(487.25m)),
             Targets =
             [
                 new LedgerAccountReconcileTargetDto

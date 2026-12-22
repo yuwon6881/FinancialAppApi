@@ -52,7 +52,7 @@ public sealed class LedgerAccountReconciliationTests
     [InlineData(60, 80)]
     [InlineData(70, 60)]
     public async Task RewardsFreeBalanceCorrectionRejectsStaleOrUncoveredCommitments(
-        int expectedRewardsCommitted, int target)
+        int expectedCommitted, int target)
     {
         await using var context = TestHelpers.NewInMemoryContext();
         context.LedgerAccounts.Add(new LedgerAccount { Id = "rewards", Name = "Rewards bank", Bucket = "Rewards", Kind = LedgerAccountKind.Bank });
@@ -71,10 +71,69 @@ public sealed class LedgerAccountReconciliationTests
         var result = await Service(context).ReconcileAsync(new(
             "free-rewards", "Rewards", 100m,
             [new("rewards", "Rewards bank", LedgerAccountKind.Bank, false, 100m, target)],
-            ExpectedRewardsCommitted: expectedRewardsCommitted));
+            ExpectedCommitted: expectedCommitted));
 
         Assert.Equal(LedgerAccountMutationStatus.Conflict, result.Status);
         Assert.Single(context.Transactions);
+        Assert.Equal(70m, context.SavingsGoals.Single().EarmarkedAmount);
+    }
+
+    // Commitments can be funded from any bucket, so a free-to-spend correction holds them in each.
+    [Theory]
+    [InlineData("Essentials", 60, 80)]
+    [InlineData("Essentials", 70, 60)]
+    [InlineData("Growth", 70, 60)]
+    [InlineData("Stability", 60, 80)]
+    public async Task FreeBalanceCorrectionRejectsStaleOrUncoveredCommitmentsInAnyBucket(
+        string bucket, int expectedCommitted, int target)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.LedgerAccounts.Add(new LedgerAccount { Id = "acct", Name = "Bank", Bucket = bucket, Kind = LedgerAccountKind.Bank });
+        context.Transactions.Add(new Transaction
+        {
+            Id = "opening", Description = "Opening balance", Date = DateTime.UtcNow,
+            Amount = 100m, Category = "Adjustment", LedgerCategory = bucket, AccountId = "acct"
+        });
+        context.SavingsGoals.Add(new SavingsGoal
+        {
+            Name = "Car service", FundingBucket = bucket, TargetDate = DateTime.UtcNow.AddMonths(1),
+            TargetAmount = 100m, EarmarkedAmount = 70m,
+        });
+        await context.SaveChangesAsync();
+
+        var result = await Service(context).ReconcileAsync(new(
+            "free-" + bucket, bucket, 100m,
+            [new("acct", "Bank", LedgerAccountKind.Bank, false, 100m, target)],
+            ExpectedCommitted: expectedCommitted));
+
+        Assert.Equal(LedgerAccountMutationStatus.Conflict, result.Status);
+        Assert.Single(context.Transactions);
+    }
+
+    [Fact]
+    public async Task EssentialsFreeBalanceCorrectionSucceedsAboveItsCommitments()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.LedgerAccounts.Add(new LedgerAccount { Id = "acct", Name = "Bank", Bucket = "Essentials", Kind = LedgerAccountKind.Bank });
+        context.Transactions.Add(new Transaction
+        {
+            Id = "opening", Description = "Opening balance", Date = DateTime.UtcNow,
+            Amount = 100m, Category = "Adjustment", LedgerCategory = "Essentials", AccountId = "acct"
+        });
+        context.SavingsGoals.Add(new SavingsGoal
+        {
+            Name = "Car service", FundingBucket = "Essentials", TargetDate = DateTime.UtcNow.AddMonths(1),
+            TargetAmount = 100m, EarmarkedAmount = 70m,
+        });
+        await context.SaveChangesAsync();
+
+        var result = await Service(context).ReconcileAsync(new(
+            "free-essentials-ok", "Essentials", 100m,
+            [new("acct", "Bank", LedgerAccountKind.Bank, false, 100m, 90m)],
+            ExpectedCommitted: 70m));
+
+        Assert.Equal(LedgerAccountMutationStatus.Success, result.Status);
+        Assert.Equal(-10m, Assert.Single(result.Transactions!).Amount);
         Assert.Equal(70m, context.SavingsGoals.Single().EarmarkedAmount);
     }
 
@@ -125,7 +184,7 @@ public sealed class LedgerAccountReconciliationTests
                 new("rewards-main", "Rewards bank", LedgerAccountKind.Bank, false, 1052.43m, 687.25m),
                 new("rewards-cash", "Rewards cash", LedgerAccountKind.Cash, false, 100m, 100m),
             ],
-            ExpectedRewardsCommitted: 487.25m));
+            ExpectedCommitted: 487.25m));
 
         Assert.Equal(LedgerAccountMutationStatus.Success, result.Status);
         var adjustment = Assert.Single(result.Transactions!);
@@ -164,7 +223,7 @@ public sealed class LedgerAccountReconciliationTests
         var result = await Service(context).ReconcileAsync(new(
             "free-rewards-bill-stale", "Rewards", 500m,
             [new("rewards", "Rewards bank", LedgerAccountKind.Bank, false, 500m, 450m)],
-            ExpectedRewardsCommitted: 0m));
+            ExpectedCommitted: 0m));
 
         Assert.Equal(LedgerAccountMutationStatus.Conflict, result.Status);
         Assert.Single(context.Transactions);

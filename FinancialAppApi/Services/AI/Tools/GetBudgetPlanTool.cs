@@ -32,9 +32,9 @@ public sealed class GetBudgetPlanTool : IAiTool
 
     public string Description =>
         "The user's budget plan: the share of income allocated to Essentials, Growth, Stability, and Rewards, and the " +
-        "stability (emergency) fund's balance, target, and money taken out of it that still has to be put back -- with " +
+        "Stability fund's (the emergency fund's) balance, target, and money taken out of it that still has to be put back -- with " +
         "the fixed payment this cycle, how much has gone back, and the cycle-by-cycle estimate. Pass extraWithdrawal for 'what if I take " +
-        "another X out of my emergency fund': the result gives the new schedule. Use for emergency fund questions and to " +
+        "another X out of my emergency fund': the result gives the new schedule. Use for Stability fund (emergency fund) questions and to " +
         "compare actual bucket spending (get_cycle_summary ledgerNet) with the plan. Quote its figures; never work out a " +
         "repayment yourself.";
 

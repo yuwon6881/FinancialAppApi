@@ -88,7 +88,7 @@ public sealed class LedgerAccountsController : ControllerBase
             return BadRequest(new { message = "At least one account target is required." });
 
         if (ReadAmount(dto.ExpectedBucketTotal) is not { } bucketTotal
-            || !TryReadOptionalAmount(dto.ExpectedRewardsCommitted, out var expectedRewardsCommitted, out _))
+            || !TryReadOptionalAmount(dto.ExpectedCommitted, out var expectedCommitted, out _))
             return BadRequest(new { message = "Enter a valid current bucket balance." });
         var targets = new List<LedgerAccountReconcileTarget>(dto.Targets.Count);
         foreach (var target in dto.Targets)
@@ -107,7 +107,7 @@ public sealed class LedgerAccountsController : ControllerBase
             bucketTotal,
             targets,
             dto.Description,
-            expectedRewardsCommitted.HasValue ? MoneyRounding.RoundMoney(expectedRewardsCommitted.Value) : null);
+            expectedCommitted.HasValue ? MoneyRounding.RoundMoney(expectedCommitted.Value) : null);
         var result = await _accountService.ReconcileAsync(request, HttpContext.RequestAborted);
         if (result.Status == LedgerAccountMutationStatus.Conflict)
             return Conflict(new { message = result.Message });
@@ -252,7 +252,7 @@ public sealed class LedgerAccountReconcileDto
     public string? OperationId { get; set; }
     public string? Bucket { get; set; }
     public JsonElement ExpectedBucketTotal { get; set; }
-    public JsonElement ExpectedRewardsCommitted { get; set; }
+    public JsonElement ExpectedCommitted { get; set; }
     public string? Description { get; set; }
     public List<LedgerAccountReconcileTargetDto>? Targets { get; set; }
 }

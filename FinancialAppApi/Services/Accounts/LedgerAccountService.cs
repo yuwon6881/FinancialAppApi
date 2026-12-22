@@ -52,7 +52,7 @@ public sealed record LedgerAccountReconcileRequest(
     decimal ExpectedBucketTotal,
     IReadOnlyList<LedgerAccountReconcileTarget> Targets,
     string? Description = null,
-    decimal? ExpectedRewardsCommitted = null);
+    decimal? ExpectedCommitted = null);
 
 public sealed record LedgerAccountReconcileTransaction(
     string Id,
