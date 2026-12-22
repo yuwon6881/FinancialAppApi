@@ -39,8 +39,9 @@ public sealed record ReloadState(
     decimal OpenMarkedTotal = 0m,
     decimal OpenRepaidTotal = 0m,
     // What reaching the target dropped this run: the money still owed at each attainment, after any
-    // put-back in the same movement. Lets the client say the IOU ended because the fund is full, not
-    // because the money went back. Transient and never cached: a cycle replays
+    // put-back in the same movement. A withdrawal that leaves the fund at or above its target never
+    // owed anything, so it is not counted. Lets the client say the IOU ended because the fund is
+    // full, not because the money went back. Transient and never cached: a cycle replays
     // from its own opening snapshot, so this is always "dropped in this cycle".
     decimal ClearedAtTarget = 0m,
     // The fund reached its target at least once this run, which settled every withdrawal owed
@@ -124,10 +125,12 @@ public static class StabilityReloadLedger
         var pointIndex = 0;
         var activeTarget = points.Count > 0 ? points[0].TargetStabilityFund : 0m;
 
-        void ClearAtTarget()
+        bool IsAtTarget() => activeTarget > 0m && running >= activeTarget;
+
+        void ClearAtTarget(decimal neverOwed = 0m)
         {
             reachedTarget = true;
-            clearedAtTarget += Outstanding();
+            clearedAtTarget += Math.Max(0m, Outstanding() - neverOwed);
             foreach (var entry in queue)
             {
                 if (entry.TransactionId is not null && obligations.TryGetValue(entry.TransactionId, out var obligation))
@@ -144,7 +147,7 @@ public static class StabilityReloadLedger
         void ApplyPlanPoint(ReloadPlanPoint point)
         {
             activeTarget = point.TargetStabilityFund;
-            if (activeTarget > 0m && running >= activeTarget) ClearAtTarget();
+            if (IsAtTarget()) ClearAtTarget();
         }
 
         void ApplyPlanPointsThrough(DateTime timestamp)
@@ -222,12 +225,14 @@ public static class StabilityReloadLedger
             {
                 var movement = item.Movement;
                 ApplyPlanPointsThrough(item.Timestamp);
+                var wasAtTarget = IsAtTarget();
                 running += movement.Change;
 
                 if (movement.Marked && movement.Change < 0m) RecordMarked(movement);
                 ApplyRepayment(movement.Repayment);
 
-                if (activeTarget > 0m && running >= activeTarget) ClearAtTarget();
+                if (IsAtTarget())
+                    ClearAtTarget(wasAtTarget && movement.Marked ? Math.Max(0m, -movement.Change) : 0m);
             }
 
             while (pointIndex < points.Count)

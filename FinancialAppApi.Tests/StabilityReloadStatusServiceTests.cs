@@ -74,6 +74,32 @@ public sealed class StabilityReloadStatusServiceTests
         Assert.Equal(StabilityReloadStatus.PartlyRepaid, Assert.Single(open).Value);
     }
 
+    // The Stability fund page counts money through the cycle it shows, so a put-back dated next cycle
+    // must not already mark the withdrawal as complete in the Ledger.
+    [Fact]
+    public async Task APutBackDatedNextCycleDoesNotSettleABadgeYet()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedSetting(context, target: 0m);
+        Add(context, "withdrawal", new DateTime(2026, 7, 5), -100m, StabilityReloadIntent.Required);
+        Add(context, "next-cycle", new DateTime(2026, 8, 2), 100m, StabilityReloadIntent.Unanswered,
+            ledgerCategory: "Transfer:Growth->Stability");
+        Add(context, "planned", new DateTime(2026, 8, 3), -40m, StabilityReloadIntent.Required);
+        await context.SaveChangesAsync();
+        string[] ids = ["withdrawal", "planned"];
+
+        var july = new StabilityReloadStatusService(context, clock: ClockAt(new DateTimeOffset(2026, 7, 31, 12, 0, 0, TimeSpan.Zero)));
+        var during = await july.GetStatusMapAsync(forTransactionIds: ids);
+        Assert.Equal(StabilityReloadStatus.Outstanding, during["withdrawal"]);
+        Assert.Equal(StabilityReloadStatus.Outstanding, during["planned"]);
+        Assert.Equal(["withdrawal"], (await july.GetOpenStatusMapAsync()).Keys);
+
+        var august = new StabilityReloadStatusService(context, clock: ClockAt(new DateTimeOffset(2026, 8, 1, 12, 0, 0, TimeSpan.Zero)));
+        var after = await august.GetStatusMapAsync(forTransactionIds: ids);
+        Assert.Equal(StabilityReloadStatus.Complete, after["withdrawal"]);
+        Assert.Equal(StabilityReloadStatus.Outstanding, after["planned"]);
+    }
+
     // Seeding the replay from a cached cycle boundary must reach the same verdict as replaying from
     // the beginning of time. The drawdown here opens several cycles before the repayment that
     // partly discharges it, so a seeded replay only agrees if the carried FIFO queue (STAB-10) is

@@ -132,9 +132,14 @@ public sealed class StabilityReloadStatusService
         int cycleDay,
         CancellationToken cancellationToken)
     {
+        // Through the current cycle only, like the Stability fund page: money dated in a later cycle
+        // has not gone back yet, so it cannot settle a withdrawal's badge today.
+        var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(_clock.Today, cycleDay);
+        var (_, cycleEnd, _) = CategoryAttributionService.GetCycleRange(year, monthIndex, cycleDay);
+        var before = TransactionDate.ExclusiveEndOfDate(DateOnly.FromDateTime(cycleEnd));
         var query = _context.Transactions
             .AsNoTracking()
-            .Where(transaction => transaction.LedgerCategory != "Discarded");
+            .Where(transaction => transaction.LedgerCategory != "Discarded" && transaction.Date < before);
         if (seed is not null)
         {
             var from = seed.Value.From;

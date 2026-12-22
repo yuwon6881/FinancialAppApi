@@ -14,13 +14,13 @@ public sealed record IncomeSplitSpec(decimal Essentials, decimal Growth, decimal
     /// The comma-separated percentage list that follows <c>IncomeSplit:</c> on the wire. Written
     /// with InvariantCulture because <c>CategoryAttributionService.GetCategoryAmount</c> parses it
     /// that way -- a host with a comma decimal separator would otherwise read "12.5" as 125.
-    /// Four decimal places matches the client encoder; an emergency-fund top-up rarely lands on a
-    /// round percentage, and two places would round it away.
+    /// Ten decimal places matches the client encoder: a salary that should just fill the fund has to
+    /// land on that exact cent, and four places left a large one a few cents short.
     /// </summary>
     public string ToSpecString()
     {
         return string.Join(",", new[] { Essentials, Growth, Stability, Rewards }
-            .Select(share => (share * 100m).ToString("0.####", CultureInfo.InvariantCulture)));
+            .Select(share => (share * 100m).ToString("0.##########", CultureInfo.InvariantCulture)));
     }
 
     /// <summary>Parses the percentage list back into fractions. Rejects negatives and bad counts.</summary>
@@ -297,7 +297,7 @@ public static class IncomeSplitPlanner
 
         for (var i = 0; i < shares.Length; i++)
         {
-            shares[i] = Math.Round(shares[i] / total, 6, MidpointRounding.AwayFromZero);
+            shares[i] = Math.Round(shares[i] / total, 12, MidpointRounding.AwayFromZero);
         }
 
         var largest = 0;

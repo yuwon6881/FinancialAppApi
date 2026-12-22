@@ -105,11 +105,55 @@
         "recoveryTopUp": 200.0
       },
       "expected": {
-        "essentials": 0.441177,
-        "growth": 0.220588,
+        "essentials": 0.441176470588,
+        "growth": 0.220588235294,
         "stability": 0.25,
-        "rewards": 0.088235,
-        "specString": "44.1177,22.0588,25,8.8235"
+        "rewards": 0.088235294118,
+        "specString": "44.1176470588,22.0588235294,25,8.8235294118"
+      }
+    },
+    {
+      "id": "deposit-lands-on-the-exact-target-cent",
+      "why": "A salary that fills the fund has to land on the target to the cent. 520.41 of a 12,000 salary is 4.33675%, which four decimal places cut to 4.3367 and left the fund, and the put-back plan, a cent short.",
+      "input": {
+        "amount": 12000.0,
+        "essentialsAlloc": 0.5,
+        "growthAlloc": 0.25,
+        "stabilityAlloc": 0.1,
+        "rewardsAlloc": 0.15,
+        "stabilityBalance": 9479.59,
+        "stabilityTarget": 10000.0,
+        "stabilityOverflowRedirect": "Growth 100%",
+        "recoveryTopUp": 0.0
+      },
+      "expected": {
+        "essentials": 0.5,
+        "growth": 0.3066325,
+        "stability": 0.0433675,
+        "rewards": 0.15,
+        "specString": "50,30.66325,4.33675,15"
+      }
+    },
+    {
+      "id": "large-salary-top-up-keeps-its-cents",
+      "why": "An accepted top-up on a large salary keeps its cents: 1,000.02 on top of 5,000 is 12.00004% of 50,000.",
+      "input": {
+        "amount": 50000.0,
+        "essentialsAlloc": 0.5,
+        "growthAlloc": 0.25,
+        "stabilityAlloc": 0.1,
+        "rewardsAlloc": 0.15,
+        "stabilityBalance": 0.0,
+        "stabilityTarget": 100000.0,
+        "stabilityOverflowRedirect": "Growth 100%",
+        "recoveryTopUp": 1000.02
+      },
+      "expected": {
+        "essentials": 0.488888666667,
+        "growth": 0.244444333333,
+        "stability": 0.1200004,
+        "rewards": 0.1466666,
+        "specString": "48.8888666667,24.4444333333,12.00004,14.66666"
       }
     }
   ]

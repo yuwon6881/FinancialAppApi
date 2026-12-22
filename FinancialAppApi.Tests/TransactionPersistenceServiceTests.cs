@@ -1212,6 +1212,60 @@ public class TransactionPersistenceServiceTests
         Assert.Equal(300m, (await context.Transactions.SingleAsync(t => t.Id == "salary-cap-split-Stability")).Amount);
     }
 
+    // Four decimals of a percentage cut 4.33675% to 4.3367 and left the fund, and with it the whole
+    // put-back plan, one cent short of the target it should have reached.
+    [Fact]
+    public async Task CreateTransactionAsync_FillsTheFundToTheExactCent()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 10000m);
+        context.Transactions.Add(NewTransaction("seed", ledgerCategory: "Stability", amount: 9479.59m));
+        await context.SaveChangesAsync();
+
+        await NewService(context, ClockAt(2026, 7, 9)).CreateTransactionAsync(
+            NewRequest("salary-exact", ledgerCategory: "Income", amount: 12000m));
+
+        Assert.Equal(520.41m, (await context.Transactions.SingleAsync(t => t.Id == "salary-exact-split-Stability")).Amount);
+    }
+
+    [Fact]
+    public async Task CreateTransactionAsync_KeepsTheCentsOfATopUpOnALargeSalary()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 100000m);
+        context.Transactions.AddRange(
+            NewTransaction("stability-peak", ledgerCategory: "Stability", amount: 20000m),
+            NewTransaction("stability-draw", ledgerCategory: "Stability", amount: -10000m));
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context, ClockAt(2026, 7, 9)).CreateTransactionAsync(
+            NewRequest("salary-large", ledgerCategory: "Income", amount: 50000m, recoveryTopUp: 1000.02m));
+
+        Assert.Equal(1000.02m, result.Transaction!.StabilityRecoveryTopUpAmount);
+        Assert.Equal(8500.02m, (await context.Transactions.SingleAsync(t => t.Id == "salary-large-split-Stability")).Amount);
+    }
+
+    // 15% of 666.63 is 99.9945, which the ledger can only post as 99.99: one cent is still owed.
+    [Fact]
+    public async Task CreateTransactionAsync_LetsATopUpCoverTheCentASalaryShareRoundsAway()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 10000m);
+        context.Transactions.AddRange(
+            NewTransaction("stability-peak", ledgerCategory: "Stability", amount: 1000m),
+            NewTransaction("stability-draw", ledgerCategory: "Stability", amount: -100m));
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context, ClockAt(2026, 7, 9)).CreateTransactionAsync(
+            NewRequest("salary-cent", ledgerCategory: "Income", amount: 666.63m, recoveryTopUp: 0.01m));
+
+        Assert.Equal(0.01m, result.Transaction!.StabilityRecoveryTopUpAmount);
+        Assert.InRange((await context.Transactions.SingleAsync(t => t.Id == "salary-cent-split-Stability")).Amount, 100m, 100.01m);
+    }
+
     [Fact]
     public async Task CreateTransactionAsync_PersistsZeroForOrdinarySalary()
     {

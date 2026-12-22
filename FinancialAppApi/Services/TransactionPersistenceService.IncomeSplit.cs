@@ -158,9 +158,11 @@ public partial class TransactionPersistenceService
             : decimal.MaxValue;
         var otherShare = shares.Essentials + shares.Growth + shares.Rewards;
         // The salary's own Stability share already puts money back, so the top-up only covers what
-        // is still owed after it.
+        // is still owed after it. Bucket rows are whole cents, so the share counts for no more than
+        // its whole cents here.
+        var postedStability = Math.Floor(normalStability * 100m) / 100m;
         var capacity = Math.Min(
-            Math.Max(0m, state.OutstandingObligation - normalStability),
+            Math.Max(0m, state.OutstandingObligation - postedStability),
             Math.Min(targetRoomAfterNormal, incomeAmount * otherShare));
         return Math.Floor(Math.Max(0m, capacity) * 100m) / 100m;
     }

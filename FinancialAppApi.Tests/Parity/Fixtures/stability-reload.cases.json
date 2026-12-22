@@ -592,6 +592,104 @@
           }
         ]
       }
+    },
+    {
+      "id": "withdrawal-that-leaves-the-fund-full",
+      "why": "Taking money out of a fund that stays at or above its target owes nothing, so it must not be reported as money the target cleared.",
+      "input": {
+        "opening": {
+          "outstanding": 0.0,
+          "oldestOutstandingDate": null,
+          "obligations": []
+        },
+        "openingBalance": 12000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-from-surplus",
+            "date": "2026-08-05",
+            "change": -500.0,
+            "repayment": 0.0,
+            "marked": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 0.0,
+        "oldestOutstandingDate": null,
+        "markedThisRun": 500.0,
+        "repaidThisRun": 0.0,
+        "openMarkedTotal": 0.0,
+        "openRepaidTotal": 0.0,
+        "clearedAtTarget": 0.0,
+        "obligations": [
+          {
+            "transactionId": "tx-from-surplus",
+            "originalAmount": 500.0,
+            "remainingAmount": 0.0,
+            "date": "2026-08-05"
+          }
+        ]
+      }
+    },
+    {
+      "id": "put-back-reaches-the-target-to-the-cent",
+      "why": "Cents that do not add up exactly in floating point must still reach the target: 8,615.71 less 450.89 plus 1,835.18 is 10,000.00, and that clears everything still owed.",
+      "input": {
+        "opening": {
+          "outstanding": 5000.0,
+          "oldestOutstandingDate": "2026-06-08",
+          "obligations": [
+            {
+              "transactionId": "tx-earlier",
+              "originalAmount": 5000.0,
+              "remainingAmount": 5000.0,
+              "date": "2026-06-08"
+            }
+          ]
+        },
+        "openingBalance": 8615.71,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-out",
+            "date": "2026-08-05",
+            "change": -450.89,
+            "repayment": 0.0,
+            "marked": true
+          },
+          {
+            "id": "tx-in",
+            "date": "2026-08-06",
+            "change": 1835.18,
+            "repayment": 1835.18,
+            "marked": false
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 0.0,
+        "oldestOutstandingDate": null,
+        "markedThisRun": 450.89,
+        "repaidThisRun": 0.0,
+        "openMarkedTotal": 0.0,
+        "openRepaidTotal": 0.0,
+        "clearedAtTarget": 3615.71,
+        "obligations": [
+          {
+            "transactionId": "tx-earlier",
+            "originalAmount": 5000.0,
+            "remainingAmount": 0.0,
+            "date": "2026-06-08"
+          },
+          {
+            "transactionId": "tx-out",
+            "originalAmount": 450.89,
+            "remainingAmount": 0.0,
+            "date": "2026-08-05"
+          }
+        ]
+      }
     }
   ]
 }

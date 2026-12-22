@@ -923,6 +923,27 @@ public class StabilityRecoveryServiceTests
     }
 
     [Fact]
+    public async Task ReachingTheTargetReportsTheSameClearedAmountOnTheDashboardAndTheSchedule()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 1000m);
+        Add(context, "opening", new DateTime(2026, 5, 4), "Stability", 1200m);
+        Add(context, "drawdown", new DateTime(2026, 6, 4), "Stability", -500m);
+        var deposit = Add(context, "deposit", new DateTime(2026, 7, 4), "Stability", 300m);
+        await context.SaveChangesAsync();
+
+        var recovery = await Build(context, setting, 2026, 7, opening: 700m, current: 1000m, deposit);
+        // Ask AI reads the schedule rather than the dashboard block, so it has to say the same.
+        var schedule = await NewService(context)
+            .GetRecoveryScheduleAsync(setting, new DateOnly(2026, 7, 10));
+
+        Assert.Equal(200m, Money(recovery.ClearedAtTargetThisCycle));
+        Assert.Equal(200m, schedule.ClearedAtTargetThisCycle);
+        Assert.Equal(0m, Money(recovery.OutstandingShortfall));
+        Assert.Equal(0m, schedule.Outstanding);
+    }
+
+    [Fact]
     public async Task BuildAsync_CycleWithNothingOwedReportsNothingClearedAtTarget()
     {
         await using var context = NewContext();
