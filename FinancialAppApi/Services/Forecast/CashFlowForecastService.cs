@@ -2,6 +2,8 @@ using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.Accounts;
 using FinancialAppApi.Services.Loans;
+using FinancialAppApi.Services.SavingsGoals;
+using FinancialAppApi.Services.Stability;
 using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Services.Forecast;
@@ -25,18 +27,23 @@ public sealed record CashFlowForecastResponse(
     decimal StabilityTarget,
     CashFlowForecastResult Forecast,
     // Bills the scenario leaves out, so the workspace can name them and offer to bring them back.
-    IReadOnlyList<ForecastItem> SkippedBills);
+    IReadOnlyList<ForecastItem> SkippedBills,
+    // Income already recorded this cycle. The projection adds none, so zero means today's balances
+    // are still waiting for this cycle's pay.
+    decimal IncomeThisCycle);
 
 /// <summary>
 /// Gathers the real inputs (bucket balances, allocation settings, upcoming bills) and hands them
-/// with the scenario to <see cref="CashFlowForecastCalculator"/>. Read-only: it never writes.
+/// with the scenario to <see cref="CashFlowForecastCalculator"/>. Read-only over the user's records;
+/// like the dashboard, it may fill the derived cycle cache.
 /// </summary>
 public sealed class CashFlowForecastService(
     AppDbContext context,
     LedgerAccountService accounts,
     RecurringOccurrenceService occurrences,
     FinancialClock clock,
-    LoanService? loanService = null)
+    LoanService? loanService = null,
+    StabilityRecoveryService? stabilityService = null)
 {
     public const int MinCycles = 1;
     public const int MaxCycles = 12;
@@ -45,6 +52,8 @@ public sealed class CashFlowForecastService(
     public const decimal MaxAmount = 100_000_000m;
 
     private readonly LoanService _loans = loanService ?? new LoanService(context, clock: clock);
+    private readonly StabilityRecoveryService _stability =
+        stabilityService ?? new StabilityRecoveryService(context, new CycleBalanceService(context), clock);
 
     public static string BillKey(string paymentId, DateOnly date) => $"{paymentId}:{date:yyyy-MM-dd}";
 
@@ -123,8 +132,46 @@ public sealed class CashFlowForecastService(
             setting.StabilityOverflowRedirect,
             scenario.IncomePerCycle,
             scenario.EverydaySpendingPerCycle,
-            items));
-        return new CashFlowForecastResponse(today, setting.TargetStabilityFund, result, skippedBills);
+            items)
+        {
+            Commitments = await LoadCommitmentsAsync(today, setting.CycleDay, ct),
+            StabilityOwed = (await _stability.GetStabilityStateAsync(setting, today, null, ct)).OutstandingObligation,
+        });
+        return new CashFlowForecastResponse(
+            today, setting.TargetStabilityFund, result, skippedBills, await IncomeThisCycleAsync(today, setting.CycleDay, ct));
+    }
+
+    /// <summary>Open commitments at the pace their own page shows, so the two never disagree.</summary>
+    private async Task<List<ForecastCommitment>> LoadCommitmentsAsync(DateOnly today, int cycleDay, CancellationToken ct)
+    {
+        var goals = await context.SavingsGoals.AsNoTracking()
+            .Where(goal => goal.Status == SavingsGoalStatus.Active)
+            .ToListAsync(ct);
+        var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(today, cycleDay);
+        var cycleKey = StabilityIouPlanner.CycleKey(year, monthIndex);
+        var commitments = new List<ForecastCommitment>(goals.Count);
+        foreach (var goal in goals)
+        {
+            if (ForecastBuckets.Normalize(goal.FundingBucket) is not { } bucket) continue;
+            var pace = SavingsGoalPacing.ComputePace(goal, today, cycleDay, cycleKey);
+            commitments.Add(new ForecastCommitment(
+                bucket, goal.EarmarkedAmount, pace.OutstandingThisCycle, pace.Remaining, pace.CyclesRemaining));
+        }
+        return commitments;
+    }
+
+    private async Task<decimal> IncomeThisCycleAsync(DateOnly today, int cycleDay, CancellationToken ct)
+    {
+        var range = AI.AiCycleResolver.Range(AI.AiCycleResolver.Current(today, cycleDay), cycleDay);
+        var start = TransactionDate.StartOfDate(range.FirstDate);
+        var end = TransactionDate.ExclusiveEndOfDate(range.LastDate);
+        var inflows = await context.Transactions.AsNoTracking()
+            .Where(transaction => transaction.Date >= start && transaction.Date < end && transaction.Amount > 0m)
+            .Select(transaction => new { transaction.Amount, transaction.Category, transaction.LedgerCategory })
+            .ToListAsync(ct);
+        return inflows
+            .Where(row => TransactionReportSemantics.IsReportableIncome(row.Amount, row.Category, row.LedgerCategory))
+            .Sum(row => row.Amount);
     }
 
     /// <summary>The rest of the current cycle (from today) followed by <paramref name="cycles"/> whole cycles.</summary>

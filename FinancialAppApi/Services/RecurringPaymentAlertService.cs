@@ -48,14 +48,14 @@ public class RecurringPaymentAlertService
         CancellationToken cancellationToken = default) =>
         (await GetDashboardAlertsAsync(cycleDay, activeRecurringPayments, DateOnly.MinValue, cancellationToken)).Alerts;
 
-    internal async Task<(List<object> Alerts, decimal Essentials, decimal Rewards)> GetDashboardAlertsAsync(
+    internal async Task<(List<object> Alerts, decimal Essentials, decimal Growth, decimal Rewards)> GetDashboardAlertsAsync(
         int cycleDay,
         List<RecurringPayment> activeRecurring,
         DateOnly cycleStart,
         CancellationToken cancellationToken)
     {
         var occurrences = await _occurrenceLedger.GetPendingDueAsync(activeRecurring, cancellationToken);
-        if (occurrences.Count == 0) return ([], 0m, 0m);
+        if (occurrences.Count == 0) return ([], 0m, 0m, 0m);
 
         var partiallyPaid = occurrences.Where(o => o.Status == RecurringOccurrenceStatus.PartiallyPaid).ToList();
         var transactionsByOcc = new Dictionary<(string PaymentId, DateOnly Date), List<Transaction>>();
@@ -83,7 +83,7 @@ public class RecurringPaymentAlertService
             payment => Math.Abs(payment.Amount),
             StringComparer.Ordinal);
 
-        decimal essentials = 0m, rewards = 0m;
+        decimal essentials = 0m, growth = 0m, rewards = 0m;
         var alerts = occurrences.Select(occurrence =>
         {
             var txs = transactionsByOcc.GetValueOrDefault((occurrence.RecurringPaymentId, occurrence.OccurrenceDate)) ?? [];
@@ -98,6 +98,7 @@ public class RecurringPaymentAlertService
             if (occurrence.OccurrenceDate < cycleStart && parentAmounts.ContainsKey(occurrence.RecurringPaymentId))
             {
                 if (string.Equals(occurrence.LedgerCategory, "Essentials", StringComparison.OrdinalIgnoreCase)) essentials += owed;
+                if (string.Equals(occurrence.LedgerCategory, "Growth", StringComparison.OrdinalIgnoreCase)) growth += owed;
                 if (string.Equals(occurrence.LedgerCategory, "Rewards", StringComparison.OrdinalIgnoreCase)) rewards += owed;
             }
 
@@ -130,7 +131,7 @@ public class RecurringPaymentAlertService
                 cycleLabel
             };
         }).ToList();
-        return (alerts, essentials, rewards);
+        return (alerts, essentials, growth, rewards);
     }
 
 }

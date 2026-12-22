@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.SavingsGoals;
+using FinancialAppApi.Services.Stability;
 using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Services.AI.Tools;
@@ -98,6 +99,15 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
         });
     }
 
+    // The Rewards page's own figure: each salary at the shares of the plan it was posted under, so a
+    // mid-cycle plan change does not re-split pay that already arrived.
+    private async Task<decimal> PlannedRewardsAsync(List<Transaction> income, CancellationToken cancellationToken)
+    {
+        var setting = await _context.FinancialSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken) ?? new FinancialSetting();
+        var revisions = await new StabilityPlanRevisionService(_context).GetAsync(setting, cancellationToken);
+        return StabilityPlanRevisionService.PlannedTargets(setting, revisions, income, DateTime.UtcNow).Targets.Rewards;
+    }
+
     private async Task<object?> ForecastAsync(
         IReadOnlyList<AiAssistantService.AiWishlistRow> wishlist,
         string? rewardName,
@@ -114,12 +124,8 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
             cancellationToken);
         var currentRange = AiCycleResolver.Range(current, context.CycleDay);
         var income = await _transactions.Scoped(new AiTransactionFilter([currentRange], TxType: "income"))
-            .SumAsync(row => row.Amount, cancellationToken);
-        var rewardsAllocation = income > 0m
-            ? await _context.FinancialSettings.AsNoTracking()
-                .Select(setting => (decimal?)setting.RewardsAlloc).FirstOrDefaultAsync(cancellationToken)
-                ?? new FinancialSetting().RewardsAlloc
-            : 0m;
+            .ToListAsync(cancellationToken);
+        var plannedRewards = income.Count > 0 ? await PlannedRewardsAsync(income, cancellationToken) : (decimal?)null;
 
         var results = AiAssistantService.ComputeWishlistForecast(new AiAssistantService.WishlistForecastPolicy(
             wishlist,
@@ -133,7 +139,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
             rewardName,
             rewardsPool.Unassigned,
             rewardsPool.UnfinishedRequiredPerCycle,
-            income > 0m ? income * rewardsAllocation : null,
+            plannedRewards,
             goals.Where(goal => goal.Status == SavingsGoalStatus.Active && goal.FundingBucket == SavingsGoalFundingBucket.Rewards)
                 .Select(goal => SavingsGoalPacing.ComputePace(goal, context.Today, context.CycleDay, rewardsPool.CurrentCycleKey))
                 .Where(pace => !pace.IsFunded).ToList(),

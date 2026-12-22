@@ -114,7 +114,7 @@ public partial class SavingsGoalService
             var room = Math.Max(0m, goal.TargetAmount - goal.EarmarkedAmount);
             return new SavingsGoalResult(
                 SavingsGoalMutationStatus.Conflict,
-                Message: $"Only RM {room:0.##} of room is left before the target. Raise the target first.");
+                Message: $"Only {room:0.00} of room is left before the target. Raise the target first.");
         }
 
         var transaction = new Transaction

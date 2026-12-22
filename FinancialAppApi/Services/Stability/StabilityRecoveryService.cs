@@ -66,8 +66,8 @@ public sealed record StabilityRecoveryDto(
     string RepaidTotal,
     string EssentialsCommitted,
     string RewardsCommitted,
-    // What Growth commitments already hold or still need this cycle: a top-up drawn from Growth
-    // must not spend it. Growth has no bills, so this is commitments alone.
+    // Growth's unpaid bills plus what its commitments hold or still need this cycle: a top-up drawn
+    // from Growth must not spend it.
     string GrowthCommitted,
     IReadOnlyList<StabilityRecoveryDrawDto> SuggestedDraws,
     // The exact date of the oldest still-outstanding marked drawdown, or null when nothing is owed.
@@ -191,7 +191,7 @@ public partial class StabilityRecoveryService
     /// Builds the dashboard's IOU block for the cycle the caller is showing.
     /// <para>
     /// <c>essentialsCommitted</c> is this cycle's unpaid Essentials bills, which the caller already
-    /// has. The caller also supplies unpaid recurring Rewards bills. Each active commitment is then
+    /// has. The caller also supplies unpaid recurring Rewards and Growth bills. Each active commitment is then
     /// added to the floor of the bucket it draws on (Essentials, Growth or Rewards), so refilling the
     /// buffer never spends money already promised somewhere else.
     /// </para>
@@ -205,7 +205,8 @@ public partial class StabilityRecoveryService
         decimal currentStability,
         decimal essentialsCommitted,
         CancellationToken cancellationToken = default,
-        decimal rewardsRecurringCommitted = 0m)
+        decimal rewardsRecurringCommitted = 0m,
+        decimal growthRecurringCommitted = 0m)
     {
         var planRevisions = await _planRevisionService.GetAsync(setting, cancellationToken);
 
@@ -244,7 +245,8 @@ public partial class StabilityRecoveryService
             + goalCommitments.GetValueOrDefault(SavingsGoalFundingBucket.Essentials);
         var committedRewards = rewardsRecurringCommitted
             + goalCommitments.GetValueOrDefault(SavingsGoalFundingBucket.Rewards);
-        var committedGrowth = goalCommitments.GetValueOrDefault(SavingsGoalFundingBucket.Growth);
+        var committedGrowth = growthRecurringCommitted
+            + goalCommitments.GetValueOrDefault(SavingsGoalFundingBucket.Growth);
 
         return new StabilityRecoveryDto(
             replay.Outstanding > 0m,

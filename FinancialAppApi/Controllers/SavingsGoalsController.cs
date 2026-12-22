@@ -118,11 +118,16 @@ public partial class SavingsGoalsController : ControllerBase
     public async Task<IActionResult> Contribute(int id, [FromBody] SavingsGoalContributionDto dto)
     {
         var amount = Math.Round(ReadWireAmount(dto.Amount), 2, MidpointRounding.AwayFromZero);
-        var result = await _savingsGoalService.ContributeAsync(id, amount, HttpContext.RequestAborted);
+        var result = await _savingsGoalService.ContributeAsync(
+            id,
+            amount,
+            HttpContext.RequestAborted,
+            ReadOptionalWireAmount(dto.ExpectedEarmarkedAmount),
+            ReadOptionalWireAmount(dto.CycleFundingChange));
         return result.Status switch
         {
             SavingsGoalMutationStatus.NotFound => NotFound(),
-            SavingsGoalMutationStatus.Success => Ok(MapToContributionDto(result.Goal!, result.AppliedAmount ?? 0m)),
+            SavingsGoalMutationStatus.Success => Ok(MapToContributionDto(result)),
             SavingsGoalMutationStatus.Conflict => Conflict(new { message = result.Message }),
             _ => BadRequest(new { message = result.Message })
         };
@@ -246,8 +251,12 @@ public partial class SavingsGoalsController : ControllerBase
 
     // Undo and the success message reverse the earmark change the server applied after clamping,
     // which can be smaller than the amount the user asked to move.
-    private static SavingsGoalContributionResultDto MapToContributionDto(SavingsGoal goal, decimal applied) =>
-        FillDto(new SavingsGoalContributionResultDto { AppliedAmount = ObfuscationHelper.Obfuscate(applied) }, goal);
+    private static SavingsGoalContributionResultDto MapToContributionDto(SavingsGoalResult result) =>
+        FillDto(new SavingsGoalContributionResultDto
+        {
+            AppliedAmount = ObfuscationHelper.Obfuscate(result.AppliedAmount ?? 0m),
+            AppliedCycleFunding = ObfuscationHelper.Obfuscate(result.AppliedCycleFunding ?? 0m),
+        }, result.Goal!);
 
     internal static SavingsGoalPoolDto MapToDto(SavingsGoalPoolSummary summary)
     {
@@ -262,6 +271,11 @@ public partial class SavingsGoalsController : ControllerBase
             CurrentCycleKey = summary.CurrentCycleKey
         };
     }
+
+    private static decimal? ReadOptionalWireAmount(JsonElement amount) =>
+        amount.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+            ? null
+            : Math.Round(ReadWireAmount(amount), 2, MidpointRounding.AwayFromZero);
 
     private static decimal ReadWireAmount(JsonElement amount)
     {
@@ -294,6 +308,10 @@ public class SavingsGoalMutationDto
 public class SavingsGoalContributionDto
 {
     public JsonElement Amount { get; set; }
+    /// <summary>What the caller saw set aside. When it no longer matches, nothing moves.</summary>
+    public JsonElement ExpectedEarmarkedAmount { get; set; }
+    /// <summary>Undo only: how far this cycle's funding should move, when that is not the amount.</summary>
+    public JsonElement CycleFundingChange { get; set; }
 }
 
 public sealed class SavingsGoalRestoreDto : SavingsGoalMutationDto
@@ -337,6 +355,8 @@ public class SavingsGoalContributionResultDto : SavingsGoalDto
 {
     /// <summary>The earmark change actually applied, signed; obfuscated like every amount.</summary>
     public string AppliedAmount { get; set; } = string.Empty;
+    /// <summary>How far this cycle's funding moved, signed; Undo sends its opposite back.</summary>
+    public string AppliedCycleFunding { get; set; } = string.Empty;
 }
 
 public class SavingsGoalPoolDto

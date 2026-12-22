@@ -31,7 +31,8 @@ public sealed record SavingsGoalResult(
     string? Message = null,
     string? Code = null,
     IReadOnlyList<string>? MissingBuckets = null,
-    decimal? AppliedAmount = null);
+    decimal? AppliedAmount = null,
+    decimal? AppliedCycleFunding = null);
 
 public sealed record SavingsGoalFundingResult(
     SavingsGoalMutationStatus Status,
@@ -392,11 +393,20 @@ public partial class SavingsGoalService
     /// Moves money into (positive) or out of (negative) a single goal's earmark. This is the manual
     /// escape hatch for windfalls and for raiding one goal to cover another; the automatic path is
     /// <see cref="FundCurrentCycleAsync"/>.
+    /// <para>
+    /// <paramref name="expectedEarmarked"/> is what the caller saw set aside when it asked. A retry
+    /// after a lost response finds the first move already made and is refused instead of moving the
+    /// money twice. <paramref name="cycleFundingChange"/> is for Undo: a release of older money
+    /// leaves this cycle's tally at zero, so putting it back must restore the tally's own change
+    /// rather than count the whole amount as this cycle's funding.
+    /// </para>
     /// </summary>
     public async Task<SavingsGoalResult> ContributeAsync(
         int id,
         decimal amount,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        decimal? expectedEarmarked = null,
+        decimal? cycleFundingChange = null)
     {
         if (amount == 0m)
         {
@@ -410,6 +420,13 @@ public partial class SavingsGoalService
                 SavingsGoalMutationStatus.ContributionInvalid,
                 Message: $"Contribution amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
         }
+        if (cycleFundingChange is { } change
+            && (Math.Abs(change) > Math.Abs(amount) || (change != 0m && Math.Sign(change) != Math.Sign(amount))))
+        {
+            return new SavingsGoalResult(
+                SavingsGoalMutationStatus.ContributionInvalid,
+                Message: "The cycle funding change must go the same way as the amount and cannot exceed it.");
+        }
 
         await using var poolLock = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);
         var goal = await _context.SavingsGoals.FindAsync([id], cancellationToken);
@@ -419,6 +436,13 @@ public partial class SavingsGoalService
             return new SavingsGoalResult(
                 SavingsGoalMutationStatus.AlreadyCompleted,
                 Message: "This goal is already completed.");
+        }
+        if (expectedEarmarked is { } expected && expected != goal.EarmarkedAmount)
+        {
+            return new SavingsGoalResult(
+                SavingsGoalMutationStatus.Conflict,
+                goal,
+                Message: $"This commitment now has {goal.EarmarkedAmount:0.00} set aside, so nothing more was moved. Check the amount and try again.");
         }
 
         if (amount > 0m)
@@ -433,7 +457,8 @@ public partial class SavingsGoalService
         // Credit the *applied* delta, not the requested one, so a clamped top-up does not claim more
         // of this cycle's entitlement than it actually consumed. The caller's Undo reverses it too.
         var applied = next - goal.EarmarkedAmount;
-        ApplyCycleFunding(goal, applied, await GetCurrentCycleKeyAsync(cancellationToken));
+        var cycleKey = await GetCurrentCycleKeyAsync(cancellationToken);
+        var appliedCycleFunding = ApplyCycleFunding(goal, cycleFundingChange ?? applied, cycleKey);
         if (next != goal.EarmarkedAmount) InvalidateCompletionUndo(goal);
         goal.EarmarkedAmount = next;
 
@@ -447,20 +472,23 @@ public partial class SavingsGoalService
                 SavingsGoalMutationStatus.Conflict,
                 Message: "This commitment changed while money was being moved. Refresh and try again.");
         }
-        return new SavingsGoalResult(SavingsGoalMutationStatus.Success, goal, AppliedAmount: applied);
+        return new SavingsGoalResult(
+            SavingsGoalMutationStatus.Success, goal, AppliedAmount: applied, AppliedCycleFunding: appliedCycleFunding);
     }
 
     /// <summary>
     /// Folds a change to a goal's earmark into its per-cycle tally, resetting the tally first when it
     /// belongs to an older cycle. Manual top-ups and automatic funding both land here, which is what
-    /// lets "Fund this cycle" skip a goal the user already topped up by hand.
+    /// lets "Fund this cycle" skip a goal the user already topped up by hand. Returns how far the
+    /// tally actually moved, which is what an Undo has to reverse.
     /// </summary>
-    private static void ApplyCycleFunding(SavingsGoal goal, decimal delta, string cycleKey)
+    private static decimal ApplyCycleFunding(SavingsGoal goal, decimal delta, string cycleKey)
     {
         var current = goal.CycleFundedKey == cycleKey ? goal.CycleFundedAmount : 0m;
         // Floored at zero: releasing money that was set aside in an earlier cycle must not inflate
         // this cycle's entitlement into a negative tally.
         goal.CycleFundedAmount = Math.Max(0m, current + delta);
         goal.CycleFundedKey = cycleKey;
+        return goal.CycleFundedAmount - current;
     }
 }

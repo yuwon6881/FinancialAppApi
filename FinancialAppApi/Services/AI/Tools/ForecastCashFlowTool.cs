@@ -17,7 +17,9 @@ public sealed class ForecastCashFlowTool(CashFlowForecastService forecast) : IAi
     public string Description =>
         "Run the app's Forecast (the same projection as the Forecast screen): each bucket's balance (Essentials, Growth, " +
         "Stability, Rewards) from today through the rest of this cycle and the next N cycles (default 4, max 12), taking " +
-        "every upcoming recurring bill and loan instalment from the user's records. Optional what-ifs: incomePerCycle " +
+        "every upcoming recurring bill and loan instalment from the user's records. Each cycle also states what commitments " +
+        "will hold (heldForCommitments), what is left after them (freeAfterCommitments) and what is still owed back to " +
+        "Stability. Optional what-ifs: incomePerCycle " +
         "(split like a salary on each payday, Stability target cap included; omitted means income is unknown, so later " +
         "balances show bills only), everydaySpendingPerCycle (extra Essentials spending), whatIfs (dated one-off " +
         "spending from a bucket as a negative amount, money added to a bucket as positive, or extra income with no " +
@@ -79,8 +81,12 @@ public sealed class ForecastCashFlowTool(CashFlowForecastService forecast) : IAi
                 moneyIn = cycle.MoneyIn,
                 moneyOut = cycle.MoneyOut,
                 closing = cycle.Closing,
+                heldForCommitments = cycle.Committed,
+                freeAfterCommitments = cycle.Closing.ToDictionary(
+                    pair => pair.Key, pair => pair.Value - cycle.Committed[pair.Key]),
                 shortBuckets = cycle.ShortBuckets,
                 stabilityTargetReached = cycle.StabilityTargetReached,
+                stillOwedToStability = cycle.StabilityOwed,
                 lines = shown.Select(line => new
                 {
                     date = line.Date,
@@ -99,6 +105,8 @@ public sealed class ForecastCashFlowTool(CashFlowForecastService forecast) : IAi
             today = response.Today,
             stabilityTarget = response.StabilityTarget,
             stabilityTargetReachedOn = result.StabilityTargetReachedOn,
+            stabilityPutBackOn = result.StabilityPutBackOn,
+            incomeThisCycle = response.IncomeThisCycle,
             incomeKnown = result.IncomeKnown,
             everydaySpendingIncluded = result.EverydaySpendingIncluded,
             cycles,
@@ -110,7 +118,7 @@ public sealed class ForecastCashFlowTool(CashFlowForecastService forecast) : IAi
                 amount = bill.Amount,
                 billKey = bill.SourceId
             }).ToList(),
-            assumptions = Assumptions(result)
+            assumptions = Assumptions(result, response.IncomeThisCycle)
         }, truncated: truncated);
     }
 
@@ -161,12 +169,16 @@ public sealed class ForecastCashFlowTool(CashFlowForecastService forecast) : IAi
         return separator > 0 ? billKey[..separator] : null;
     }
 
-    private static List<string> Assumptions(CashFlowForecastResult result)
+    private static List<string> Assumptions(CashFlowForecastResult result, decimal incomeThisCycle)
     {
         var assumptions = new List<string>
         {
             "Starts from today's real bucket balances and takes every upcoming recurring bill and loan instalment; paused bills are left out.",
-            "This cycle's salary is already in today's balances, so the current cycle receives no further income."
+            incomeThisCycle > 0m
+                ? "Income recorded this cycle is already in today's balances, so the current cycle receives no more."
+                : "No income is recorded this cycle and none is assumed for it; add it as a what-if if it is still to come.",
+            "heldForCommitments assumes each commitment is set aside at its own pace; closing balances still include that money.",
+            "Money put into Stability repays what is owed to it. The app never moves money there by itself."
         };
         assumptions.Add(result.IncomeKnown
             ? "Income lands on each payday and is split by the allocation settings, stopping at the Stability target."

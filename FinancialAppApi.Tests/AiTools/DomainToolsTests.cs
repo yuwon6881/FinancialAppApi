@@ -256,6 +256,36 @@ public class DomainToolsTests
         Assert.Equal(AiCycleResolver.Range(next, NewContext().CycleDay).FirstDate.ToString("yyyy-MM-dd"), forecast.GetProperty("estimatedDate").GetString());
     }
 
+    // The Rewards page budgets each salary by the plan it was posted under; raising the share later
+    // must not make Ask AI quote a bigger one for pay that already arrived.
+    [Fact]
+    public async Task GoalsAndRewards_BudgetsEachSalaryByItsOwnPlan()
+    {
+        await using var db = TestHelpers.NewInMemoryContext();
+        TestHelpers.SeedLedgerAccounts(db);
+        db.FinancialSettings.Add(new FinancialSetting
+        {
+            CycleDay = CycleDay, EssentialsAlloc = 0.40m, GrowthAlloc = 0.25m, StabilityAlloc = 0.15m, RewardsAlloc = 0.20m,
+        });
+        var salary = Txn("income", NewContext().Today, "Salary", 4000m, "Salary", "Income");
+        StabilityPlanRevision Revision(DateTime effectiveAt, decimal essentials, decimal rewards) => new()
+        {
+            EffectiveAt = effectiveAt, EssentialsAlloc = essentials, GrowthAlloc = 0.25m, StabilityAlloc = 0.15m, RewardsAlloc = rewards,
+        };
+        db.StabilityPlanRevisions.AddRange(
+            Revision(DateTime.UnixEpoch, 0.50m, 0.10m),
+            Revision(DateTime.SpecifyKind(salary.PostedAt, DateTimeKind.Utc).AddHours(1), 0.40m, 0.20m));
+        db.Transactions.Add(salary);
+        db.WishlistItems.Add(new WishlistItem { Name = "Camera", Price = 400m, IsActive = true });
+        await db.SaveChangesAsync();
+        var tool = new GetGoalsAndRewardsTool(db, NewGoalService(db), new AiTransactionQueryService(db));
+
+        var forecast = Parse(await RunAsync(NewExecutor(tool), NewContext(), "get_goals_and_rewards"))
+            .GetProperty("data").GetProperty("forecast")[0];
+
+        Assert.Equal(400m, forecast.GetProperty("savingsPerCycle").GetDecimal());
+    }
+
     [Fact]
     public async Task GoalsAndRewards_ExcludesFullyFundedCommitmentsFromFutureSavingsRate()
     {

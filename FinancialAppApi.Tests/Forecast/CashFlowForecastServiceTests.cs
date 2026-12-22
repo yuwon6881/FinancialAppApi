@@ -183,7 +183,9 @@ public sealed class CashFlowForecastServiceTests
     {
         await using var context = Seed();
         var items = new[] { new CashFlowScenarioItem(new DateOnly(2026, 12, 10), -1800m, "essentials", " Tooth crown ") };
-        var before = context.ChangeTracker.Entries().Count();
+        // The derived cycle cache may be filled, as on any dashboard read; no record may change.
+        int Records() => context.ChangeTracker.Entries().Count(entry => entry.Entity is not CycleBalance);
+        var before = Records();
 
         var response = await NewService(context).ForecastAsync(Scenario(income: 4800m, items: items), CancellationToken.None);
 
@@ -191,7 +193,8 @@ public sealed class CashFlowForecastServiceTests
         Assert.Equal("Tooth crown", crown.Label);
         Assert.Equal("Essentials", crown.Bucket);
         Assert.Equal(0, context.Transactions.Count(transaction => transaction.Id != "salary"));
-        Assert.Equal(before, context.ChangeTracker.Entries().Count());
+        Assert.Equal(before, Records());
+        Assert.False(context.ChangeTracker.HasChanges());
     }
 
     private static void AddLoan(AppDbContext context, string interestMethod, decimal principal, decimal rate, int term, decimal billAmount)
@@ -349,5 +352,100 @@ public sealed class CashFlowForecastServiceTests
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
+    private static SavingsGoal Commitment(string bucket, decimal target, decimal earmarked, DateOnly due, string status = SavingsGoalStatus.Active) => new()
+    {
+        UserId = TestHelpers.DefaultUserId,
+        Name = "Insurance",
+        FundingBucket = bucket,
+        TargetAmount = target,
+        EarmarkedAmount = earmarked,
+        TargetDate = due.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+        Status = status,
+    };
+
+    [Fact]
+    public async Task Commitments_AreHeldAtTheirOwnPace_AndCompletedOnesAreNot()
+    {
+        await using var context = Seed(active: false);
+        // Due in the cycle that starts 28 December: three cycles counting this one, so 100 each.
+        context.SavingsGoals.AddRange(
+            Commitment("Essentials", target: 400m, earmarked: 100m, due: new DateOnly(2027, 1, 10)),
+            Commitment("Essentials", target: 900m, earmarked: 0m, due: new DateOnly(2027, 1, 10), SavingsGoalStatus.Completed));
+        await context.SaveChangesAsync();
+
+        var cycles = (await NewService(context).ForecastAsync(Scenario(), CancellationToken.None)).Forecast.Cycles;
+
+        Assert.Equal([200m, 300m, 400m], cycles.Select(cycle => cycle.Committed["Essentials"]));
+        Assert.All(cycles, cycle => Assert.Equal(3000m, cycle.Closing["Essentials"]));
+    }
+
+    [Fact]
+    public async Task MoneyOwedToStability_StartsFromTheLedger_AndIncomePutsItBack()
+    {
+        await using var context = Seed(active: false);
+        context.Transactions.AddRange(
+            new Transaction
+            {
+                Id = "fund",
+                UserId = TestHelpers.DefaultUserId,
+                Date = new DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc),
+                PostedAt = new DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc),
+                Description = "Opening",
+                Category = "Adjustment",
+                LedgerCategory = "Stability",
+                Amount = 2000m,
+                AccountId = TestHelpers.AccountIdFor("Stability"),
+            },
+            new Transaction
+            {
+                Id = "repair",
+                UserId = TestHelpers.DefaultUserId,
+                Date = new DateTime(2026, 11, 3, 0, 0, 0, DateTimeKind.Utc),
+                PostedAt = new DateTime(2026, 11, 3, 0, 0, 0, DateTimeKind.Utc),
+                Description = "Repair",
+                Category = "Home",
+                LedgerCategory = "Stability",
+                Amount = -300m,
+                AccountId = TestHelpers.AccountIdFor("Stability"),
+                StabilityReloadIntent = StabilityReloadIntent.Required,
+            });
+        await context.SaveChangesAsync();
+
+        var without = (await NewService(context).ForecastAsync(Scenario(), CancellationToken.None)).Forecast;
+        var with = (await NewService(context).ForecastAsync(Scenario(income: 10000m), CancellationToken.None)).Forecast;
+
+        Assert.All(without.Cycles, cycle => Assert.Equal(300m, cycle.StabilityOwed));
+        Assert.Null(without.StabilityPutBackOn);
+        Assert.Equal(300m, with.Cycles[0].StabilityOwed);
+        Assert.Equal(0m, with.Cycles[1].StabilityOwed);
+        Assert.Equal(new DateOnly(2026, 11, 28), with.StabilityPutBackOn);
+    }
+
+    [Fact]
+    public async Task IncomeThisCycle_CountsRecordedPay_AndNothingElse()
+    {
+        await using var context = Seed(active: false);
+        // The seeded 3,000 is an opening balance, not pay.
+        Assert.Equal(0m, (await NewService(context).ForecastAsync(Scenario(), CancellationToken.None)).IncomeThisCycle);
+
+        Transaction Pay(string id, DateTime date) => new()
+        {
+            Id = id,
+            UserId = TestHelpers.DefaultUserId,
+            Date = date,
+            PostedAt = date,
+            Description = "Salary",
+            Category = "Salary",
+            LedgerCategory = "Income",
+            Amount = 5000m,
+        };
+        context.Transactions.AddRange(
+            Pay("this-cycle", new DateTime(2026, 10, 28, 0, 0, 0, DateTimeKind.Utc)),
+            Pay("last-cycle", new DateTime(2026, 10, 27, 0, 0, 0, DateTimeKind.Utc)));
+        await context.SaveChangesAsync();
+
+        Assert.Equal(5000m, (await NewService(context).ForecastAsync(Scenario(), CancellationToken.None)).IncomeThisCycle);
     }
 }

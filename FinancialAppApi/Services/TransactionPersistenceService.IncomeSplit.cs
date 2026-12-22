@@ -48,7 +48,10 @@ public partial class TransactionPersistenceService
             setting, transactionDate, transactionId, cancellationToken);
         var plan = Stability.StabilityPlanRevisionService.At(
             await _stabilityPlanRevisionService.GetAsync(setting, cancellationToken), postedAt);
-        return new IncomeSplitContext(setting, state, plan, preserveHistoricalRecovery);
+        // The target is part of the plan too, so it comes from the same posting time as the shares
+        // and the redirect rather than from the day the salary is dated.
+        return new IncomeSplitContext(
+            setting, state with { Target = plan.TargetStabilityFund }, plan, preserveHistoricalRecovery);
     }
 
     private static string ResolveIncomeSplitSpec(Transaction transaction, IncomeSplitContext context)

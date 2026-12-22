@@ -953,6 +953,45 @@ public class TransactionPersistenceServiceTests
         Assert.Equal(200m, splits["Rewards"]);
     }
 
+    /// <summary>
+    /// The target belongs to the same plan: a salary entered after the target was raised fills the
+    /// bigger fund even when it is dated before the change, and one posted before it stops at the old one.
+    /// </summary>
+    [Theory]
+    [InlineData("2026-07-12T08:00:00Z", 450)]
+    [InlineData("2026-07-05T08:00:00Z", 0)]
+    public async Task CreateTransactionAsync_CapsASalaryAtTheTargetInForceWhenItWasPosted(string postedAt, int expectedStability)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 15000m);
+        StabilityPlanRevision Revision(DateTime effectiveAt, decimal target) => new()
+        {
+            EffectiveAt = effectiveAt,
+            TargetStabilityFund = target,
+            EssentialsAlloc = 0.50m,
+            GrowthAlloc = 0.25m,
+            StabilityAlloc = 0.15m,
+            RewardsAlloc = 0.10m,
+            StabilityOverflowRedirect = StabilityOverflowRedirectOptions.EssentialsOnly,
+        };
+        context.StabilityPlanRevisions.AddRange(
+            Revision(DateTime.UnixEpoch, 10000m),
+            Revision(new DateTime(2026, 7, 10, 0, 0, 0, DateTimeKind.Utc), 15000m));
+        context.Transactions.Add(NewTransaction("seed", ledgerCategory: "Stability", amount: 10000m));
+        await context.SaveChangesAsync();
+
+        await NewService(context, ClockAt(2026, 7, 12)).CreateTransactionAsync(
+            NewRequest("salary", ledgerCategory: "Income", amount: 3000m, postedAt: postedAt) with { Date = "2026-07-05" });
+
+        var stability = await context.Transactions
+            .Where(row => row.Id == "salary-split-Stability")
+            .SumAsync(row => row.Amount);
+        Assert.Equal(expectedStability, stability);
+        Assert.Equal(3000m, await context.Transactions
+            .Where(row => row.Id.StartsWith("salary-split-")).SumAsync(row => row.Amount));
+    }
+
     [Fact]
     public async Task CreateTransactionAsync_FallsBackToTodaysSharesForAnUnrecordedEarlierPlan()
     {

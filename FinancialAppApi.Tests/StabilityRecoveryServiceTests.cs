@@ -702,6 +702,21 @@ public class StabilityRecoveryServiceTests
     }
 
     [Fact]
+    public async Task BuildAsync_IncludesPendingGrowthBillsInTheRecoveryFloor()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 10000m);
+        context.SavingsGoals.Add(OpenGoal("Brokerage top-up", 250m, 250m, SavingsGoalFundingBucket.Growth));
+        await context.SaveChangesAsync();
+
+        var recovery = await NewService(context).BuildAsync(
+            setting, 2026, 7, [], 0m, 0m, essentialsCommitted: 0m, growthRecurringCommitted: 900m);
+
+        Assert.Equal(1150m, Money(recovery.GrowthCommitted));
+        Assert.Equal(0m, Money(recovery.RewardsCommitted));
+    }
+
+    [Fact]
     public async Task BuildAsync_SplitsAProposedTopUpAcrossTheThreeContributingBuckets()
     {
         await using var context = NewContext();

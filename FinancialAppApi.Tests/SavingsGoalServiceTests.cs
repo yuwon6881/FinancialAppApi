@@ -2,6 +2,7 @@ using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services;
 using FinancialAppApi.Services.SavingsGoals;
+using FinancialAppApi.Services.Stability;
 
 namespace FinancialAppApi.Tests;
 
@@ -847,6 +848,68 @@ public class SavingsGoalServiceTests
     }
 
     [Fact]
+    public async Task ContributeAsync_UndoingARelease_RestoresThisCyclesFunding()
+    {
+        // 500 set aside, only 100 of it this cycle. Releasing 300 empties the tally, so Undo must put
+        // back the 100 it lost; counting all 300 as this cycle's would call the goal funded.
+        await using var context = NewContext(rewardsBalance: 3000m);
+        var goal = NewGoal("Car service", 1100m, earmarked: 500m, targetDate: new DateOnly(2026, 12, 20));
+        goal.CycleFundedKey = "2026-07";
+        goal.CycleFundedAmount = 100m;
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+        var before = (await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards)).OutstandingThisCycleTotal;
+
+        var released = await service.ContributeAsync(goal.Id, -300m);
+        Assert.Equal(-100m, released.AppliedCycleFunding);
+        var undone = await service.ContributeAsync(
+            goal.Id, -released.AppliedAmount!.Value, cycleFundingChange: -released.AppliedCycleFunding!.Value);
+
+        Assert.Equal(SavingsGoalMutationStatus.Success, undone.Status);
+        var stored = context.SavingsGoals.Single();
+        Assert.Equal(500m, stored.EarmarkedAmount);
+        Assert.Equal(100m, stored.CycleFundedAmount);
+        Assert.Equal(before, (await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards)).OutstandingThisCycleTotal);
+        Assert.True(before > 0m);
+    }
+
+    [Fact]
+    public async Task ContributeAsync_RefusesARetryOfAMoveThatAlreadyHappened()
+    {
+        await using var context = NewContext(rewardsBalance: 3000m);
+        var goal = NewGoal("Car service", 1200m, earmarked: 400m, targetDate: new DateOnly(2026, 9, 20));
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+
+        var first = await service.ContributeAsync(goal.Id, 50m, expectedEarmarked: 400m);
+        var retry = await service.ContributeAsync(goal.Id, 50m, expectedEarmarked: 400m);
+
+        Assert.Equal(SavingsGoalMutationStatus.Success, first.Status);
+        Assert.Equal(SavingsGoalMutationStatus.Conflict, retry.Status);
+        Assert.Contains("450.00", retry.Message);
+        Assert.Equal(450m, context.SavingsGoals.Single().EarmarkedAmount);
+    }
+
+    [Theory]
+    [InlineData(50, -10)]
+    [InlineData(-50, 10)]
+    [InlineData(50, 60)]
+    public async Task ContributeAsync_RejectsACycleFundingChangeTheAmountCannotExplain(int amount, int change)
+    {
+        await using var context = NewContext(rewardsBalance: 3000m);
+        var goal = NewGoal("Car service", 1200m, earmarked: 400m, targetDate: new DateOnly(2026, 9, 20));
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context).ContributeAsync(goal.Id, amount, cycleFundingChange: change);
+
+        Assert.Equal(SavingsGoalMutationStatus.ContributionInvalid, result.Status);
+        Assert.Equal(400m, context.SavingsGoals.Single().EarmarkedAmount);
+    }
+
+    [Fact]
     public async Task CompleteGoalAsync_SpendsTheEarmarkWithoutIncreasingFreeRewards()
     {
         await using var context = NewContext(rewardsBalance: 3000m);
@@ -870,6 +933,47 @@ public class SavingsGoalServiceTests
         Assert.Single(context.SavingsGoalCompletions);
         // Balance and earmark fall together, so Done cannot turn already-spoken-for money into free cash.
         Assert.Equal(freeBefore, (await NewService(context).GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards)).Unassigned);
+    }
+
+    /// <summary>
+    /// A commitment funded from Stability is spending the user planned. Nobody is asked whether to
+    /// put it back, so it must not become money owed to the fund.
+    /// </summary>
+    [Fact]
+    public async Task CompleteGoalAsync_FromStability_OwesNothingBackToTheFund()
+    {
+        await using var context = NewContext(rewardsBalance: 0m);
+        context.FinancialSettings.Single().TargetStabilityFund = 10000m;
+        context.LedgerAccounts.Add(new LedgerAccount
+        {
+            Id = "acct-stability",
+            Name = "Stability account",
+            Bucket = "Stability",
+            Kind = LedgerAccountKind.Bank,
+        });
+        context.Transactions.Add(new Transaction
+        {
+            Id = "tx-stability-seed",
+            Date = Today.ToDateTime(TimeOnly.MinValue),
+            Description = "Fund",
+            Category = "Other",
+            LedgerCategory = "Stability",
+            Amount = 5000m,
+            AccountId = "acct-stability",
+        });
+        var goal = NewGoal("Roof", 600m, earmarked: 600m, targetDate: new DateOnly(2026, 9, 20));
+        goal.FundingBucket = SavingsGoalFundingBucket.Stability;
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context).CompleteGoalAsync(goal.Id, "acct-stability");
+
+        Assert.Equal(SavingsGoalMutationStatus.Success, result.Status);
+        Assert.Equal(StabilityReloadIntent.NotRequired, result.CompletionTransaction!.StabilityReloadIntent);
+        var state = await new StabilityRecoveryService(context, new CycleBalanceService(context))
+            .GetStabilityStateAsync(context.FinancialSettings.Single(), Today);
+        Assert.Equal(4400m, state.CurrentBalance);
+        Assert.Equal(0m, state.OutstandingObligation);
     }
 
     [Fact]

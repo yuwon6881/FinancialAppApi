@@ -80,7 +80,7 @@ public class SavingsGoalInterestTests
             "op-over-target");
 
         Assert.Equal(SavingsGoalMutationStatus.Conflict, result.Status);
-        Assert.Equal("Only RM 50 of room is left before the target. Raise the target first.", result.Message);
+        Assert.Equal("Only 50.00 of room is left before the target. Raise the target first.", result.Message);
 
         var reloadedGoal = await context.SavingsGoals.FindAsync(goal.Id);
         Assert.Equal(450m, reloadedGoal!.EarmarkedAmount);

@@ -213,4 +213,95 @@ public sealed class CashFlowForecastCalculatorTests
         Assert.All(cycles, cycle => Assert.All(ForecastBuckets.All, bucket =>
             Assert.Equal(cycle.Opening[bucket] + cycle.MoneyIn[bucket] - cycle.MoneyOut[bucket], cycle.Closing[bucket])));
     }
+
+    [Fact]
+    public void ABucketStillBelowZeroAtTheEndOfACycle_StaysFlagged()
+    {
+        // The crown leaves Essentials at -800. December's 200 is not enough to clear it, so December
+        // also ends below zero even though nothing new went wrong in it.
+        var crown = new ForecastItem(new DateOnly(2026, 11, 25), -1800m, "Essentials", "Tooth crown", ForecastItemKinds.Scenario);
+
+        var result = CashFlowForecastCalculator.Project(Input(income: 400m, essentialsOpening: 1000m, items: crown));
+
+        Assert.Equal(-600m, result.Cycles[1].Closing["Essentials"]);
+        Assert.Equal(["Essentials"], result.Cycles[1].ShortBuckets);
+        Assert.Equal(["Essentials"], result.Cycles[2].ShortBuckets);
+    }
+
+    [Fact]
+    public void Commitments_HoldWhatTheyAreDueEachCycle_UntilTheyAreFunded()
+    {
+        // 120 held, 80 more due this cycle, 300 left over two later cycles: 150 each.
+        var input = Input(income: null, essentialsOpening: 1000m) with
+        {
+            Commitments =
+            [
+                new ForecastCommitment("Essentials", Held: 120m, DueThisCycle: 80m, Remaining: 380m, CyclesRemaining: 3),
+                new ForecastCommitment("Rewards", Held: 50m, DueThisCycle: 0m, Remaining: 0m, CyclesRemaining: 4),
+            ],
+        };
+
+        var cycles = CashFlowForecastCalculator.Project(input).Cycles;
+
+        Assert.Equal([200m, 350m, 500m], cycles.Select(cycle => cycle.Committed["Essentials"]));
+        Assert.Equal([50m, 50m, 50m], cycles.Select(cycle => cycle.Committed["Rewards"]));
+        Assert.Equal([0m, 0m, 0m], cycles.Select(cycle => cycle.Committed["Growth"]));
+        // Setting money aside never moves it: the balance is the same with or without commitments.
+        Assert.All(cycles, cycle => Assert.Equal(1000m, cycle.Closing["Essentials"]));
+    }
+
+    [Fact]
+    public void AnOverdueCommitment_IsHeldInFullFromThisCycle()
+    {
+        var input = Input(income: null) with
+        {
+            Commitments = [new ForecastCommitment("Growth", Held: 10m, DueThisCycle: 90m, Remaining: 90m, CyclesRemaining: -1)],
+        };
+
+        var cycles = CashFlowForecastCalculator.Project(input).Cycles;
+
+        Assert.All(cycles, cycle => Assert.Equal(100m, cycle.Committed["Growth"]));
+    }
+
+    [Fact]
+    public void MoneyGoingIntoStability_PutsBackWhatIsOwed_AndSaysWhen()
+    {
+        // 1,000 owed; each salary puts 720 into Stability.
+        var input = Input(stabilityOpening: 500m, stabilityTarget: 10000m) with { StabilityOwed = 1000m };
+
+        var result = CashFlowForecastCalculator.Project(input);
+
+        Assert.Equal([1000m, 280m, 0m], result.Cycles.Select(cycle => cycle.StabilityOwed));
+        Assert.Equal(January.Start, result.StabilityPutBackOn);
+    }
+
+    [Fact]
+    public void ReachingTheStabilityTarget_ClearsWhatIsStillOwed()
+    {
+        // Only 500 fits before the target, which settles the whole 2,000 the way the ledger does.
+        var input = Input(stabilityOpening: 9500m, stabilityTarget: 10000m) with { StabilityOwed = 2000m };
+
+        var result = CashFlowForecastCalculator.Project(input);
+
+        Assert.Equal(0m, result.Cycles[1].StabilityOwed);
+        Assert.Equal(December.Start, result.StabilityPutBackOn);
+    }
+
+    [Fact]
+    public void NothingOwedToStability_ReportsNoPutBackDate()
+    {
+        var result = CashFlowForecastCalculator.Project(Input());
+
+        Assert.All(result.Cycles, cycle => Assert.Equal(0m, cycle.StabilityOwed));
+        Assert.Null(result.StabilityPutBackOn);
+    }
+
+    [Fact]
+    public void TakingMoneyOutOfStability_NeverChangesWhatIsAlreadyOwed()
+    {
+        var spend = new ForecastItem(Current.Start, -300m, "Stability", "Repair", ForecastItemKinds.Scenario);
+        var input = Input(income: null, stabilityOpening: 500m, items: spend) with { StabilityOwed = 100m };
+
+        Assert.All(CashFlowForecastCalculator.Project(input).Cycles, cycle => Assert.Equal(100m, cycle.StabilityOwed));
+    }
 }

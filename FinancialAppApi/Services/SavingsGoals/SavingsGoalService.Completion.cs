@@ -123,6 +123,9 @@ public partial class SavingsGoalService
             ExcludeFromAutocomplete = true,
             SavingsGoalId = goal.Id,
             AccountId = requestedAccountId,
+            // Money set aside for this and spent on it. Only a withdrawal nobody planned for is owed
+            // back to the Stability fund, and an unanswered one would be treated as owed.
+            StabilityReloadIntent = StabilityReloadIntent.NotRequired,
         };
 
         if (goal.IsRecurring)

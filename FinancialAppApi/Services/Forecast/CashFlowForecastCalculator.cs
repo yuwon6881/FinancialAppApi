@@ -40,6 +40,12 @@ public sealed record ForecastAllocations(decimal Essentials, decimal Growth, dec
 
 public sealed record ForecastPeriod(DateOnly Start, DateOnly End, string Label, bool IsCurrent);
 
+/// <summary>
+/// One open commitment as its own page states it today: what it holds, what this cycle still asks
+/// for, and what is left to spread over the cycles before its date.
+/// </summary>
+public sealed record ForecastCommitment(string Bucket, decimal Held, decimal DueThisCycle, decimal Remaining, int CyclesRemaining);
+
 public sealed record CashFlowForecastInput(
     IReadOnlyList<ForecastPeriod> Periods,
     IReadOnlyDictionary<string, decimal> OpeningBalances,
@@ -50,7 +56,13 @@ public sealed record CashFlowForecastInput(
     decimal? IncomePerCycle,
     // Everyday Essentials spending per cycle beyond scheduled bills. Null means not included.
     decimal? EverydaySpendingPerCycle,
-    IReadOnlyList<ForecastItem> Items);
+    IReadOnlyList<ForecastItem> Items)
+{
+    public IReadOnlyList<ForecastCommitment> Commitments { get; init; } = [];
+
+    /// <summary>What is still owed back to the Stability fund today.</summary>
+    public decimal StabilityOwed { get; init; }
+}
 
 public sealed record ForecastLine(
     DateOnly Date,
@@ -74,13 +86,19 @@ public sealed record ForecastCycle(
     IReadOnlyDictionary<string, decimal> Closing,
     IReadOnlyList<ForecastLine> Lines,
     IReadOnlyList<string> ShortBuckets,
-    bool StabilityTargetReached);
+    bool StabilityTargetReached,
+    // What commitments hold of each closing balance once every cycle so far has been set aside.
+    // Never subtracted from Closing: setting money aside does not move it.
+    IReadOnlyDictionary<string, decimal> Committed,
+    decimal StabilityOwed);
 
 public sealed record CashFlowForecastResult(
     IReadOnlyList<ForecastCycle> Cycles,
     bool IncomeKnown,
     bool EverydaySpendingIncluded,
-    DateOnly? StabilityTargetReachedOn);
+    DateOnly? StabilityTargetReachedOn,
+    // When everything owed back to Stability today is back, or settled by reaching the target.
+    DateOnly? StabilityPutBackOn);
 
 /// <summary>
 /// Projects bucket balances forward cycle by cycle. Pure and clock-free: the caller supplies the
@@ -105,6 +123,9 @@ public static class CashFlowForecastCalculator
         var incomeSplits = 0;
         var targetSet = input.StabilityTarget > 0m;
         var reachedBeforeStart = targetSet && balances[ForecastBuckets.Stability] >= input.StabilityTarget;
+        var owed = Math.Max(0m, MoneyRounding.RoundMoney(input.StabilityOwed));
+        DateOnly? putBackOn = null;
+        var commitments = CommitmentHoldings(input.Commitments, input.Periods.Count);
 
         foreach (var period in input.Periods)
         {
@@ -129,6 +150,13 @@ public static class CashFlowForecastCalculator
                 balances[bucket] += amount;
                 if (amount > 0m) moneyIn[bucket] += amount; else moneyOut[bucket] += -amount;
                 lines.Add(new ForecastLine(date, label, bucket, amount, kind, sourceId, incomeGroup));
+                if (owed > 0m && amount > 0m && bucket == ForecastBuckets.Stability)
+                {
+                    // The ledger's own rule: every inflow puts money back, and reaching the target
+                    // settles the rest.
+                    owed = targetSet && balances[bucket] >= input.StabilityTarget ? 0m : Math.Max(0m, owed - amount);
+                    if (owed == 0m) putBackOn = date;
+                }
                 if (targetSet && !reachedBeforeStart && reachedOn is null
                     && balances[ForecastBuckets.Stability] >= input.StabilityTarget)
                 {
@@ -187,6 +215,8 @@ public static class CashFlowForecastCalculator
                 }
             }
             RecordDailyShortfalls();
+            // A deficit carried in from an earlier cycle still ends this one below zero.
+            shortBuckets.UnionWith(ForecastBuckets.All.Where(bucket => balances[bucket] < 0m));
 
             var closing = Snapshot(balances);
             cycles.Add(new ForecastCycle(
@@ -200,14 +230,51 @@ public static class CashFlowForecastCalculator
                 closing,
                 lines,
                 ForecastBuckets.All.Where(shortBuckets.Contains).ToList(),
-                targetSet && closing[ForecastBuckets.Stability] >= input.StabilityTarget));
+                targetSet && closing[ForecastBuckets.Stability] >= input.StabilityTarget,
+                commitments[cycles.Count],
+                owed));
         }
 
         return new CashFlowForecastResult(
             cycles,
             input.IncomePerCycle.HasValue,
             input.EverydaySpendingPerCycle.HasValue,
-            reachedOn);
+            reachedOn,
+            putBackOn);
+    }
+
+    /// <summary>
+    /// What commitments hold in each bucket at the end of every period when each cycle's share is
+    /// set aside. Later shares are repriced from the cents still owed, the same rule the Rewards
+    /// estimate uses (<c>AiAssistantService.ProjectRewardDate</c>), and stop once a commitment is
+    /// funded; a repeating commitment's next round is not guessed at.
+    /// </summary>
+    private static List<Dictionary<string, decimal>> CommitmentHoldings(IReadOnlyList<ForecastCommitment> commitments, int periods)
+    {
+        var held = Zero();
+        var left = new decimal[commitments.Count];
+        for (var index = 0; index < commitments.Count; index++)
+        {
+            var commitment = commitments[index];
+            var due = Math.Clamp(commitment.DueThisCycle, 0m, Math.Max(0m, commitment.Remaining));
+            left[index] = Math.Max(0m, commitment.Remaining) - due;
+            held[commitment.Bucket] += Math.Max(0m, commitment.Held) + due;
+        }
+
+        var byPeriod = new List<Dictionary<string, decimal>>(periods) { Snapshot(held) };
+        for (var period = 1; period < periods; period++)
+        {
+            for (var index = 0; index < commitments.Count; index++)
+            {
+                if (left[index] <= 0m) continue;
+                var cyclesLeft = Math.Max(1, commitments[index].CyclesRemaining - period);
+                var due = Math.Min(left[index], Math.Ceiling(left[index] * 100m / cyclesLeft) / 100m);
+                left[index] -= due;
+                held[commitments[index].Bucket] += due;
+            }
+            byPeriod.Add(Snapshot(held));
+        }
+        return byPeriod;
     }
 
     private static Dictionary<string, decimal> Zero() => ForecastBuckets.All.ToDictionary(bucket => bucket, _ => 0m);

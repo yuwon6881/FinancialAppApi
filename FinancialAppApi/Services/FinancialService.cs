@@ -370,12 +370,10 @@ public partial class FinancialService
 
         // Hoisted out of BuildTodayPlanInsights so the recovery block can hold its proposed draw
         // above the bills this cycle has already committed to, without computing the sum twice.
-        var unpaidEssentials = pendingRecurring
-            .Where(item => string.Equals(item.LedgerCategory, "Essentials", StringComparison.OrdinalIgnoreCase))
+        decimal UnpaidIn(string bucket) => pendingRecurring
+            .Where(item => string.Equals(item.LedgerCategory, bucket, StringComparison.OrdinalIgnoreCase))
             .Sum(item => item.Amount);
-        var unpaidRewards = pendingRecurring
-            .Where(item => string.Equals(item.LedgerCategory, "Rewards", StringComparison.OrdinalIgnoreCase))
-            .Sum(item => item.Amount);
+        var unpaidEssentials = UnpaidIn("Essentials");
 
         var todayPlanInsights = BuildTodayPlanInsights(
             activeCycleTxs,
@@ -385,8 +383,8 @@ public partial class FinancialService
             activeRange.start,
             activeRange.end);
 
-        var (pendingNotifications, earlierEssentials, earlierRewards) = summaryOnly
-            ? (new List<object>(), 0m, 0m)
+        var (pendingNotifications, earlierEssentials, earlierGrowth, earlierRewards) = summaryOnly
+            ? (new List<object>(), 0m, 0m, 0m)
             : await _recurringPaymentAlertService.GetDashboardAlertsAsync(
                 cycleDay, allRecurring, DateOnly.FromDateTime(activeRange.start), cancellationToken);
 
@@ -403,7 +401,8 @@ public partial class FinancialService
                 selectedRemStability,
                 unpaidEssentials + earlierEssentials,
                 cancellationToken,
-                rewardsRecurringCommitted: unpaidRewards + earlierRewards);
+                rewardsRecurringCommitted: UnpaidIn("Rewards") + earlierRewards,
+                growthRecurringCommitted: UnpaidIn("Growth") + earlierGrowth);
 
         var categoryLimitProgress = await BuildCategoryLimitProgressAsync(
             activeCycleTxs,

@@ -107,6 +107,35 @@ public sealed class ForecastCashFlowToolTests
     }
 
     [Fact]
+    public async Task Result_StatesWhatCommitmentsHold_AndNeverClaimsPayThatWasNotRecorded()
+    {
+        await using var db = Seed();
+        db.SavingsGoals.Add(new SavingsGoal
+        {
+            UserId = TestHelpers.DefaultUserId,
+            Name = "Insurance",
+            FundingBucket = "Essentials",
+            TargetAmount = 500m,
+            EarmarkedAmount = 500m,
+            TargetDate = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc),
+            Status = SavingsGoalStatus.Active,
+        });
+        await db.SaveChangesAsync();
+
+        var data = Parse(await RunAsync(NewExecutor(new ForecastCashFlowTool(NewService(db))), Context(), "forecast_cash_flow",
+            """{"cycles":1}""")).GetProperty("data");
+
+        var next = data.GetProperty("cycles")[1];
+        Assert.Equal(2830m, next.GetProperty("closing").GetProperty("Essentials").GetDecimal());
+        Assert.Equal(500m, next.GetProperty("heldForCommitments").GetProperty("Essentials").GetDecimal());
+        Assert.Equal(2330m, next.GetProperty("freeAfterCommitments").GetProperty("Essentials").GetDecimal());
+        Assert.Equal(0m, next.GetProperty("stillOwedToStability").GetDecimal());
+        Assert.Equal(0m, data.GetProperty("incomeThisCycle").GetDecimal());
+        Assert.Contains(data.GetProperty("assumptions").EnumerateArray(),
+            line => line.GetString()!.StartsWith("No income is recorded this cycle", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Scenario_PassesIncomeWhatIfsAndSkippedBillsToTheSameService()
     {
         await using var db = Seed();
