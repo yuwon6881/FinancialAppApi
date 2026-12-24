@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FinancialAppApi.Models;
 using FinancialAppApi.Services;
 
 namespace FinancialAppApi.Tests.Parity;
@@ -18,8 +19,6 @@ public sealed class ReportSemanticsParityTests
     [MemberData(nameof(Cases))]
     public void ReportSemanticsMatchesCanonicalFixture(JsonElement item)
     {
-        var id = item.GetProperty("id").GetString()!;
-        var why = item.GetProperty("why").GetString()!;
         var input = item.GetProperty("input");
         var amount = input.GetProperty("amount").GetDecimal();
         var category = input.GetProperty("category").GetString()!;
@@ -31,6 +30,10 @@ public sealed class ReportSemanticsParityTests
         Assert.Equal(expected.GetProperty("isBalanceAdjustment").GetBoolean(), TransactionReportSemantics.IsBalanceAdjustment(category));
         Assert.Equal(expected.GetProperty("isReportableCashMovement").GetBoolean(), TransactionReportSemantics.IsReportableCashMovement(amount, category, ledgerCategory));
         Assert.Equal(expected.GetProperty("isReportableIncome").GetBoolean(), TransactionReportSemantics.IsReportableIncome(amount, category, ledgerCategory));
+
+        var transaction = new Transaction { Amount = amount, Category = category, LedgerCategory = ledgerCategory };
+        Assert.Equal(expected.GetProperty("isReportableInflow").GetBoolean(), TransactionReportSemantics.IsReportableInflow(transaction));
+        Assert.Equal(expected.GetProperty("isReportableOutflow").GetBoolean(), TransactionReportSemantics.IsReportableOutflow(transaction));
     }
 
     private static string FixturePath => Path.Combine(

@@ -20,12 +20,14 @@ if (string.IsNullOrWhiteSpace(connectionString))
 
 PerformanceConnectionGuard.Validate(connectionString);
 var profile = Environment.GetEnvironmentVariable("FINANCIALAPP_PERFORMANCE_PROFILE")?.Trim().ToLowerInvariant() ?? "both";
+var isCiProfile = profile == "ci";
 var profiles = profile switch
 {
+    "ci" => new[] { PerformanceProfile.CiSmall, PerformanceProfile.CiMedium },
     "small" => new[] { PerformanceProfile.Small },
     "long" or "long-history" => new[] { PerformanceProfile.LongHistory },
     "both" => new[] { PerformanceProfile.Small, PerformanceProfile.LongHistory },
-    _ => throw new ArgumentException("FINANCIALAPP_PERFORMANCE_PROFILE must be small, long, or both."),
+    _ => throw new ArgumentException("FINANCIALAPP_PERFORMANCE_PROFILE must be ci, small, long, or both."),
 };
 
 await RevisionTriggerCheck.VerifyAsync(connectionString);
@@ -43,18 +45,22 @@ await using (var setup = new AppDbContext(optionsBuilder.Options))
     }
 }
 
+var sequentialIterations = isCiProfile ? 1 : 3;
+var concurrentIterations = isCiProfile ? 0 : 10;
 var reports = new List<ProfileReport>();
 foreach (var selectedProfile in profiles)
 {
     var sequential = new List<Sample>();
-    for (var iteration = 0; iteration < 3; iteration++)
+    for (var iteration = 0; iteration < sequentialIterations; iteration++)
     {
         sequential.Add(await BenchmarkQueriesAsync(connectionString, selectedProfile));
     }
 
-    var concurrent = await Task.WhenAll(
-        Enumerable.Range(0, 10)
-            .Select(_ => BenchmarkQueriesAsync(connectionString, selectedProfile)));
+    var concurrent = concurrentIterations > 0
+        ? await Task.WhenAll(
+            Enumerable.Range(0, concurrentIterations)
+                .Select(_ => BenchmarkQueriesAsync(connectionString, selectedProfile)))
+        : [];
     reports.Add(new ProfileReport(
         selectedProfile.ToString(),
         PerformanceSeed.TransactionCount(selectedProfile),
@@ -158,7 +164,7 @@ static Summary Summarize(IEnumerable<Sample> samples)
         values.Length == 0 ? 0 : values.Max(sample => sample.WorkingSetBytes));
 }
 
-public enum PerformanceProfile { Small, LongHistory }
+public enum PerformanceProfile { CiSmall, CiMedium, Small, LongHistory }
 public sealed record Sample(double LatencyMs, int DatabaseCommands, long PayloadBytes, long WorkingSetBytes);
 public sealed record Summary(double P50Ms, double P95Ms, double MaxMs, double AverageDatabaseCommands, double AveragePayloadBytes, long MaxWorkingSetBytes);
 public sealed record ProfileReport(string Profile, int Transactions, Summary Sequential, Summary Concurrent);
@@ -191,13 +197,31 @@ public sealed class CountingCommandInterceptor : DbCommandInterceptor
 
 public static class PerformanceSeed
 {
-    public static int TransactionCount(PerformanceProfile profile) => profile == PerformanceProfile.Small ? 1_000 : 120_000;
-    public static string UserId(PerformanceProfile profile) => profile == PerformanceProfile.Small ? "perf-small" : "perf-long";
+    public static int TransactionCount(PerformanceProfile profile) => profile switch
+    {
+        PerformanceProfile.CiSmall => 100,
+        PerformanceProfile.CiMedium => 2_000,
+        PerformanceProfile.Small => 1_000,
+        _ => 120_000,
+    };
+    public static string UserId(PerformanceProfile profile) => profile switch
+    {
+        PerformanceProfile.CiSmall => "perf-ci-small",
+        PerformanceProfile.CiMedium => "perf-ci-medium",
+        PerformanceProfile.Small => "perf-small",
+        _ => "perf-long",
+    };
 
 public static async Task SeedAsync(AppDbContext context, PerformanceProfile profile)
     {
         var userId = UserId(profile);
-        var marketDataProvider = profile == PerformanceProfile.Small ? "performance-small" : "performance-long";
+        var marketDataProvider = profile switch
+        {
+            PerformanceProfile.CiSmall => "performance-ci-small",
+            PerformanceProfile.CiMedium => "performance-ci-medium",
+            PerformanceProfile.Small => "performance-small",
+            _ => "performance-long",
+        };
         context.SetCurrentUser(userId);
         var transactionDate = UtcDate(2026, 7, 10);
         context.AppUsers.Add(new AppUser
@@ -398,7 +422,8 @@ public static async Task SeedAsync(AppDbContext context, PerformanceProfile prof
         });
 
         var count = TransactionCount(profile);
-        var start = profile == PerformanceProfile.Small ? UtcDate(2025, 1, 1) : UtcDate(2016, 1, 1);
+        var isShortRange = profile is PerformanceProfile.Small or PerformanceProfile.CiSmall;
+        var start = isShortRange ? UtcDate(2025, 1, 1) : UtcDate(2016, 1, 1);
         var rows = new List<Transaction>(Math.Min(count, 2_000));
         for (var index = 0; index < count; index++)
         {
@@ -407,8 +432,8 @@ public static async Task SeedAsync(AppDbContext context, PerformanceProfile prof
             rows.Add(new Transaction
             {
                 Id = $"{userId}-tx-{index:D6}", UserId = userId,
-                Date = start.AddDays(index % (profile == PerformanceProfile.Small ? 365 : 3650)),
-                PostedAt = start.AddDays(index % (profile == PerformanceProfile.Small ? 365 : 3650)).AddHours(12),
+                Date = start.AddDays(index % (isShortRange ? 365 : 3650)),
+                PostedAt = start.AddDays(index % (isShortRange ? 365 : 3650)).AddHours(12),
                 Description = $"Performance transaction {index:D6}",
                 Category = isIncome ? "Salary" : "Food", LedgerCategory = isIncome ? "Income" : "Essentials",
                 Amount = isIncome ? 2500 : -25, AccountId = isIncome ? null : accounts[index % accounts.Count].Id,

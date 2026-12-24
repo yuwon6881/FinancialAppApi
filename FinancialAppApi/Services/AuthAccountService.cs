@@ -12,7 +12,7 @@ public partial class AuthAccountService
     private const int MaxCodeAttempts = 5;
 
     private readonly AppDbContext _context;
-    private readonly PasswordHasher<string> _passwordHasher = new();
+    private readonly IPasswordHasher<string> _passwordHasher;
     private readonly IConfiguration _configuration;
     private readonly TotpService _totpService;
     private readonly SecretProtector _secretProtector;
@@ -27,9 +27,11 @@ public partial class AuthAccountService
         SecretProtector secretProtector,
         RecoveryCodeService recoveryCodeService,
         AuthSessionService authSessionService,
-        FinancialClock? financialClock = null)
+        FinancialClock? financialClock = null,
+        IPasswordHasher<string>? passwordHasher = null)
     {
         _context = context;
+        _passwordHasher = passwordHasher ?? new PasswordHasher<string>();
         _configuration = configuration;
         _totpService = totpService;
         _secretProtector = secretProtector;

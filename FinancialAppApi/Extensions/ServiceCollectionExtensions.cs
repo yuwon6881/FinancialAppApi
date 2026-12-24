@@ -318,6 +318,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddAuthServices(this IServiceCollection services)
     {
         services.AddScoped<AuthSessionService>();
+        services.AddSingleton<Microsoft.AspNetCore.Identity.IPasswordHasher<string>, Microsoft.AspNetCore.Identity.PasswordHasher<string>>();
         services.AddScoped<AuthAccountService>();
         services.AddScoped<WebAuthnService>();
         services.AddSingleton<AuthCookieService>();

@@ -1,10 +1,13 @@
 using FinancialAppApi.Database;
 using FinancialAppApi.Services;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -17,18 +20,40 @@ namespace FinancialAppApi.Tests.Integration;
 /// <summary>
 /// Boots the real API (Program.cs, full middleware pipeline, routing, JSON serialization,
 /// custom bearer-token auth) but swaps PostgreSQL for an isolated EF Core InMemory store and
-/// removes the OCR background worker so no test ever reaches OpenAI.
+/// removes background workers so no test ever reaches OpenAI or races background loops.
 ///
-/// Each factory instance gets its own InMemory database name, and each xUnit test gets its own
-/// factory (see <see cref="IntegrationTestBase"/>), so tests are fully isolated from one another.
+/// Designed to be shared per test class via <c>IClassFixture&lt;FinancialApiFactory&gt;</c>:
+/// calling <see cref="ResetForTest"/> before each test swaps in a fresh empty
+/// <see cref="InMemoryDatabaseRoot"/> and clears test doubles/caches without rebooting the host.
 /// </summary>
 public sealed class FinancialApiFactory : WebApplicationFactory<Program>
 {
-    private readonly string _databaseName = "it-" + Guid.NewGuid().ToString("N");
+    private InMemoryDatabaseRoot _databaseRoot = new();
     private string? _lastAiRequestBody;
+    private readonly FakeReceiptImageStore _receiptImageStore = new();
+    private readonly FakeDocumentVaultStore _documentVaultStore = new();
+
+    /// <summary>
+    /// Every test in a class shares one host and therefore one anonymous rate-limit window. Tests
+    /// that prove the shipped limits build their own host with this set.
+    /// </summary>
+    public bool UseShippedRateLimits { get; init; }
 
     /// <summary>The most recent prompt sent to the AI provider by this test host.</summary>
     public string? LastAiRequestBody => Volatile.Read(ref _lastAiRequestBody);
+
+    /// <summary>Resets all per-test database, cache, and test-double state on a shared host.</summary>
+    public void ResetForTest()
+    {
+        Volatile.Write(ref _databaseRoot, new InMemoryDatabaseRoot());
+        Volatile.Write(ref _lastAiRequestBody, null);
+        _receiptImageStore.Reset();
+        _documentVaultStore.Reset();
+        if (Services.GetService<IMemoryCache>() is MemoryCache memoryCache)
+        {
+            memoryCache.Compact(1.0);
+        }
+    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -48,6 +73,12 @@ public sealed class FinancialApiFactory : WebApplicationFactory<Program>
         // regardless of the shipped appsettings default (which product config may change).
         builder.UseSetting("Auth:MaxUsers", "1");
 
+        if (!UseShippedRateLimits)
+        {
+            builder.UseSetting("Auth:AuthenticationRequestsPerMinute", "1000");
+            builder.UseSetting("Auth:PasswordVerificationRequestsPerMinute", "1000");
+        }
+
         builder.ConfigureTestServices(services =>
         {
             // Drop the Npgsql AppDbContext registration (options + context + pooling internals).
@@ -65,9 +96,18 @@ public sealed class FinancialApiFactory : WebApplicationFactory<Program>
 
             services.AddDbContext<AppDbContext>(options =>
             {
-                options.UseInMemoryDatabase(_databaseName)
+                options.UseInMemoryDatabase("it-db", Volatile.Read(ref _databaseRoot))
                     .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning));
             });
+
+            var hasherRegistrations = services
+                .Where(d => d.ServiceType == typeof(IPasswordHasher<string>))
+                .ToList();
+            foreach (var descriptor in hasherRegistrations)
+            {
+                services.Remove(descriptor);
+            }
+            services.AddSingleton(TestHelpers.FastPasswordHasher);
 
             // Keep AI endpoint tests hermetic while allowing them to inspect the exact provider
             // payload generated through the real HTTP, auth, and application-service pipeline.
@@ -81,7 +121,7 @@ public sealed class FinancialApiFactory : WebApplicationFactory<Program>
             {
                 services.Remove(descriptor);
             }
-            services.AddSingleton<IReceiptImageStore, FakeReceiptImageStore>();
+            services.AddSingleton<IReceiptImageStore>(_receiptImageStore);
 
             var vaultStoreRegistrations = services
                 .Where(descriptor => descriptor.ServiceType == typeof(IDocumentVaultStore))
@@ -90,28 +130,21 @@ public sealed class FinancialApiFactory : WebApplicationFactory<Program>
             {
                 services.Remove(descriptor);
             }
-            services.AddSingleton<IDocumentVaultStore, FakeDocumentVaultStore>();
+            services.AddSingleton<IDocumentVaultStore>(_documentVaultStore);
 
-            // The receipt-scan background worker would drain the queue and call OpenAI for real.
-            // Remove it so OCR tests stay hermetic; jobs simply remain "queued".
-            var hostedService = services.FirstOrDefault(d =>
-                d.ServiceType == typeof(IHostedService) &&
-                d.ImplementationType == typeof(ReceiptScanBackgroundService));
-            if (hostedService is not null)
+            // Remove background hosted services so tests stay hermetic and never race periodic
+            // cleanup or warmup scopes against a test's database root.
+            var backgroundWorkers = services
+                .Where(d =>
+                    d.ServiceType == typeof(IHostedService) &&
+                    (d.ImplementationType == typeof(ReceiptScanBackgroundService) ||
+                     d.ImplementationType == typeof(ReceiptScanCleanupBackgroundService) ||
+                     d.ImplementationType == typeof(LedgerRetentionBackgroundService) ||
+                     d.ImplementationType == typeof(StartupWarmupService)))
+                .ToList();
+            foreach (var worker in backgroundWorkers)
             {
-                services.Remove(hostedService);
-            }
-
-            // StartupWarmupService exists to pay Npgsql and DataProtection costs up front on a
-            // cold Cloud Run container. Against the InMemory store it warms nothing, and its
-            // background scope can outlive a test's factory, so drop it rather than leave every
-            // test racing a task that only ever logs a warning.
-            var warmup = services.FirstOrDefault(d =>
-                d.ServiceType == typeof(IHostedService) &&
-                d.ImplementationType == typeof(StartupWarmupService));
-            if (warmup is not null)
-            {
-                services.Remove(warmup);
+                services.Remove(worker);
             }
         });
     }

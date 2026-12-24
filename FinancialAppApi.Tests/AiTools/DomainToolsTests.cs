@@ -7,8 +7,6 @@ using FinancialAppApi.Services.AI.Tools;
 using FinancialAppApi.Services.Loans;
 using FinancialAppApi.Services.SavingsGoals;
 using FinancialAppApi.Services.Stability;
-using FinancialAppApi.Tests.Integration;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using static FinancialAppApi.Tests.AiTools.AiToolTestSupport;
 
@@ -365,26 +363,6 @@ public class DomainToolsTests
         Assert.Equal(0, all.GetProperty("totalLoans").GetInt32());
         Assert.False(unknown.GetProperty("ok").GetBoolean());
         Assert.Contains("get_loans", unknown.GetProperty("error").GetString());
-    }
-
-    [Fact]
-    public async Task EveryToolIsRegisteredInTheRealHostAndInvestmentsStayHiddenInSensitiveMode()
-    {
-        using var factory = new FinancialApiFactory();
-        using var scope = factory.Services.CreateScope();
-        scope.ServiceProvider.GetRequiredService<AppDbContext>().SetCurrentUser(TestHelpers.DefaultUserId);
-        var registry = scope.ServiceProvider.GetRequiredService<AiToolRegistry>();
-        var executor = scope.ServiceProvider.GetRequiredService<AiToolExecutor>();
-
-        Assert.Equal(
-            [
-                "analyze_transactions", "compare_cycles", "forecast_cash_flow", "forecast_ledger_balance", "get_accounts", "get_budget_plan",
-                "get_category_limits", "get_cycle_summary", "get_goals_and_rewards", "get_investments", "get_loans",
-                "get_purchase_pattern", "get_recurring", "get_spending_breakdown", "search_transactions"
-            ],
-            registry.Definitions.Select(definition => definition.Name));
-        var hidden = Parse(await RunAsync(executor, NewContext(sensitive: true), "get_investments"));
-        Assert.Contains("sensitive mode", hidden.GetProperty("error").GetString());
     }
 
     private static AiRecurringBillStatusService NewBillStatuses(AppDbContext db) => new(

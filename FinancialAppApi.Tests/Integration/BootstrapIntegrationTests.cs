@@ -11,7 +11,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// composite payload ever drifts from the individual endpoints, the app would silently boot
 /// with different data than a refresh produces.
 /// </summary>
-public class BootstrapIntegrationTests : IntegrationTestBase
+public class BootstrapIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private static async Task PostTransactionAsync(
         HttpClient client, string date, string category, string ledgerCategory, decimal amount)

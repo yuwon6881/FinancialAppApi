@@ -12,7 +12,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// AuthorizeGoogleOidc filter: no user session is ever accepted here — only a Google-signed OIDC
 /// identity token, issued to an explicitly allowlisted service account, gets through.
 /// </summary>
-public class PushDispatchEndpointIntegrationTests : IntegrationTestBase
+public class PushDispatchEndpointIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private const string ServiceAccountEmail = "scheduler@my-project.iam.gserviceaccount.com";
     private const string Audience = "https://api.example.com/api/push/dispatch";

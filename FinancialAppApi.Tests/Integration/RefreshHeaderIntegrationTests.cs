@@ -4,7 +4,8 @@ using FinancialAppApi.Contracts;
 
 namespace FinancialAppApi.Tests.Integration;
 
-public sealed class RefreshHeaderIntegrationTests : IntegrationTestBase
+public sealed class RefreshHeaderIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     [Fact]
     public async Task SuccessfulFinancialMutationExposesDeclaredSlices()

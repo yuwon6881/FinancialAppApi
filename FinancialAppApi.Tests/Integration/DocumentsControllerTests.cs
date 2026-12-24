@@ -6,7 +6,8 @@ using System.Text.Json;
 
 namespace FinancialAppApi.Tests.Integration;
 
-public sealed class DocumentsControllerTests : IntegrationTestBase
+public sealed class DocumentsControllerTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     [Fact]
     public async Task DocumentWorkflow_UploadsListsDownloadsUpdatesUsageAndDeletes()

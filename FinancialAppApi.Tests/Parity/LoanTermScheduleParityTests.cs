@@ -72,6 +72,10 @@ public sealed class LoanTermScheduleParityTests
                 Assert.Equal(expCount.Value, count);
             }
         }
+        else
+        {
+            Assert.Fail($"{id}: unknown case kind '{kind}'");
+        }
     }
 
     private static string FixturePath => Path.Combine(

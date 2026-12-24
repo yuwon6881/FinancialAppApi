@@ -4,7 +4,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// Verifies the CORS policy backing cookie auth: the configured frontend origin is reflected with
 /// credentials enabled, while an unknown origin receives no Access-Control-Allow-Origin header.
 /// </summary>
-public class CorsIntegrationTests : IntegrationTestBase
+public class CorsIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     // Matches Cors:AllowedOrigins in appsettings.json (used in the Testing environment).
     private const string AllowedOrigin = "https://financialapp-ecru.vercel.app";

@@ -73,6 +73,78 @@
       "expected": {
         "endDate": null
       }
+    },
+    {
+      "id": "monthly-day-31-clamp-end-date",
+      "why": "A monthly day-31 anchor clamps to shorter months when computing the inclusive end date.",
+      "input": {
+        "kind": "endDate",
+        "loan": {
+          "trackingStartDate": "2026-01-31",
+          "scheduleFrequency": "Monthly",
+          "scheduleDueDay": 31,
+          "scheduleStartDate": "2026-01-31",
+          "scheduleStatus": "Complete",
+          "termPeriods": 18
+        }
+      },
+      "expected": {
+        "endDate": "2027-06-30"
+      }
+    },
+    {
+      "id": "monthly-day-31-clamp-count-through",
+      "why": "Counting a monthly day-31 anchor through a clamped 30-day month counts that clamped occurrence inclusively.",
+      "input": {
+        "kind": "countThrough",
+        "loan": {
+          "trackingStartDate": "2026-01-31",
+          "scheduleFrequency": "Monthly",
+          "scheduleDueDay": 31,
+          "scheduleStartDate": "2026-01-31",
+          "scheduleStatus": "Complete"
+        },
+        "endDate": "2026-06-30"
+      },
+      "expected": {
+        "count": 6
+      }
+    },
+    {
+      "id": "annual-leap-day-clamp-end-date",
+      "why": "An annual Feb-29 anchor clamps to Feb-28 in non-leap years.",
+      "input": {
+        "kind": "endDate",
+        "loan": {
+          "trackingStartDate": "2024-02-29",
+          "scheduleFrequency": "Annually",
+          "scheduleDueDay": 29,
+          "scheduleStartDate": "2024-02-29",
+          "scheduleStatus": "Complete",
+          "termPeriods": 3
+        }
+      },
+      "expected": {
+        "endDate": "2026-02-28"
+      }
+    },
+    {
+      "id": "annual-leap-day-clamp-count-through",
+      "why": "Counting an annual Feb-29 anchor through the clamped Feb-28 end date returns all 3 periods.",
+      "input": {
+        "kind": "countThrough",
+        "loan": {
+          "trackingStartDate": "2024-02-29",
+          "scheduleFrequency": "Annually",
+          "scheduleDueDay": 29,
+          "scheduleStartDate": "2024-02-29",
+          "scheduleStatus": "Complete"
+        },
+        "endDate": "2026-02-28"
+      },
+      "expected": {
+        "count": 3
+      }
     }
   ]
 }

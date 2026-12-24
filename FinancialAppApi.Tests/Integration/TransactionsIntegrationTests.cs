@@ -10,7 +10,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// Transaction create/read workflow through the full HTTP stack, including the obfuscated-amount
 /// wire contract and client-id idempotency.
 /// </summary>
-public class TransactionsIntegrationTests : IntegrationTestBase
+public class TransactionsIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     [Fact]
     public async Task PostTransaction_CreatesAndAppearsInList()

@@ -3,6 +3,7 @@ using FinancialAppApi.Services;
 
 namespace FinancialAppApi.Tests;
 
+// Plain, transfer and no-match cases live in Parity/ParityFixtureTests (bucket-attribution.cases.json).
 public class CategoryAttributionServiceTests
 {
     [Fact]
@@ -24,16 +25,7 @@ public class CategoryAttributionServiceTests
         Assert.Equal(february.end.AddDays(1), march.start);
     }
 
-    [Fact]
-    public void GetCategoryAmount_ReturnsAmountForPlainCategoryMatch()
-    {
-        var tx = new Transaction { LedgerCategory = "Essentials", Amount = -25.50m };
-
-        var amount = CategoryAttributionService.GetCategoryAmount(tx, "Essentials");
-
-        Assert.Equal(-25.50m, amount);
-    }
-
+    // The fixture has no Growth or Rewards share, so every bucket is checked here.
     [Theory]
     [InlineData("Essentials", 500)]
     [InlineData("Growth", 250)]
@@ -43,30 +35,6 @@ public class CategoryAttributionServiceTests
     {
         var tx = new Transaction { LedgerCategory = "IncomeSplit:50,25,15,10", Amount = 1000m };
 
-        var amount = CategoryAttributionService.GetCategoryAmount(tx, category);
-
-        Assert.Equal(expected, amount);
-    }
-
-    [Theory]
-    [InlineData("Essentials", -75)]
-    [InlineData("Rewards", 75)]
-    public void GetCategoryAmount_AppliesTransferDirectionForBothSides(string category, decimal expected)
-    {
-        var tx = new Transaction { LedgerCategory = "Transfer:Essentials->Rewards", Amount = 75m };
-
-        var amount = CategoryAttributionService.GetCategoryAmount(tx, category);
-
-        Assert.Equal(expected, amount);
-    }
-
-    [Fact]
-    public void GetCategoryAmount_ReturnsZeroForNoMatch()
-    {
-        var tx = new Transaction { LedgerCategory = "Growth", Amount = 25m };
-
-        var amount = CategoryAttributionService.GetCategoryAmount(tx, "Rewards");
-
-        Assert.Equal(0m, amount);
+        Assert.Equal(expected, CategoryAttributionService.GetCategoryAmount(tx, category));
     }
 }

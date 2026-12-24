@@ -5,13 +5,21 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace FinancialAppApi.Tests;
 
-public class DatabaseInvariantTests
+public class DatabaseInvariantTests(DatabaseInvariantTests.ModelFixture fixture)
+    : IClassFixture<DatabaseInvariantTests.ModelFixture>
 {
+    public sealed class ModelFixture : IDisposable
+    {
+        public Database.AppDbContext Context { get; } = TestHelpers.NewInMemoryContext();
+        public IModel RuntimeModel => Context.Model;
+        public IModel DesignTimeModel => Context.GetService<IDesignTimeModel>().Model;
+        public void Dispose() => Context.Dispose();
+    }
+
     [Fact]
     public void Model_EnforcesOneClosedRegistrationSlot()
     {
-        using var context = TestHelpers.NewInMemoryContext();
-        var entity = context.Model.FindEntityType(typeof(AppUser))!;
+        var entity = fixture.RuntimeModel.FindEntityType(typeof(AppUser))!;
 
         var index = Assert.Single(entity.GetIndexes(), i =>
             i.Properties.Select(p => p.Name).SequenceEqual([nameof(AppUser.RegistrationSlot)]));
@@ -22,8 +30,7 @@ public class DatabaseInvariantTests
     [Fact]
     public void Model_EnforcesOneTransactionPerWishlistPurchase()
     {
-        using var context = TestHelpers.NewInMemoryContext();
-        var entity = context.Model.FindEntityType(typeof(Transaction))!;
+        var entity = fixture.RuntimeModel.FindEntityType(typeof(Transaction))!;
 
         var index = Assert.Single(entity.GetIndexes(), i =>
             i.Properties.Select(p => p.Name).SequenceEqual(
@@ -35,8 +42,7 @@ public class DatabaseInvariantTests
     [Fact]
     public void Model_IndexesTransactionsByRecurringOccurrence()
     {
-        using var context = TestHelpers.NewInMemoryContext();
-        var entity = context.Model.FindEntityType(typeof(Transaction))!;
+        var entity = fixture.RuntimeModel.FindEntityType(typeof(Transaction))!;
 
         // Partial non-unique index (null-exempt) supports multiple partial transactions per occurrence
         // while accelerating per-occurrence lookups.
@@ -57,8 +63,7 @@ public class DatabaseInvariantTests
     [Fact]
     public void Model_UsesExplicitAccountsAndValidAccountShape()
     {
-        using var context = TestHelpers.NewInMemoryContext();
-        var model = context.GetService<IDesignTimeModel>().Model;
+        var model = fixture.DesignTimeModel;
         var entity = model.FindEntityType(typeof(LedgerAccount))!;
 
         Assert.DoesNotContain(entity.GetIndexes(), i =>
@@ -95,8 +100,7 @@ public class DatabaseInvariantTests
     [Fact]
     public void Model_EnforcesOnePushReminderDeliveryClaimPerOccurrenceAndSubscription()
     {
-        using var context = TestHelpers.NewInMemoryContext();
-        var entity = context.Model.FindEntityType(typeof(PushReminderDelivery))!;
+        var entity = fixture.RuntimeModel.FindEntityType(typeof(PushReminderDelivery))!;
 
         var index = Assert.Single(entity.GetIndexes(), i =>
             i.Properties.Select(p => p.Name).SequenceEqual(
@@ -115,31 +119,16 @@ public class DatabaseInvariantTests
     }
 
     [Fact]
-    public void Model_ConstrainsRecurringPaymentModeToTheTwoSupportedValues()
-    {
-        using var context = TestHelpers.NewInMemoryContext();
-        // Check constraints live only in the design-time model, not the read-optimized runtime one.
-        var entity = context.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(RecurringPayment))!;
-
-        var constraint = Assert.Single(
-            entity.GetCheckConstraints(),
-            c => c.Name == "ck_recurringpayments_paymentmode");
-
-        Assert.Equal("\"PaymentMode\" IN ('AutoDeduct', 'Manual')", constraint.Sql);
-        // The database is the backstop for the controller's TryNormalizePaymentMode, so the two
-        // must list the same values.
-        Assert.Equal(RecurringPaymentMode.Manual, entity.FindProperty(
-            nameof(RecurringPayment.PaymentMode))!.GetDefaultValue());
-    }
-
-    [Fact]
     public void DesignTimeModel_ConstrainsEveryStringBackedContractWithADatabaseGuard()
     {
-        using var context = TestHelpers.NewInMemoryContext();
         // Runtime metadata intentionally omits relational check constraints. The design-time
         // model is the contract migrations consume and is therefore the only model this guard may
         // inspect.
-        var model = context.GetService<IDesignTimeModel>().Model;
+        var model = fixture.DesignTimeModel;
+        Assert.Equal(
+            RecurringPaymentMode.Manual,
+            model.FindEntityType(typeof(RecurringPayment))!
+                .FindProperty(nameof(RecurringPayment.PaymentMode))!.GetDefaultValue());
         var expected = new[]
         {
             (typeof(Transaction), "ck_transactions_stabilityreloadintent", "\"StabilityReloadIntent\" IN ('Unanswered', 'Required', 'NotRequired')"),
@@ -171,8 +160,7 @@ public class DatabaseInvariantTests
     [Fact]
     public void Model_EnforcesOnePushSubscriptionPerUserAndDevice()
     {
-        using var context = TestHelpers.NewInMemoryContext();
-        var entity = context.Model.FindEntityType(typeof(PushSubscription))!;
+        var entity = fixture.RuntimeModel.FindEntityType(typeof(PushSubscription))!;
 
         var index = Assert.Single(entity.GetIndexes(), i =>
             i.Properties.Select(p => p.Name).SequenceEqual(
@@ -184,8 +172,7 @@ public class DatabaseInvariantTests
     [Fact]
     public void Model_RestrictsPushPlatformAndDefaultsHistoricalRowsToWeb()
     {
-        using var context = TestHelpers.NewInMemoryContext();
-        var entity = context.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(PushSubscription))!;
+        var entity = fixture.DesignTimeModel.FindEntityType(typeof(PushSubscription))!;
         var constraint = Assert.Single(entity.GetCheckConstraints(), item => item.Name == "ck_pushsubscriptions_platform");
 
         Assert.Equal("\"Platform\" IN ('web', 'android', 'ios')", constraint.Sql);
@@ -195,7 +182,7 @@ public class DatabaseInvariantTests
     [Fact]
     public void Model_IndexesEveryGlobalRetentionCutoff()
     {
-        using var context = TestHelpers.NewInMemoryContext();
+        var context = fixture.Context;
 
         AssertSingleColumnIndex<MarketPriceBar>(context, nameof(MarketPriceBar.MarketDate));
         AssertSingleColumnIndex<PushReminderDelivery>(context, nameof(PushReminderDelivery.SentAt));

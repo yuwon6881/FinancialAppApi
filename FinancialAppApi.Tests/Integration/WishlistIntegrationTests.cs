@@ -10,7 +10,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// Wishlist workflow through the full HTTP stack, focused on the purchase-to-transaction linkage:
 /// purchasing an item must create a linked <c>Transaction</c> and mark the item purchased.
 /// </summary>
-public class WishlistIntegrationTests : IntegrationTestBase
+public class WishlistIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private static async Task<int> CreateItemAsync(HttpClient client, string name, decimal price)
     {

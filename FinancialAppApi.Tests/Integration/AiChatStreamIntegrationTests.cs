@@ -1,11 +1,35 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using FinancialAppApi.Database;
+using FinancialAppApi.Services.AI.Tools;
+using FinancialAppApi.Tests.AiTools;
+using Microsoft.Extensions.DependencyInjection;
+using static FinancialAppApi.Tests.AiTools.AiToolTestSupport;
 
 namespace FinancialAppApi.Tests.Integration;
 
-public class AiChatStreamIntegrationTests : IntegrationTestBase
+public class AiChatStreamIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
+    [Fact]
+    public async Task EveryToolIsRegisteredInTheRealHostAndInvestmentsStayHiddenInSensitiveMode()
+    {
+        using var scope = Factory.Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<AppDbContext>().SetCurrentUser(TestHelpers.DefaultUserId);
+        var registry = scope.ServiceProvider.GetRequiredService<AiToolRegistry>();
+        var executor = scope.ServiceProvider.GetRequiredService<AiToolExecutor>();
+
+        Assert.Equal(
+            [
+                "analyze_transactions", "compare_cycles", "forecast_cash_flow", "forecast_ledger_balance", "get_accounts", "get_budget_plan",
+                "get_category_limits", "get_cycle_summary", "get_goals_and_rewards", "get_investments", "get_loans",
+                "get_purchase_pattern", "get_recurring", "get_spending_breakdown", "search_transactions"
+            ],
+            registry.Definitions.Select(definition => definition.Name));
+        var hidden = AiToolTestSupport.Parse(await RunAsync(executor, NewContext(sensitive: true), "get_investments"));
+        Assert.Contains("sensitive mode", hidden.GetProperty("error").GetString());
+    }
     [Fact]
     public async Task StreamEndsWithADoneEventCarryingTheSameResponseShapeAsTheJsonEndpoint()
     {

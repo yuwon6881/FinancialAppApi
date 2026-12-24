@@ -16,10 +16,8 @@ public sealed class LedgerRetentionServiceTests
     [Fact]
     public async Task PruneAsync_AgesOutPriceBarsAndAlertRecordsButNeverFxRates()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewContext(connection);
-        await context.Database.EnsureCreatedAsync();
 
         context.AppUsers.Add(new AppUser
         {
@@ -63,10 +61,8 @@ public sealed class LedgerRetentionServiceTests
     [Fact]
     public async Task PruneAsync_DoesNothingWhenRetentionIsDisabled()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewContext(connection);
-        await context.Database.EnsureCreatedAsync();
         context.MarketPriceBars.Add(PriceBar("stale", DateOnly.FromDateTime(DateTime.UtcNow).AddYears(-9)));
         await context.SaveChangesAsync();
 
@@ -83,10 +79,8 @@ public sealed class LedgerRetentionServiceTests
     [Fact]
     public async Task PruneAsync_AgesOutDisabledPushSubscriptionsButKeepsEnabledOnes()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewContext(connection);
-        await context.Database.EnsureCreatedAsync();
 
         context.AppUsers.Add(new AppUser
         {
@@ -118,10 +112,8 @@ public sealed class LedgerRetentionServiceTests
     [Fact]
     public async Task PruneAsync_KeepsDisabledPushSubscriptionStillNamedByADeliveryClaim()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewContext(connection);
-        await context.Database.EnsureCreatedAsync();
 
         context.AppUsers.Add(new AppUser
         {
@@ -178,10 +170,8 @@ public sealed class LedgerRetentionServiceTests
     [Fact]
     public async Task PruneAsync_CollectsExpiredCachesFinishedRefreshJobsAndExpiredAuthRows()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewContext(connection);
-        await context.Database.EnsureCreatedAsync();
 
         var now = DateTime.UtcNow;
         context.AppUsers.Add(new AppUser
@@ -282,10 +272,8 @@ public sealed class LedgerRetentionServiceTests
     [Fact]
     public async Task PruneAsync_KeepsTheLastBarOfEveryOldMonthPerSeries()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewContext(connection);
-        await context.Database.EnsureCreatedAsync();
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var march = new DateOnly(today.Year - 10, 3, 1);
         context.MarketPriceBars.AddRange(

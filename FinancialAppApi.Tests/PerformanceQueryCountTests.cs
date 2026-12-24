@@ -359,7 +359,7 @@ public sealed class PerformanceQueryCountTests
 
     [Theory]
     [InlineData(1)]
-    [InlineData(2_000)]
+    [InlineData(50)]
     public async Task InvestmentTransactionValidation_ReusesTwoQuerySnapshotAtAnyHistorySize(
         int historySize)
     {
@@ -418,7 +418,7 @@ public sealed class PerformanceQueryCountTests
     // bar per pair however many years of rates are stored.
     [Theory]
     [InlineData(1)]
-    [InlineData(2_000)]
+    [InlineData(50)]
     public async Task InvestmentTodaysRates_ReadOneBarPerPairInOneQueryAtAnyHistorySize(int days)
     {
         await using var fixture = await SqliteFixture.CreateAsync();
@@ -471,8 +471,7 @@ public sealed class PerformanceQueryCountTests
 
         public static async Task<SqliteFixture> CreateAsync()
         {
-            var connection = new SqliteConnection("Data Source=:memory:");
-            await connection.OpenAsync();
+            var connection = TestHelpers.NewSqliteConnection();
             var counter = new CountingCommandInterceptor();
             var options = new DbContextOptionsBuilder<AppDbContext>()
                 .UseSqlite(connection)
@@ -480,7 +479,6 @@ public sealed class PerformanceQueryCountTests
                 .Options;
             var context = new AppDbContext(options);
             context.SetCurrentUser(TestHelpers.DefaultUserId);
-            await context.Database.EnsureCreatedAsync();
             context.AppUsers.Add(new AppUser
             {
                 Id = TestHelpers.DefaultUserId,

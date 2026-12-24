@@ -14,7 +14,8 @@ namespace FinancialAppApi.Tests.Integration;
 
 // What an external agent can rely on: which tools exist, their argument schemas, and that the
 // published spec describes exactly the routes a token can use.
-public sealed class PersonalApiToolContractTests : IntegrationTestBase
+public sealed class PersonalApiToolContractTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private const string GoldenName = "personal-api-tools.golden.json";
 

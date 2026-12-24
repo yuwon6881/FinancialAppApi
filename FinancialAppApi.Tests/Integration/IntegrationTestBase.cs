@@ -1,24 +1,34 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
-using Microsoft.AspNetCore.Identity;
 
 namespace FinancialAppApi.Tests.Integration;
 
 /// <summary>
-/// Base for HTTP-level integration tests. xUnit creates one instance per test method, so each
-/// test gets its own <see cref="FinancialApiFactory"/> (and thus its own isolated InMemory DB).
+/// Base for HTTP-level integration tests. Subclasses implement
+/// <c>IClassFixture&lt;FinancialApiFactory&gt;</c> and pass the shared factory so one host serves
+/// the entire class while <see cref="FinancialApiFactory.ResetForTest"/> gives every test an
+/// empty, isolated InMemory database.
 /// </summary>
-public abstract class IntegrationTestBase : IDisposable
+public abstract class IntegrationTestBase
 {
-    protected readonly FinancialApiFactory Factory = new();
+    private static readonly ConcurrentDictionary<(string Username, string Password), string> PasswordHashCache = new();
+    protected readonly FinancialApiFactory Factory;
+
+    protected IntegrationTestBase(FinancialApiFactory factory)
+    {
+        Factory = factory;
+        Factory.ResetForTest();
+    }
 
     /// <summary>An unauthenticated client hitting the real pipeline.</summary>
     protected HttpClient CreateClient() => Factory.CreateClient();
 
-    /// <summary>Hashes a password exactly as AuthAccountService does (hasher keyed on username).</summary>
+    /// <summary>Hashes a password using the test host's fast Identity hasher (cached per pair).</summary>
     protected static string HashPassword(string username, string password) =>
-        new PasswordHasher<string>().HashPassword(username, password);
+        PasswordHashCache.GetOrAdd((username, password),
+            static key => TestHelpers.FastPasswordHasher.HashPassword(key.Username, key.Password));
 
     // The 10 default transaction categories are seeded via a migration InsertData, which the
     // EF InMemory provider does not run — so tests seed them explicitly to match production.
@@ -114,6 +124,4 @@ public abstract class IntegrationTestBase : IDisposable
         var token = await SeedUserAndSessionAsync(username);
         return CreateAuthenticatedClient(token);
     }
-
-    public void Dispose() => Factory.Dispose();
 }

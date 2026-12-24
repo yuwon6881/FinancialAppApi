@@ -15,7 +15,8 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace FinancialAppApi.Tests.Integration;
 
-public sealed class PersonalApiToolGatewayTests : IntegrationTestBase
+public sealed class PersonalApiToolGatewayTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private const string ToolsPath = "/api/personal-api/tools";
 

@@ -12,7 +12,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// call OpenAI is removed by the test factory, so these tests drive validation, the queued-job
 /// contract, idempotent terminal-state reads, explicit deletion, and worker-key gating without any AI dependency.
 /// </summary>
-public class OcrIntegrationTests : IntegrationTestBase
+public class OcrIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private static MultipartFormDataContent ImageForm(byte[] bytes, string field = "image")
     {

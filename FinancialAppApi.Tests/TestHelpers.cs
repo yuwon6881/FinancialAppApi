@@ -2,16 +2,60 @@ using FinancialAppApi.Database;
 using FinancialAppApi.Services;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 
 namespace FinancialAppApi.Tests;
 
 public static class TestHelpers
 {
     public const string DefaultUserId = "test-user";
+
+    // Single-iteration PBKDF2 for tests: preserves real ASP.NET Core Identity hash format and
+    // verification semantics while avoiding ~100k-iteration CPU burn per test user/recovery code.
+    public static readonly IPasswordHasher<string> FastPasswordHasher =
+        new PasswordHasher<string>(Options.Create(new PasswordHasherOptions { IterationCount = 1 }));
+
+    private static readonly object SqliteTemplateLock = new();
+    private static SqliteConnection? _sqliteTemplate;
+
+    /// <summary>
+    /// Opens an isolated in-memory SQLite connection pre-populated with the EF Core schema via
+    /// SQLite's native page backup, avoiding repeated 30+-table DDL runs across tests.
+    /// </summary>
+    public static SqliteConnection NewSqliteConnection()
+    {
+        var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        PopulateSqliteSchema(connection);
+        return connection;
+    }
+
+    /// <summary>Copies the initialized EF Core schema into an open SQLite connection.</summary>
+    public static void PopulateSqliteSchema(SqliteConnection connection)
+    {
+        lock (SqliteTemplateLock)
+        {
+            if (_sqliteTemplate is null)
+            {
+                var template = new SqliteConnection("Data Source=:memory:");
+                template.Open();
+                var options = new DbContextOptionsBuilder<AppDbContext>()
+                    .UseSqlite(template)
+                    .Options;
+                using var context = new AppDbContext(options);
+                context.Database.EnsureCreated();
+                _sqliteTemplate = template;
+            }
+
+            _sqliteTemplate.BackupDatabase(connection);
+        }
+    }
 
     public static AppDbContext NewInMemoryContext(string? currentUserId = DefaultUserId)
     {
@@ -82,8 +126,9 @@ public static class TestHelpers
                 configuration ?? NewConfiguration(),
                 new TotpService(),
                 protector,
-                new RecoveryCodeService(context),
-                authSessionService),
+                new RecoveryCodeService(context, FastPasswordHasher),
+                authSessionService,
+                passwordHasher: FastPasswordHasher),
             authSessionService,
             new AuthCookieService());
 

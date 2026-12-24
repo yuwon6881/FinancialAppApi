@@ -17,6 +17,20 @@ internal sealed class FakeDocumentVaultStore : IDocumentVaultStore
     public int MaxConcurrentDeletes { get; private set; }
     private int _concurrentDeletes;
 
+    public void Reset()
+    {
+        Objects.Clear();
+        FailedDeletePaths.Clear();
+        FailUploads = false;
+        FailDownloads = false;
+        FailDeletes = false;
+        IsConfigured = true;
+        DownloadCalls = 0;
+        DeleteCalls = 0;
+        MaxConcurrentDeletes = 0;
+        _concurrentDeletes = 0;
+    }
+
     public Task UploadAsync(string objectPath, byte[] data, string contentType, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();

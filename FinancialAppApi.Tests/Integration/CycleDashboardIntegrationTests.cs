@@ -10,7 +10,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// Cycle-switching and dashboard-recalculation workflow through the full HTTP stack: the dashboard
 /// auto-creates settings, reflects new transactions, and honors the selected period.
 /// </summary>
-public class CycleDashboardIntegrationTests : IntegrationTestBase
+public class CycleDashboardIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private static async Task PostTransactionAsync(
         HttpClient client, string date, string category, string ledgerCategory, decimal amount)

@@ -111,9 +111,9 @@ public sealed class SharedPoolDoubleSpendTests
             var databaseName = $"shared-pool-{Guid.NewGuid():N}";
             var keeper = new SqliteConnection($"Data Source=file:{databaseName};Mode=Memory;Cache=Shared");
             await keeper.OpenAsync();
+            TestHelpers.PopulateSqliteSchema(keeper);
             var fixture = new PoolFixture(keeper, databaseName);
-            await using var context = fixture.CreateContext(barrier);
-            await context.Database.EnsureCreatedAsync();
+            await using var context = fixture.CreateContext();
             context.AppUsers.Add(new AppUser
             {
                 Id = TestHelpers.DefaultUserId,

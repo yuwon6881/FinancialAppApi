@@ -3,64 +3,27 @@ using FinancialAppApi.Services;
 
 namespace FinancialAppApi.Tests;
 
+// Projection math cases live in Parity/CategoryLimitProjectionParityTests (category-limit-projection.cases.json).
+// Keep backend-specific EffectiveGuides and CategorySpendBuilder coverage here.
 public class CategoryLimitProjectionTests
 {
-    private static readonly DateOnly Start = new(2026, 9, 1);
-    private static readonly DateOnly End = new(2026, 9, 30);
-
-    private static CategoryLimitOutcome Project(decimal limit, CategoryLimitSpend spend, int day) =>
-        CategoryLimitProjection.Project(limit, spend, Start, End, Start.AddDays(day - 1));
-
-    [Fact]
-    public void ASteadyPaceOverTheLimitWarns()
-    {
-        var outcome = Project(600m, new CategoryLimitSpend(0m, 400m, 8, 0m), day: 15);
-
-        Assert.Equal(800m, outcome.Projected);
-        Assert.Equal("Normal", outcome.Confidence);
-        Assert.Equal(CategoryLimitProjection.Watch, outcome.Status);
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(20)]
-    public void OnePurchaseIsTooLittleToWarnFrom(int day)
-    {
-        // RM100 on day 1 would project RM3,000 against RM600. That is a guess, not a warning.
-        var outcome = Project(600m, new CategoryLimitSpend(0m, 100m, 1, 0m), day);
-
-        Assert.Equal("Low", outcome.Confidence);
-        Assert.Equal(CategoryLimitProjection.OnTrack, outcome.Status);
-    }
-
-    [Fact]
-    public void CommittedBillsStillWarnWhileThePaceIsUncertain()
-    {
-        var outcome = Project(600m, new CategoryLimitSpend(0m, 100m, 1, 550m), day: 2);
-
-        Assert.Equal(CategoryLimitProjection.Watch, outcome.Status);
-    }
-
+    // Projected is above the limit too, so this also proves "reached" is reported ahead of "watch".
     [Fact]
     public void SpendingExactlyTheLimitIsReachedNotComfortablyWithin()
     {
-        var outcome = Project(500m, new CategoryLimitSpend(200m, 300m, 6, 0m), day: 29);
+        var start = new DateOnly(2026, 9, 1);
+        var outcome = CategoryLimitProjection.Project(
+            500m, new CategoryLimitSpend(200m, 300m, 6, 0m), start, new DateOnly(2026, 9, 30), start.AddDays(28));
 
+        Assert.True(outcome.Projected > 500m);
         Assert.Equal(CategoryLimitProjection.LimitReached, outcome.Status);
-    }
-
-    [Fact]
-    public void AFinishedCycleReportsWhatWasSpent()
-    {
-        var outcome = CategoryLimitProjection.Project(500m, new CategoryLimitSpend(0m, 450m, 9, 20m), Start, End, End.AddDays(3));
-
-        Assert.Equal(450m, outcome.Projected);
-        Assert.Equal(CategoryLimitProjection.OnTrack, outcome.Status);
     }
 
     [Fact]
     public void AnOutflowDatedAfterTodayIsCommittedNotPartOfThePace()
     {
+        var start = new DateOnly(2026, 9, 1);
+        var end = new DateOnly(2026, 9, 30);
         var today = new DateOnly(2026, 9, 10);
         var spend = CategorySpendBuilder.Build(
             [
@@ -72,7 +35,7 @@ public class CategoryLimitProjectionTests
 
         Assert.Equal(50m, spend.NonRecurringSpent);
         Assert.Equal(200m, spend.Committed);
-        var outcome = CategoryLimitProjection.Project(1000m, spend, Start, End, today);
+        var outcome = CategoryLimitProjection.Project(1000m, spend, start, end, today);
         Assert.Equal(50m, outcome.Spent);
     }
 

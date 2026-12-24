@@ -54,9 +54,10 @@ public class TenancyReflectionTests
     [Fact]
     public async Task EveryUserOwnedEntity_RejectsAWriteForAnotherCurrentUser()
     {
+        await using var context = TestHelpers.NewInMemoryContext(currentUserId: "alice-user");
         foreach (var clrType in UserOwnedEntityTypes())
         {
-            await using var context = TestHelpers.NewInMemoryContext(currentUserId: "alice-user");
+            context.ChangeTracker.Clear();
             var row = Activator.CreateInstance(clrType);
             Assert.NotNull(row);
             clrType.GetProperty(nameof(IUserOwnedEntity.UserId))!.SetValue(row, "bob-user");

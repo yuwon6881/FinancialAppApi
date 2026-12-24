@@ -13,10 +13,8 @@ public class AiRetentionAndUsageTests
     [Fact]
     public async Task Retention_AgesOutOldTurnsAbandonedPendingTurnsAndOldUsageRows()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewSqliteContext(connection);
-        await context.Database.EnsureCreatedAsync();
         context.AppUsers.Add(new AppUser { Id = TestHelpers.DefaultUserId, Username = "ai", NormalizedUsername = "AI" });
         var conversation = new AiConversation { UserId = TestHelpers.DefaultUserId };
         context.AiConversations.Add(conversation);

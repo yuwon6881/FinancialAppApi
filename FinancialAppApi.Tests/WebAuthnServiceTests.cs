@@ -130,10 +130,8 @@ public class WebAuthnServiceTests
     [Fact]
     public async Task PersistChallengeAsync_AcceptsAnIdenticalInsertCommittedBeforeARetry()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewSqliteContext(connection);
-        await context.Database.EnsureCreatedAsync();
         context.AppUsers.Add(NewUser());
         await context.SaveChangesAsync();
         var challenge = NewChallenge();
@@ -150,10 +148,8 @@ public class WebAuthnServiceTests
     [Fact]
     public async Task PersistChallengeAsync_DoesNotHideARealPrimaryKeyCollision()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewSqliteContext(connection);
-        await context.Database.EnsureCreatedAsync();
         context.AppUsers.Add(NewUser());
         await context.SaveChangesAsync();
         context.WebAuthnChallenges.Add(NewChallenge());
@@ -183,10 +179,8 @@ public class WebAuthnServiceTests
     [Fact]
     public async Task RestoreChallengeCannotBeRedeemedAsASessionUnlock()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewSqliteContext(connection);
-        await context.Database.EnsureCreatedAsync();
         context.AppUsers.Add(NewUser());
         context.WebAuthnCredentials.Add(NewCredential("alice", [1, 2, 3], "Phone"));
         await context.SaveChangesAsync();
@@ -213,10 +207,8 @@ public class WebAuthnServiceTests
     [Fact]
     public async Task RestoreVerifyAsync_RejectsACredentialHeldOnAnotherDevice()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewSqliteContext(connection);
-        await context.Database.EnsureCreatedAsync();
         context.AppUsers.Add(NewUser());
         context.WebAuthnCredentials.Add(NewCredential("alice", [1, 2, 3], "Phone"));
         await context.SaveChangesAsync();
@@ -240,10 +232,8 @@ public class WebAuthnServiceTests
     [Fact]
     public async Task RestoreVerifyAsync_RejectsACredentialThisAccountDoesNotOwn()
     {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
+        await using var connection = TestHelpers.NewSqliteConnection();
         await using var context = NewSqliteContext(connection);
-        await context.Database.EnsureCreatedAsync();
         context.AppUsers.Add(NewUser());
         context.WebAuthnCredentials.Add(NewCredential("alice", [1, 2, 3], "Phone"));
         await context.SaveChangesAsync();

@@ -9,7 +9,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// the real HTTP pipeline: cookie-authenticated mutations require a matching X-CSRF-Token header,
 /// native bearer clients are exempt, safe methods are never challenged, and login issues both cookies.
 /// </summary>
-public class CsrfIntegrationTests : IntegrationTestBase
+public class CsrfIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private const string CsrfHeader = AuthCookieService.CsrfHeaderName;
 

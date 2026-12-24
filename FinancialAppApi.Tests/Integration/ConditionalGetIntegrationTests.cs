@@ -11,7 +11,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// ETag / If-None-Match behaviour for API GETs. The client re-reads these endpoints after every
 /// sync, so an unchanged payload should cost a 304 rather than a full download and re-parse.
 /// </summary>
-public class ConditionalGetIntegrationTests : IntegrationTestBase
+public class ConditionalGetIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private static async Task PostTransactionAsync(
         HttpClient client, string date, string category, string ledgerCategory, decimal amount)

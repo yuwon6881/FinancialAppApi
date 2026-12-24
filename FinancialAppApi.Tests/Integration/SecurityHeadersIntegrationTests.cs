@@ -1,9 +1,21 @@
 using System.Net;
+using System.Net.Http.Json;
 
 namespace FinancialAppApi.Tests.Integration;
 
-public sealed class SecurityHeadersIntegrationTests : IntegrationTestBase
+public sealed class SecurityHeadersIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
+    [Fact]
+    public async Task Ping_ReturnsHealthy()
+    {
+        var response = await CreateClient().GetAsync("/api/ping");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<PingResponse>();
+        Assert.Equal("healthy", body!.Status);
+    }
+
     [Theory]
     [InlineData("/api/ping")]
     [InlineData("/api/auth/status")]
@@ -21,4 +33,6 @@ public sealed class SecurityHeadersIntegrationTests : IntegrationTestBase
         Assert.Equal("max-age=31536000; includeSubDomains", response.Headers.GetValues("Strict-Transport-Security").Single());
         Assert.Contains("camera=(self)", response.Headers.GetValues("Permissions-Policy").Single());
     }
+
+    private sealed record PingResponse(string Status);
 }

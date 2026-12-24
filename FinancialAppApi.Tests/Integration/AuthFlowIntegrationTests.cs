@@ -13,7 +13,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// End-to-end auth workflows through the real HTTP pipeline: registration gating, login,
 /// TOTP two-factor, recovery codes, login lockout, and session revocation.
 /// </summary>
-public class AuthFlowIntegrationTests : IntegrationTestBase
+public class AuthFlowIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     [Fact]
     public async Task Status_OnEmptyDatabase_ReportsNotRegistered()
@@ -161,8 +162,32 @@ public class AuthFlowIntegrationTests : IntegrationTestBase
     [Fact]
     public async Task VerifyPassword_EndpointRateLimitCapsRepeatedRequests()
     {
-        var token = await SeedUserAndSessionAsync();
-        var client = CreateAuthenticatedClient(token);
+        // Exhausts the per-endpoint rate limiter, so run against an isolated host.
+        using var isolated = new FinancialApiFactory { UseShippedRateLimits = true };
+        var token = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+        await isolated.WithDbContextAsync(async db =>
+        {
+            var userId = Guid.NewGuid().ToString();
+            db.SetCurrentUser(userId);
+            db.AppUsers.Add(new AppUser
+            {
+                Id = userId,
+                Username = "alice",
+                PasswordHash = HashPassword("alice", "Password123!"),
+            });
+            db.UserSessions.Add(new UserSession
+            {
+                Token = token,
+                UserId = userId,
+                Username = "alice",
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddHours(1),
+                IsLocked = false,
+            });
+            await db.SaveChangesAsync();
+        });
+        var client = isolated.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
 
         HttpResponseMessage? response = null;
         for (var i = 0; i < 31; i++)
@@ -178,7 +203,9 @@ public class AuthFlowIntegrationTests : IntegrationTestBase
     [Fact]
     public async Task SecurityQuestionRecoveryStart_EndpointRateLimitCapsAnonymousRequests()
     {
-        var client = CreateClient();
+        // Exhausts the per-endpoint anonymous rate limiter, so run against an isolated host.
+        using var isolated = new FinancialApiFactory { UseShippedRateLimits = true };
+        var client = isolated.CreateClient();
         HttpResponseMessage? response = null;
 
         for (var i = 0; i < 21; i++)

@@ -12,6 +12,14 @@ internal sealed class FakeReceiptImageStore : IReceiptImageStore
 
     public bool FailDeletes { get; set; }
 
+    public void Reset()
+    {
+        Objects.Clear();
+        FailUploads = false;
+        FailDownloads = false;
+        FailDeletes = false;
+    }
+
     public Task UploadAsync(
         string objectPath,
         byte[] imageData,

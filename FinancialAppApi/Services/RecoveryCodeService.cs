@@ -10,11 +10,12 @@ public class RecoveryCodeService
 {
     private const int CodeCount = 10;
     private readonly AppDbContext _context;
-    private readonly PasswordHasher<string> _hasher = new();
+    private readonly IPasswordHasher<string> _hasher;
 
-    public RecoveryCodeService(AppDbContext context)
+    public RecoveryCodeService(AppDbContext context, IPasswordHasher<string>? hasher = null)
     {
         _context = context;
+        _hasher = hasher ?? new PasswordHasher<string>();
     }
 
     // Replaces any existing recovery codes for the user with a fresh set. The plaintext codes

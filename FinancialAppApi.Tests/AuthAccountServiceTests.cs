@@ -1,7 +1,6 @@
 using FinancialAppApi.Models;
 using FinancialAppApi.Services;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -658,8 +657,9 @@ public class AuthAccountServiceTests
             configuration ?? TestHelpers.NewConfiguration(),
             new TotpService(),
             protector,
-            new RecoveryCodeService(context),
-            sessionService);
+            new RecoveryCodeService(context, TestHelpers.FastPasswordHasher),
+            sessionService,
+            passwordHasher: TestHelpers.FastPasswordHasher);
     }
 
     private static AppUser SeedUser(
@@ -668,7 +668,6 @@ public class AuthAccountServiceTests
         string password,
         string? protectedTotpSecret = null)
     {
-        var hasher = new PasswordHasher<string>();
         var user = new AppUser
         {
             Id = TestHelpers.DefaultUserId,
@@ -676,7 +675,7 @@ public class AuthAccountServiceTests
             TotpEnabled = protectedTotpSecret != null,
             TotpSecret = protectedTotpSecret
         };
-        user.PasswordHash = hasher.HashPassword(user.Username, password);
+        user.PasswordHash = TestHelpers.FastPasswordHasher.HashPassword(user.Username, password);
         context.AppUsers.Add(user);
         context.SaveChanges();
         return user;

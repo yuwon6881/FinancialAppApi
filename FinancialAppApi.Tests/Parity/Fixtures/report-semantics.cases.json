@@ -137,6 +137,23 @@
         "isReportableOutflow": false,
         "isReportableIncome": false
       }
+    },
+    {
+      "id": "negative-income-row",
+      "why": "A negative amount on the Income ledger category is reportable outflow, never reportable income.",
+      "input": {
+        "amount": -500.0,
+        "category": "Food",
+        "ledgerCategory": "Income"
+      },
+      "expected": {
+        "isTransfer": false,
+        "isBalanceAdjustment": false,
+        "isReportableCashMovement": true,
+        "isReportableInflow": false,
+        "isReportableOutflow": true,
+        "isReportableIncome": false
+      }
     }
   ]
 }

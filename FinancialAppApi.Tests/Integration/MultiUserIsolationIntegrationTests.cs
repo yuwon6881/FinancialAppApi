@@ -12,7 +12,8 @@ namespace FinancialAppApi.Tests.Integration;
 /// only ever sees their own defaults. Transaction isolation is covered separately in
 /// <see cref="TransactionsIntegrationTests"/>; this focuses on the remaining resources.
 /// </summary>
-public class MultiUserIsolationIntegrationTests : IntegrationTestBase
+public class MultiUserIsolationIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     private const string AliceUserId = "alice-user";
     private const string BobUserId = "bob-user";

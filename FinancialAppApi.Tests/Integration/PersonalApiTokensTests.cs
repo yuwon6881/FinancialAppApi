@@ -6,7 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Tests.Integration;
 
-public sealed class PersonalApiTokensTests : IntegrationTestBase
+public sealed class PersonalApiTokensTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     [Fact]
     public async Task InvestmentPermission_AllowsDividendAndTrade_AndRevocationTakesEffect()

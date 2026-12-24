@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace FinancialAppApi.Tests.Integration;
 
-public sealed class BootstrapRefreshIntegrationTests : IntegrationTestBase
+public sealed class BootstrapRefreshIntegrationTests(FinancialApiFactory factory)
+    : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
     [Fact]
     public async Task RefreshRejectsMissingUnknownAndDuplicateSlices()
