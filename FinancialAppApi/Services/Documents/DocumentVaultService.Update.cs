@@ -45,6 +45,7 @@ public sealed partial class DocumentVaultService
     private const string AmountOutOfRangeMessage = "Enter an amount of zero or more.";
     private const string DocumentNotFoundMessage = "That document is no longer in your Vault.";
     private const string UnsupportedAmountDetailsMessage = "Those document details could not be saved.";
+    private const int MaxTransactionIdLength = 450;
 
     public async Task<DocumentVaultUpdateResult> UpdateAsync(
         int id,
@@ -64,6 +65,17 @@ public sealed partial class DocumentVaultService
         // query filter makes them indistinguishable here, and it must stay that way.
         if (doc == null) return Refused(DocumentVaultUpdateStatus.NotFound, DocumentNotFoundMessage);
 
+        // The year and category rules are about filing a document somewhere new. A request that
+        // repeats what is already stored is not that: Undo sends a whole earlier copy back, and a
+        // record kept past the filing window, or filed under a category retired since, was refused
+        // every edit because of a field nobody had touched.
+        if (taxYear == doc.TaxYear) taxYear = null;
+        if (updateReliefCategory && taxYear == null &&
+            string.Equals(reliefCategory?.Trim(), doc.ReliefCategory, StringComparison.Ordinal))
+        {
+            updateReliefCategory = false;
+        }
+
         if (taxYear.HasValue && !IsAllowedTaxYear(taxYear.Value))
         {
             return Invalid(GetTaxYearValidationMessage());
@@ -80,10 +92,15 @@ public sealed partial class DocumentVaultService
         {
             return Invalid(ReliefCategoryNotConfiguredMessage);
         }
-        if (updateAmount && amount is < 0 or > FinancialConstants.MaxMoneyAmount)
+        if (updateAmount && amount is < 0)
         {
             return Invalid(AmountOutOfRangeMessage);
         }
+        if (updateAmount && amount is > FinancialConstants.MaxMoneyAmount)
+        {
+            return Invalid($"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
+        }
+        amountCurrency = amountCurrency?.Trim().ToUpperInvariant();
         // Neither of the next two is reachable from any control in the app — the UI only ever sends
         // MYR/OTHER and Confirmed/NeedsReview. A specific message here would describe a client bug.
         if (amountCurrency != null && amountCurrency is not ("MYR" or "OTHER"))
@@ -121,6 +138,13 @@ public sealed partial class DocumentVaultService
             // the extractor's number here attributed a human's amount to the extractor.
             doc.AmountConfidence = null;
             doc.AmountExtractionMessage = null;
+        }
+        else if (doc.Amount.HasValue)
+        {
+            // Sent without an amount, these describe the figure already on the document. They used to
+            // be accepted and dropped, so the caller was told a change was saved that had not been.
+            doc.AmountCurrency = amountCurrency ?? doc.AmountCurrency;
+            doc.AmountStatus = amountStatus ?? doc.AmountStatus;
         }
 
         await _context.SaveChangesAsync(ct);
@@ -266,6 +290,12 @@ public sealed partial class DocumentVaultService
             }
 
             var transactionId = string.IsNullOrWhiteSpace(update.TransactionId) ? null : update.TransactionId.Trim();
+            if (transactionId?.Length > MaxTransactionIdLength)
+            {
+                results.Add(new(update.Id, false, UnsupportedAmountDetailsMessage));
+                continue;
+            }
+
             if (!string.Equals(document.TransactionId, transactionId, StringComparison.Ordinal)
                 || document.DetachedFromTransactionId != null)
             {

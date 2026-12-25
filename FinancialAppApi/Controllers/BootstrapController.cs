@@ -283,13 +283,14 @@ public class BootstrapController : ControllerBase
         {
             var availableYears = await _documentVaultService.GetAvailableTaxYearsAsync(cancellationToken);
             var selectedYear = _documentVaultService.ResolveDefaultTaxYear(availableYears);
+            var (summary, reliefCategories) = await _documentVaultService.GetTaxYearOverviewAsync(selectedYear, cancellationToken);
             response.Documents = new BootstrapDocumentsRefreshDto(
                 await _documentVaultService.GetUsageAsync(cancellationToken),
                 availableYears,
                 await _documentRetentionService.GetReviewAsync(cancellationToken),
                 selectedYear,
-                await _documentVaultService.GetTaxYearSummaryAsync(selectedYear, cancellationToken),
-                await _documentVaultService.GetReliefCategoriesAsync(selectedYear, cancellationToken), selectedYear);
+                summary,
+                reliefCategories, selectedYear, _documentVaultService.MaxConfigurableTaxYear);
         }
 
         return Ok(response);

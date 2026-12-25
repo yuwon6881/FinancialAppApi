@@ -14,20 +14,20 @@ public partial class DocumentsController
     public async Task<IActionResult> GetOverview([FromQuery] int? taxYear, CancellationToken ct)
     {
         var availableYears = await _service.GetAvailableTaxYearsAsync(ct);
-        if (taxYear is { } requestedYear && !_service.IsTaxYearAllowed(requestedYear)
-            && !availableYears.Contains(requestedYear))
+        // Wider than the list: a year too old to be offered can still be the one an open screen holds.
+        if (taxYear is { } requestedYear && !await _service.CanReadTaxYearAsync(requestedYear, ct))
             return BadRequest(new { message = _service.TaxYearValidationMessage });
         var selectedTaxYear = taxYear ?? _service.ResolveDefaultTaxYear(availableYears);
         var usage = await _service.GetUsageAsync(ct);
         var retention = await _retentionService.GetReviewAsync(ct);
-        var summary = await _service.GetTaxYearSummaryAsync(selectedTaxYear, ct);
-        var reliefCategories = await _service.GetReliefCategoriesAsync(selectedTaxYear, ct);
+        var (summary, reliefCategories) = await _service.GetTaxYearOverviewAsync(selectedTaxYear, ct);
 
         return Ok(new
         {
             usage,
             availableYears,
             currentTaxYear = _service.ResolveDefaultTaxYear(availableYears),
+            maxConfigurableTaxYear = _service.MaxConfigurableTaxYear,
             retention,
             selectedTaxYear = (int?)selectedTaxYear,
             summary,

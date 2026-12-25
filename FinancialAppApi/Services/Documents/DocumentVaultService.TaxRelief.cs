@@ -5,10 +5,24 @@ namespace FinancialAppApi.Services.Documents;
 
 public partial class DocumentVaultService
 {
-    public async Task<TaxYearReliefSummary?> GetTaxYearSummaryAsync(int taxYear, CancellationToken ct = default)
-    {
-        if (!await CanReadTaxYearAsync(taxYear, ct)) return null;
+    public async Task<TaxYearReliefSummary?> GetTaxYearSummaryAsync(int taxYear, CancellationToken ct = default) =>
+        (await GetTaxYearOverviewAsync(taxYear, ct)).Summary;
 
+    /// <summary>
+    /// The year's totals together with its category rules. The overview shows both, and asking for
+    /// them separately read the same rules from the database twice.
+    /// </summary>
+    public async Task<TaxYearReliefOverview> GetTaxYearOverviewAsync(int taxYear, CancellationToken ct = default)
+    {
+        var definitions = await GetReliefCategoriesAsync(taxYear, ct);
+        return new TaxYearReliefOverview(await SummarizeTaxYearAsync(taxYear, definitions, ct), definitions);
+    }
+
+    private async Task<TaxYearReliefSummary?> SummarizeTaxYearAsync(
+        int taxYear,
+        IReadOnlyList<TaxReliefCategoryDefinition> definitions,
+        CancellationToken ct)
+    {
         // Aggregated per category in SQL rather than by pulling every document for the year back and
         // summing in memory. Only Confirmed MYR amounts count towards a relief limit, which is why
         // the currency and status appear inside each sum rather than as a filter over the whole set.
@@ -30,12 +44,13 @@ public partial class DocumentVaultService
                         : 0),
                 PendingReviewCount = group.Count(document =>
                     document.AmountStatus == "NeedsReview" && document.AmountCurrency == "MYR"),
+                // Only a document with a figure in another currency. The reader marks a receipt OTHER
+                // even when it finds no amount on it, and that one has nothing to leave out.
                 OtherCurrencyDocumentCount = group.Count(document =>
-                    document.AmountCurrency != "MYR"),
+                    document.AmountCurrency != "MYR" && document.Amount != null),
             })
             .ToListAsync(ct);
 
-        var definitions = await GetReliefCategoriesAsync(taxYear, ct);
         if (perCategory.Count == 0 && definitions.Count == 0) return null;
 
         var totalsByCategory = perCategory
@@ -63,7 +78,10 @@ public partial class DocumentVaultService
             // Every document for the year, including any whose category is unset or no longer
             // configured — those are exactly the ones needing repair, so they must still be counted.
             perCategory.Sum(entry => entry.DocumentCount),
-            summaries);
+            summaries,
+            // Those same documents on their own: they are in no category's row, so without this the
+            // year's count is higher than its rows add up to and nothing says why.
+            perCategory.Sum(entry => entry.DocumentCount) - summaries.Sum(summary => summary.DocumentCount));
     }
 
     public async Task<IReadOnlyList<TaxReliefCategoryDefinition>> GetReliefCategoriesAsync(
@@ -72,9 +90,9 @@ public partial class DocumentVaultService
     {
         if (!await CanReadTaxYearAsync(taxYear, ct)) return [];
 
-        var (rows, isInherited) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
+        var (rows, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
         return rows
-            .Select(row => ToDefinition(row, isInherited))
+            .Select(row => ToDefinition(row, sourceYear == taxYear ? null : sourceYear))
             .ToList();
     }
 
@@ -95,7 +113,7 @@ public partial class DocumentVaultService
     }
 
     public async Task<bool> CanReadTaxYearAsync(int taxYear, CancellationToken ct = default) =>
-        IsAllowedTaxYear(taxYear)
+        IsConfigurableTaxYear(taxYear)
         || (taxYear <= _financialClock.Today.Year && await ConfiguredTaxYears().AnyAsync(y => y <= taxYear, ct))
         || await _context.VaultDocuments.AsNoTracking().AnyAsync(document => document.TaxYear == taxYear, ct);
 
@@ -112,18 +130,25 @@ public partial class DocumentVaultService
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Invalid);
         }
-        if (!IsAllowedTaxYear(taxYear))
+        if (!IsConfigurableTaxYear(taxYear))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Invalid);
         }
 
-        var rows = await EnsureExplicitConfigurationAsync(taxYear, ct);
-        if (rows.Any(row => string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
+        await using var vaultLock = await AcquireVaultLockAsync(ct);
+        var (effective, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
+        if (effective.Any(row => string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
         }
 
-        await PreserveFollowingYearAsync(taxYear, rows, ct);
+        await PreserveFollowingYearAsync(taxYear, effective, ct);
+        var rows = await StageExplicitConfigurationAsync(taxYear, effective, sourceYear, ct);
+        // The year is about to have a category again, so it is no longer deliberately empty.
+        if (await _context.TaxReliefEmptyYears.FirstOrDefaultAsync(row => row.TaxYear == taxYear, ct) is { } emptyYear)
+        {
+            _context.TaxReliefEmptyYears.Remove(emptyYear);
+        }
         var category = new TaxReliefCategoryLimit
         {
             CategoryId = CreateCategoryId(normalizedName, rows),
@@ -138,11 +163,12 @@ public partial class DocumentVaultService
         }
         catch (DbUpdateException)
         {
-            // The duplicate check above reads rows loaded before this insert, so two adds of the same
-            // name race to the same generated CategoryId and one of them loses on the unique index.
+            // The lock above keeps two adds on this version apart, but an instance of the previous
+            // version may still be running beside it, and then one of them loses on the unique index.
             // That is the same conflict the check reports, and it must read the same way rather than
-            // escaping as a 500.
-            _context.Entry(category).State = EntityState.Detached;
+            // escaping as a 500. Everything staged goes, not only the category: the copies of the
+            // inherited rows failed with it.
+            _context.ChangeTracker.Clear();
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
         }
 
@@ -160,24 +186,26 @@ public partial class DocumentVaultService
     {
         if (!TryNormalizeCategoryInput(name, limit, out var normalizedName) ||
             string.IsNullOrWhiteSpace(categoryId) || categoryId.Length > 80 ||
-            !IsAllowedTaxYear(taxYear))
+            !IsConfigurableTaxYear(taxYear))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Invalid);
         }
 
-        var rows = await EnsureExplicitConfigurationAsync(taxYear, ct);
-        var category = rows.FirstOrDefault(row => row.CategoryId == categoryId);
-        if (category == null)
+        await using var vaultLock = await AcquireVaultLockAsync(ct);
+        var (effective, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
+        if (!effective.Any(row => row.CategoryId == categoryId))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.NotFound);
         }
-        if (rows.Any(row => row.Id != category.Id &&
-                           string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
+        if (effective.Any(row => row.CategoryId != categoryId &&
+                                string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
         }
 
-        await PreserveFollowingYearAsync(taxYear, rows, ct);
+        await PreserveFollowingYearAsync(taxYear, effective, ct);
+        var rows = await StageExplicitConfigurationAsync(taxYear, effective, sourceYear, ct);
+        var category = rows.First(row => row.CategoryId == categoryId);
         category.Name = normalizedName;
         category.Limit = limit;
         await _context.SaveChangesAsync(ct);
@@ -189,19 +217,22 @@ public partial class DocumentVaultService
 
     /// <summary>
     /// Removes a relief category from one tax year. Documents carry a required relief category,
-    /// so the category cannot be removed while used by that year or by later years inheriting it.
+    /// so the category cannot be removed while the change would take it away from one. For a past
+    /// year that is only the year itself: the following year is given its own copy of the rules
+    /// first, so nothing filed later loses anything.
     /// </summary>
     public async Task<TaxReliefCategoryMutationResult> DeleteReliefCategoryAsync(
         int taxYear,
         string categoryId,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(categoryId) || categoryId.Length > 80 || !IsAllowedTaxYear(taxYear))
+        if (string.IsNullOrWhiteSpace(categoryId) || categoryId.Length > 80 || !IsConfigurableTaxYear(taxYear))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Invalid);
         }
 
-        var (effective, isInherited) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
+        await using var vaultLock = await AcquireVaultLockAsync(ct);
+        var (effective, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
         if (!effective.Any(row => row.CategoryId == categoryId))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.NotFound);
@@ -212,9 +243,11 @@ public partial class DocumentVaultService
             .OrderBy(year => year)
             .Select(year => (int?)year)
             .FirstOrDefaultAsync(ct);
+        // The first year this change does not reach. See PreserveFollowingYearAsync.
+        var unaffectedFrom = taxYear < _financialClock.Today.Year ? taxYear + 1 : nextConfiguredYear;
         var isInUse = await _context.VaultDocuments
             .AnyAsync(document => document.TaxYear >= taxYear &&
-                (nextConfiguredYear == null || document.TaxYear < nextConfiguredYear) &&
+                (unaffectedFrom == null || document.TaxYear < unaffectedFrom) &&
                 document.ReliefCategory == categoryId, ct);
         if (isInUse)
         {
@@ -222,7 +255,7 @@ public partial class DocumentVaultService
         }
 
         await PreserveFollowingYearAsync(taxYear, effective, ct);
-        if (isInherited)
+        if (sourceYear != taxYear)
         {
             CopyTaxYearCategories(effective.Where(row => row.CategoryId != categoryId), taxYear);
         }

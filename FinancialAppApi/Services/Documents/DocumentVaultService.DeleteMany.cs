@@ -25,7 +25,8 @@ public sealed partial class DocumentVaultService
                 await concurrency.WaitAsync(ct);
                 try
                 {
-                    await _store.DeleteIfExistsAsync(document.StorageObjectPath, ct);
+                    // A delete that has started is allowed to finish, so its outcome is always known.
+                    await _store.DeleteIfExistsAsync(document.StorageObjectPath, CancellationToken.None);
                     lock (outcomes) outcomes[document.Id] = DocumentDeleteOutcome.Deleted;
                 }
                 catch (DocumentVaultStoreException ex)
@@ -54,8 +55,7 @@ public sealed partial class DocumentVaultService
             .ToList();
         if (deleted.Count > 0)
         {
-            _context.VaultDocuments.RemoveRange(deleted);
-            await _context.SaveChangesAsync(failure is null ? ct : CancellationToken.None);
+            await RemoveRowsAsync(deleted);
         }
 
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();

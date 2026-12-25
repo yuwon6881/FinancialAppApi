@@ -43,7 +43,11 @@ public partial class DocumentVaultService
         return rows.Any(row => row.CategoryId == categoryId);
     }
 
-    private async Task<(List<TaxReliefCategoryLimit> Rows, bool IsInherited)> GetEffectiveCategoryRowsAsync(
+    /// <summary>
+    /// The rules in force for a year, and the year they were written for: the year itself, the
+    /// earlier one it inherits from, or null when nothing has been set up yet.
+    /// </summary>
+    private async Task<(List<TaxReliefCategoryLimit> Rows, int? SourceYear)> GetEffectiveCategoryRowsAsync(
         int taxYear,
         CancellationToken ct)
     {
@@ -54,7 +58,7 @@ public partial class DocumentVaultService
             .ToListAsync(ct);
         if (current.Count > 0)
         {
-            return (current, false);
+            return (current, taxYear);
         }
 
         var effectiveYear = await ConfiguredTaxYears()
@@ -64,7 +68,7 @@ public partial class DocumentVaultService
             .FirstOrDefaultAsync(ct);
         if (!effectiveYear.HasValue || effectiveYear == taxYear)
         {
-            return ([], effectiveYear != taxYear);
+            return ([], effectiveYear);
         }
 
         var inherited = await _context.TaxReliefCategoryLimits
@@ -72,14 +76,14 @@ public partial class DocumentVaultService
             .Where(row => row.TaxYear == effectiveYear.Value)
             .OrderBy(row => row.Id)
             .ToListAsync(ct);
-        return (inherited, true);
+        return (inherited, effectiveYear);
     }
 
     public async Task<Dictionary<int, TaxReliefCategoryDefinition[]>> GetCategoryBatchAsync(int[] years, CancellationToken ct)
     {
         var requested = years.Distinct().ToArray();
         var configured = await ConfiguredTaxYears().Where(y => y <= requested.Max()).ToListAsync(ct);
-        var archived = requested.Where(y => !IsAllowedTaxYear(y) && (y > _financialClock.Today.Year || !configured.Any(c => c <= y))).ToArray();
+        var archived = requested.Where(y => !IsConfigurableTaxYear(y) && (y > MaxConfigurableTaxYear || !configured.Any(c => c <= y))).ToArray();
         var filed = archived.Length == 0 ? Array.Empty<int>() : await _context.VaultDocuments
             .Where(doc => archived.Contains(doc.TaxYear)).Select(doc => doc.TaxYear).Distinct().ToArrayAsync(ct);
         var sources = requested.Where(y => !archived.Contains(y) || filed.Contains(y))
@@ -89,52 +93,46 @@ public partial class DocumentVaultService
             .Where(row => needed.Contains(row.TaxYear)).OrderBy(row => row.Id).ToListAsync(ct);
         var byYear = rows.ToLookup(row => row.TaxYear);
         return sources.ToDictionary(pair => pair.Key, pair => byYear[pair.Value]
-            .Select(row => ToDefinition(row, pair.Key != pair.Value)).ToArray());
+            .Select(row => ToDefinition(row, pair.Key == pair.Value ? null : pair.Value)).ToArray());
     }
 
     private IQueryable<int> ConfiguredTaxYears() => _context.TaxReliefCategoryLimits
         .Select(row => row.TaxYear)
         .Union(_context.TaxReliefEmptyYears.Select(row => row.TaxYear));
 
-    private async Task<List<TaxReliefCategoryLimit>> EnsureExplicitConfigurationAsync(
+    /// <summary>
+    /// The year's own rows, ready to edit: the ones it has, or copies of the ones it inherits. The
+    /// copies are only staged. They are saved together with the edit that needed them, so an edit
+    /// that is refused or fails leaves the year inheriting as it did before.
+    /// </summary>
+    private async Task<List<TaxReliefCategoryLimit>> StageExplicitConfigurationAsync(
         int taxYear,
-        CancellationToken ct)
+        IReadOnlyList<TaxReliefCategoryLimit> effective,
+        int? sourceYear,
+        CancellationToken ct) => sourceYear == taxYear
+            ? await _context.TaxReliefCategoryLimits
+                .Where(row => row.TaxYear == taxYear)
+                .OrderBy(row => row.Id)
+                .ToListAsync(ct)
+            : CopyTaxYearCategories(effective, taxYear);
+
+    private List<TaxReliefCategoryLimit> CopyTaxYearCategories(IEnumerable<TaxReliefCategoryLimit> categories, int taxYear)
     {
-        var current = await _context.TaxReliefCategoryLimits
-            .Where(row => row.TaxYear == taxYear)
-            .OrderBy(row => row.Id)
-            .ToListAsync(ct);
-        if (current.Count > 0)
-        {
-            return current;
-        }
-
-        var (inherited, _) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
-        if (inherited.Count > 0)
-        {
-            CopyTaxYearCategories(inherited, taxYear);
-            await _context.SaveChangesAsync(ct);
-        }
-
-        return await _context.TaxReliefCategoryLimits
-            .Where(row => row.TaxYear == taxYear)
-            .OrderBy(row => row.Id)
-            .ToListAsync(ct);
-    }
-
-    private void CopyTaxYearCategories(IEnumerable<TaxReliefCategoryLimit> categories, int taxYear) =>
-        _context.TaxReliefCategoryLimits.AddRange(categories.Select(row => new TaxReliefCategoryLimit
+        var copies = categories.Select(row => new TaxReliefCategoryLimit
         {
             CategoryId = row.CategoryId,
             Name = row.Name,
             Limit = row.Limit,
             TaxYear = taxYear,
-        }));
+        }).ToList();
+        _context.TaxReliefCategoryLimits.AddRange(copies);
+        return copies;
+    }
 
     private static TaxReliefCategoryDefinition ToDefinition(
         TaxReliefCategoryLimit row,
-        bool isInherited = false) =>
-        new(row.CategoryId, row.Name, row.Limit, isInherited);
+        int? inheritedFromYear = null) =>
+        new(row.CategoryId, row.Name, row.Limit, inheritedFromYear.HasValue, inheritedFromYear);
 
     private static bool TryNormalizeCategoryInput(
         string? name,
@@ -183,6 +181,14 @@ public partial class DocumentVaultService
         var currentYear = _financialClock.Today.Year;
         return taxYear >= currentYear - TaxYearLookbackYears && taxYear <= currentYear;
     }
+
+    /// <summary>
+    /// The last year whose relief limits may be set up. Next year's budget is announced before the
+    /// year begins, so its limits can be entered ahead; documents still cannot be filed under it.
+    /// </summary>
+    public int MaxConfigurableTaxYear => _financialClock.Today.Year + 1;
+
+    private bool IsConfigurableTaxYear(int taxYear) => IsAllowedTaxYear(taxYear) || taxYear == MaxConfigurableTaxYear;
 
     private string GetTaxYearValidationMessage()
     {

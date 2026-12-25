@@ -19,7 +19,7 @@ public partial class DocumentVaultService
         {
             foreach (var document in documents)
             {
-                var safeName = Path.GetFileName(document.OriginalFileName);
+                var safeName = ArchiveFileName(document.OriginalFileName);
                 var entry = archive.CreateEntry($"{document.TaxYear}/{document.Id}-{safeName}", CompressionLevel.Fastest);
                 await using var entryStream = entry.Open();
                 if (!await _store.DownloadToAsync(document.StorageObjectPath, entryStream, ct))
@@ -28,6 +28,19 @@ public partial class DocumentVaultService
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// A name every unzip tool can create. The server runs on Linux, where a backslash is an ordinary
+    /// character, but Windows reads one as a folder; the rest are characters Windows refuses outright.
+    /// </summary>
+    private static string ArchiveFileName(string originalFileName)
+    {
+        var name = originalFileName[(originalFileName.LastIndexOfAny(['/', '\\']) + 1)..];
+        name = string.Concat(name.Select(character =>
+            char.IsControl(character) || character is '<' or '>' or ':' or '"' or '|' or '?' or '*' ? '_' : character));
+        name = name.TrimEnd('.', ' ');
+        return name.Length == 0 ? "document" : name;
     }
 
     private IQueryable<VaultDocument> ExportQuery(int? taxYear, IReadOnlyCollection<int>? ids)

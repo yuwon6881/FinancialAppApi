@@ -38,7 +38,8 @@ public sealed record TaxReliefCategoryDefinition(
     string Id,
     string Name,
     decimal Limit,
-    bool IsInherited = false);
+    bool IsInherited = false,
+    int? InheritedFromYear = null);
 public sealed record TaxReliefCategorySummary(
     string Id,
     string Name,
@@ -53,7 +54,12 @@ public sealed record TaxYearReliefSummary(
     decimal ConfirmedAmount,
     decimal PendingReviewAmount,
     int DocumentCount,
-    IReadOnlyList<TaxReliefCategorySummary> Categories);
+    IReadOnlyList<TaxReliefCategorySummary> Categories,
+    int UnassignedDocumentCount = 0);
+/// <summary>One tax year's totals with the category rules they were measured against.</summary>
+public sealed record TaxYearReliefOverview(
+    TaxYearReliefSummary? Summary,
+    IReadOnlyList<TaxReliefCategoryDefinition> ReliefCategories);
 
 /// <summary>What a delete attempt actually did. Only <see cref="StorageFailed"/> is a failure.</summary>
 public enum DocumentDeleteOutcome
@@ -165,7 +171,9 @@ public sealed partial class DocumentVaultService
             clientKey?.Length > 64 ||
             reliefCategory.Length > 80 ||
             amountOverride is < 0 or > FinancialConstants.MaxMoneyAmount ||
-            (amountOverride.HasValue && normalizedAmountCurrency is not ("MYR" or "OTHER")) ||
+            // No currency means ringgit, the app's own. Files staged on a device by an older version
+            // carry an amount and nothing else, and refusing them lost the attachment.
+            (amountOverride.HasValue && normalizedAmountCurrency is not (null or "MYR" or "OTHER")) ||
             !await IsReliefCategoryConfiguredAsync(taxYear, reliefCategory, ct))
         {
             return new DocumentVaultCreateResult(DocumentVaultCreateStatus.InvalidMetadata, Message: "Document metadata is invalid.");
@@ -177,22 +185,13 @@ public sealed partial class DocumentVaultService
         }
 
         var userId = _context.RequireCurrentUserId();
-        if (!string.IsNullOrWhiteSpace(clientKey))
+        clientKey = string.IsNullOrWhiteSpace(clientKey) ? null : clientKey;
+        if (await FindIdByClientKeyAsync(clientKey, ct) is { } existingId)
         {
-            var existingId = await _context.VaultDocuments
-                .Where(document => document.ClientKey == clientKey)
-                .Select(document => (int?)document.Id)
-                .FirstOrDefaultAsync(ct);
-            if (existingId.HasValue)
-            {
-                return new DocumentVaultCreateResult(DocumentVaultCreateStatus.Created, existingId.Value);
-            }
+            return new DocumentVaultCreateResult(DocumentVaultCreateStatus.Created, existingId);
         }
 
-        var currentTotalBytes = await _context.VaultDocuments
-            .SumAsync(d => d.SizeBytes, ct);
-
-        if (currentTotalBytes + fileData.LongLength > options.MaxTotalBytesPerUser)
+        if (await ExceedsQuotaAsync(fileData.LongLength, ct))
         {
             return new DocumentVaultCreateResult(DocumentVaultCreateStatus.QuotaExceeded, Message: "Storage quota exceeded.");
         }
@@ -259,27 +258,76 @@ public sealed partial class DocumentVaultService
             ClientKey = clientKey
         };
 
-        _context.VaultDocuments.Add(doc);
-
         try
         {
-            await _context.SaveChangesAsync(ct);
+            return await InsertUploadedDocumentAsync(doc, ct);
         }
-        catch
+        finally
         {
-            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            try
-            {
-                await _store.DeleteIfExistsAsync(objectPath, cleanup.Token);
-            }
-            catch (Exception cleanupEx) when (cleanupEx is DocumentVaultStoreException or OperationCanceledException)
-            {
-                _logger.LogError(cleanupEx, "Failed to rollback GCS object {ObjectPath} after DB insert failed.", objectPath);
-            }
-            throw;
+            // Asked of the row itself rather than of how the call ended: once it is saved, the object
+            // must stay whatever else went wrong on the way out.
+            if (_context.Entry(doc).State != EntityState.Unchanged) await DiscardUploadedObjectAsync(objectPath);
+        }
+    }
+
+    /// <summary>
+    /// Files the row for an object that is already in storage. Reading the amount and storing the
+    /// bytes take seconds, and neither may hold a lock, so everything the first checks decided can
+    /// have changed by now: a retry of this same upload may have finished, another upload may have
+    /// used the remaining space, or the category may have been deleted. They are asked again here,
+    /// under the account's lock, where the answers cannot change before the insert.
+    /// </summary>
+    private async Task<DocumentVaultCreateResult> InsertUploadedDocumentAsync(VaultDocument doc, CancellationToken ct)
+    {
+        await using var vaultLock = await AcquireVaultLockAsync(ct);
+
+        if (await FindIdByClientKeyAsync(doc.ClientKey, ct) is { } winnerId)
+        {
+            return new DocumentVaultCreateResult(DocumentVaultCreateStatus.Created, winnerId);
+        }
+        if (await ExceedsQuotaAsync(doc.SizeBytes, ct))
+        {
+            return new DocumentVaultCreateResult(DocumentVaultCreateStatus.QuotaExceeded, Message: "Storage quota exceeded.");
+        }
+        if (!await IsReliefCategoryConfiguredAsync(doc.TaxYear, doc.ReliefCategory!, ct))
+        {
+            return new DocumentVaultCreateResult(DocumentVaultCreateStatus.InvalidMetadata, Message: ReliefCategoryNotConfiguredMessage);
         }
 
+        _context.VaultDocuments.Add(doc);
+        await _context.SaveChangesAsync(ct);
         return new DocumentVaultCreateResult(DocumentVaultCreateStatus.Created, doc.Id);
+    }
+
+    private async Task<int?> FindIdByClientKeyAsync(string? clientKey, CancellationToken ct) => clientKey == null
+        ? null
+        : await _context.VaultDocuments
+            .Where(document => document.ClientKey == clientKey)
+            .Select(document => (int?)document.Id)
+            .FirstOrDefaultAsync(ct);
+
+    private async Task<bool> ExceedsQuotaAsync(long incomingBytes, CancellationToken ct) =>
+        await _context.VaultDocuments.SumAsync(document => document.SizeBytes, ct) + incomingBytes
+            > _options.CurrentValue.MaxTotalBytesPerUser;
+
+    /// <summary>
+    /// Serializes the vault writes that decide something from what the account already holds. Never
+    /// held across a storage or AI call.
+    /// </summary>
+    private Task<IAsyncDisposable> AcquireVaultLockAsync(CancellationToken ct) =>
+        PostgresAdvisoryLock.AcquireAsync(_context, $"financial-app:vault:{_context.RequireCurrentUserId()}", ct);
+
+    private async Task DiscardUploadedObjectAsync(string objectPath)
+    {
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            await _store.DeleteIfExistsAsync(objectPath, cleanup.Token);
+        }
+        catch (Exception cleanupEx) when (cleanupEx is DocumentVaultStoreException or OperationCanceledException)
+        {
+            _logger.LogError(cleanupEx, "Failed to remove GCS object {ObjectPath} whose document was not saved.", objectPath);
+        }
     }
 
     /// <summary>
@@ -297,7 +345,8 @@ public sealed partial class DocumentVaultService
 
         try
         {
-            await _store.DeleteIfExistsAsync(doc.StorageObjectPath, ct);
+            // Not cancellable: once the object may be gone, the row has to go with it.
+            await _store.DeleteIfExistsAsync(doc.StorageObjectPath, CancellationToken.None);
         }
         catch (DocumentVaultStoreException ex)
         {
@@ -305,9 +354,31 @@ public sealed partial class DocumentVaultService
             return DocumentDeleteOutcome.StorageFailed;
         }
 
-        _context.VaultDocuments.Remove(doc);
-        await _context.SaveChangesAsync(ct);
+        await RemoveRowsAsync([doc]);
         return DocumentDeleteOutcome.Deleted;
+    }
+
+    /// <summary>
+    /// Removes the rows of documents whose stored object is already gone. A row left behind opens to
+    /// nothing and makes its whole tax year refuse to export, so this neither stops when the client
+    /// hangs up nor gives up because another request removed one of the same rows first.
+    /// </summary>
+    private async Task RemoveRowsAsync(IReadOnlyCollection<VaultDocument> documents)
+    {
+        _context.VaultDocuments.RemoveRange(documents);
+        while (true)
+        {
+            try
+            {
+                await _context.SaveChangesAsync(CancellationToken.None);
+                return;
+            }
+            catch (DbUpdateConcurrencyException ex) when (
+                ex.Entries.Count > 0 && ex.Entries.All(entry => entry.Entity is VaultDocument))
+            {
+                foreach (var entry in ex.Entries) entry.State = EntityState.Detached;
+            }
+        }
     }
 
     public async Task<(List<VaultDocumentDto> Items, int TotalCount)> ListAsync(
@@ -317,7 +388,8 @@ public sealed partial class DocumentVaultService
         string? sort,
         int skip,
         int take,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? amountStatus = null)
     {
         var query = _context.VaultDocuments.AsNoTracking().AsQueryable();
 
@@ -342,6 +414,11 @@ public sealed partial class DocumentVaultService
             {
                 query = query.Where(d => d.ReliefCategory != null && categories.Contains(d.ReliefCategory));
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(amountStatus))
+        {
+            query = query.Where(d => d.AmountStatus == amountStatus);
         }
 
         var totalCount = await query.CountAsync(ct);
@@ -384,10 +461,15 @@ public sealed partial class DocumentVaultService
     {
         var years = await _context.VaultDocuments.AsNoTracking()
             .Select(document => document.TaxYear).Distinct().ToListAsync(ct);
-        // Include inherited years even after their final document is removed.
+        // Include configured years even after their final document is removed, but only as far back
+        // as a document can still be filed. Older years used to stay on the list for good.
+        var currentYear = _financialClock.Today.Year;
         var first = await ConfiguredTaxYears().Select(y => (int?)y).MinAsync(ct);
-        if (first is > 0 && first <= _financialClock.Today.Year)
-            years.AddRange(Enumerable.Range(first.Value, _financialClock.Today.Year - first.Value + 1));
+        if (first is > 0 && first <= currentYear)
+        {
+            var firstOffered = Math.Max(first.Value, currentYear - TaxYearLookbackYears);
+            years.AddRange(Enumerable.Range(firstOffered, currentYear - firstOffered + 1));
+        }
         return years.Distinct().OrderDescending().ToList();
     }
 

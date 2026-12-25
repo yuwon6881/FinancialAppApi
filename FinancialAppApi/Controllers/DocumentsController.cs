@@ -207,11 +207,12 @@ public partial class DocumentsController : ControllerBase
         [FromQuery] string sort = "uploaded-desc",
         [FromQuery] int skip = 0,
         [FromQuery] int take = 50,
+        [FromQuery] string? amountStatus = null,
         CancellationToken ct = default)
     {
         skip = Math.Max(0, skip);
         take = Math.Clamp(take, 1, 100);
-        var (items, totalCount) = await _service.ListAsync(taxYear, transactionId, reliefCategory, sort, skip, take, ct);
+        var (items, totalCount) = await _service.ListAsync(taxYear, transactionId, reliefCategory, sort, skip, take, ct, amountStatus);
         return Ok(new { items, totalCount });
     }
 

@@ -9,12 +9,15 @@ namespace FinancialAppApi.Tests.Integration;
 public sealed class DocumentsControllerTests(FinancialApiFactory factory)
     : IntegrationTestBase(factory), IClassFixture<FinancialApiFactory>
 {
+    // The API runs on the real calendar here, and what the vault accepts depends on the current year.
+    private static readonly int Year = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).Year;
+
     [Fact]
     public async Task DocumentWorkflow_UploadsListsDownloadsUpdatesUsageAndDeletes()
     {
         var client = await CreateSignedInClientAsync();
         var originalBytes = Encoding.UTF8.GetBytes("%PDF-1.7 vault test");
-        var categoryId = await AddCategoryAsync(client, 2026);
+        var categoryId = await AddCategoryAsync(client, Year);
 
         const string fileName = "tax évidence.pdf";
         using var uploadForm = CreateUploadForm(originalBytes, fileName, categoryId);
@@ -24,16 +27,16 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         var upload = await uploadResponse.Content.ReadFromJsonAsync<JsonElement>();
         var documentId = upload.GetProperty("id").GetInt32();
 
-        var listResponse = await client.GetAsync("/api/documents?taxYear=2026");
+        var listResponse = await client.GetAsync($"/api/documents?taxYear={Year}");
         Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
         var list = await listResponse.Content.ReadFromJsonAsync<JsonElement>();
         var listed = Assert.Single(list.GetProperty("items").EnumerateArray());
         Assert.Equal(documentId, listed.GetProperty("id").GetInt32());
         Assert.Equal("application/pdf", listed.GetProperty("contentType").GetString());
-        Assert.Equal("2033-12-31", listed.GetProperty("retentionUntil").GetString());
+        Assert.Equal($"{Year + 7}-12-31", listed.GetProperty("retentionUntil").GetString());
         Assert.False(listed.TryGetProperty("notes", out _));
 
-        var filteredResponse = await client.GetAsync($"/api/documents?taxYear=2026&reliefCategory={categoryId}&sort=name-asc");
+        var filteredResponse = await client.GetAsync($"/api/documents?taxYear={Year}&reliefCategory={categoryId}&sort=name-asc");
         Assert.Equal(HttpStatusCode.OK, filteredResponse.StatusCode);
         var filtered = await filteredResponse.Content.ReadFromJsonAsync<JsonElement>();
         var filteredItems = filtered.GetProperty("items").EnumerateArray().ToList();
@@ -42,7 +45,7 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
 
         var years = await client.GetFromJsonAsync<int[]>("/api/documents/years");
         Assert.NotNull(years);
-        Assert.Equal([2026], years);
+        Assert.Equal([Year], years);
         Assert.DoesNotContain(2000, years);
 
         var usageResponse = await client.GetAsync("/api/documents/usage");
@@ -52,10 +55,20 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         Assert.Equal(1, usage.GetProperty("documentCount").GetInt32());
 
         var overview = await client.GetFromJsonAsync<JsonElement>("/api/documents/overview");
-        Assert.Equal(2026, overview.GetProperty("selectedTaxYear").GetInt32());
+        Assert.Equal(Year, overview.GetProperty("selectedTaxYear").GetInt32());
         Assert.Equal(1, overview.GetProperty("usage").GetProperty("documentCount").GetInt32());
-        Assert.Equal([2026], overview.GetProperty("availableYears").EnumerateArray().Select(year => year.GetInt32()));
+        Assert.Equal([Year], overview.GetProperty("availableYears").EnumerateArray().Select(year => year.GetInt32()));
         Assert.Single(overview.GetProperty("reliefCategories").EnumerateArray());
+        Assert.Equal(Year + 1, overview.GetProperty("maxConfigurableTaxYear").GetInt32());
+
+        // Next year's limits can be prepared; its documents cannot be filed yet.
+        var nextYear = await client.GetFromJsonAsync<JsonElement>($"/api/documents/overview?taxYear={Year + 1}");
+        Assert.Equal(Year + 1, nextYear.GetProperty("selectedTaxYear").GetInt32());
+        Assert.Equal(Year, Assert.Single(nextYear.GetProperty("reliefCategories").EnumerateArray()).GetProperty("inheritedFromYear").GetInt32());
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/documents/overview?taxYear={Year + 2}")).StatusCode);
+
+        var waiting = await client.GetFromJsonAsync<JsonElement>($"/api/documents?taxYear={Year}&amountStatus=NeedsReview");
+        Assert.Equal(0, waiting.GetProperty("totalCount").GetInt32());
 
         var downloadResponse = await client.GetAsync($"/api/documents/{documentId}/content");
         Assert.Equal(HttpStatusCode.OK, downloadResponse.StatusCode);
@@ -87,26 +100,26 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         Assert.Equal(HttpStatusCode.BadRequest, badYearUpdate.StatusCode);
         await AssertCarriesAReason(badYearUpdate);
 
-        var missingDocumentUpdate = await client.PatchAsJsonAsync($"/api/documents/{documentId + 100000}", new { taxYear = 2025 });
+        var missingDocumentUpdate = await client.PatchAsJsonAsync($"/api/documents/{documentId + 100000}", new { taxYear = Year - 1 });
         Assert.Equal(HttpStatusCode.NotFound, missingDocumentUpdate.StatusCode);
         await AssertCarriesAReason(missingDocumentUpdate);
 
-        var unconfiguredYear = await client.PatchAsJsonAsync($"/api/documents/{documentId}", new { taxYear = 2025 });
+        var unconfiguredYear = await client.PatchAsJsonAsync($"/api/documents/{documentId}", new { taxYear = Year - 1 });
         Assert.Equal(HttpStatusCode.BadRequest, unconfiguredYear.StatusCode);
         await AssertCarriesAReason(unconfiguredYear);
-        Assert.Equal(categoryId, await AddCategoryAsync(client, 2025));
+        Assert.Equal(categoryId, await AddCategoryAsync(client, Year - 1));
 
         var updateResponse = await client.PatchAsJsonAsync($"/api/documents/{documentId}", new
         {
-            taxYear = 2025,
+            taxYear = Year - 1,
             transactionId = "transaction-1",
         });
         Assert.Equal(HttpStatusCode.OK, updateResponse.StatusCode);
         var updated = await updateResponse.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(2025, updated.GetProperty("taxYear").GetInt32());
+        Assert.Equal(Year - 1, updated.GetProperty("taxYear").GetInt32());
         Assert.False(updated.TryGetProperty("notes", out _));
         Assert.Equal("transaction-1", updated.GetProperty("transactionId").GetString());
-        Assert.Equal("2032-12-31", updated.GetProperty("retentionUntil").GetString());
+        Assert.Equal($"{Year + 6}-12-31", updated.GetProperty("retentionUntil").GetString());
 
         var unlinkResponse = await client.PatchAsJsonAsync($"/api/documents/{documentId}", new
         {
@@ -125,7 +138,7 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
     public async Task Upload_WithDisguisedExecutable_Returns400()
     {
         var client = await CreateSignedInClientAsync();
-        var categoryId = await AddCategoryAsync(client, 2026);
+        var categoryId = await AddCategoryAsync(client, Year);
         using var form = CreateUploadForm([0x4D, 0x5A, 0x90, 0x00], "receipt.jpg", categoryId);
 
         var response = await client.PostAsync("/api/documents", form);
@@ -137,7 +150,7 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
     public async Task BulkWorkflow_KeepsValidUploadReportsFailureSummarizesExportsAndDeletes()
     {
         var client = await CreateSignedInClientAsync();
-        var categoryResponse = await client.PostAsJsonAsync("/api/documents/relief-categories/2025", new
+        var categoryResponse = await client.PostAsJsonAsync($"/api/documents/relief-categories/{Year - 1}", new
         {
             name = "Lifestyle",
             limit = 2500m,
@@ -154,7 +167,7 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         var invalid = new ByteArrayContent([0x4D, 0x5A, 0x00]);
         invalid.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         form.Add(invalid, "files", "invalid.pdf");
-        form.Add(new StringContent("2025"), "taxYear");
+        form.Add(new StringContent($"{Year - 1}"), "taxYear");
         form.Add(new StringContent(categoryId!), "reliefCategory");
 
         var response = await client.PostAsync("/api/documents/bulk", form);
@@ -174,11 +187,11 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         });
         Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
 
-        var summary = await client.GetFromJsonAsync<JsonElement>("/api/documents/summary/2025");
+        var summary = await client.GetFromJsonAsync<JsonElement>($"/api/documents/summary/{Year - 1}");
         var lifestyle = Assert.Single(summary.GetProperty("categories").EnumerateArray());
         Assert.Equal(2500m, lifestyle.GetProperty("confirmedAmount").GetDecimal());
 
-        var export = await client.GetAsync("/api/documents/export?taxYear=2025");
+        var export = await client.GetAsync($"/api/documents/export?taxYear={Year - 1}");
         Assert.Equal("application/zip", export.Content.Headers.ContentType?.MediaType);
         Assert.NotEmpty(await export.Content.ReadAsByteArrayAsync());
 
@@ -199,8 +212,8 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
     public async Task BulkCategoryUpdate_UpdatesMultipleDocumentsAndReportsInvalidRows()
     {
         var client = await CreateSignedInClientAsync();
-        var lifestyleId = await AddCategoryAsync(client, 2026);
-        var educationResponse = await client.PostAsJsonAsync("/api/documents/relief-categories/2026", new
+        var lifestyleId = await AddCategoryAsync(client, Year);
+        var educationResponse = await client.PostAsJsonAsync($"/api/documents/relief-categories/{Year}", new
         {
             name = "Education",
             limit = 7000m,
@@ -233,7 +246,7 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         Assert.True(results[0].GetProperty("updated").GetBoolean());
         Assert.False(results[1].GetProperty("updated").GetBoolean());
 
-        var listed = await client.GetFromJsonAsync<JsonElement>("/api/documents?taxYear=2026&take=100");
+        var listed = await client.GetFromJsonAsync<JsonElement>($"/api/documents?taxYear={Year}&take=100");
         var firstListed = listed.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetInt32() == firstId);
         var secondListed = listed.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetInt32() == secondId);
         Assert.Equal(educationId, firstListed.GetProperty("reliefCategory").GetString());
@@ -272,18 +285,18 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         var client = await CreateSignedInClientAsync();
 
         var empty = await client.GetFromJsonAsync<JsonElement>("/api/documents/overview");
-        Assert.Equal(2026, empty.GetProperty("selectedTaxYear").GetInt32());
+        Assert.Equal(Year, empty.GetProperty("selectedTaxYear").GetInt32());
         Assert.Empty(empty.GetProperty("availableYears").EnumerateArray());
         Assert.Empty(empty.GetProperty("reliefCategories").EnumerateArray());
 
         var refresh = await client.GetFromJsonAsync<JsonElement>("/api/bootstrap/refresh?slices=documents");
-        Assert.Equal(2026, refresh.GetProperty("documents").GetProperty("selectedTaxYear").GetInt32());
+        Assert.Equal(Year, refresh.GetProperty("documents").GetProperty("selectedTaxYear").GetInt32());
 
-        var categoryId = await AddCategoryAsync(client, 2026);
+        var categoryId = await AddCategoryAsync(client, Year);
 
         var configured = await client.GetFromJsonAsync<JsonElement>("/api/documents/overview");
-        Assert.Equal(2026, configured.GetProperty("selectedTaxYear").GetInt32());
-        Assert.Equal(2026, Assert.Single(configured.GetProperty("availableYears").EnumerateArray()).GetInt32());
+        Assert.Equal(Year, configured.GetProperty("selectedTaxYear").GetInt32());
+        Assert.Equal(Year, Assert.Single(configured.GetProperty("availableYears").EnumerateArray()).GetInt32());
         var category = Assert.Single(configured.GetProperty("reliefCategories").EnumerateArray());
         Assert.Equal(categoryId, category.GetProperty("id").GetString());
 
@@ -322,7 +335,7 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         var file = new ByteArrayContent(bytes);
         file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         content.Add(file, "file", fileName);
-        content.Add(new StringContent("2026"), "taxYear");
+        content.Add(new StringContent($"{Year}"), "taxYear");
         content.Add(new StringContent(reliefCategory), "reliefCategory");
         return content;
     }

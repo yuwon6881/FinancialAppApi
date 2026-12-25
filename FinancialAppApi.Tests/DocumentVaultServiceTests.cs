@@ -165,7 +165,7 @@ public class DocumentVaultServiceTests
     }
 
     [Fact]
-    public async Task GetAvailableTaxYearsAsync_IncludesArchivedLimitsWithoutDocuments()
+    public async Task ArchivedLimits_StayReadableWithoutBeingOfferedAsYears()
     {
         await using var context = TestHelpers.NewInMemoryContext("test-user");
         context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
@@ -181,8 +181,8 @@ public class DocumentVaultServiceTests
         await context.SaveChangesAsync();
         Assert.True(await service.CanReadTaxYearAsync(2009));
         var years = await service.GetAvailableTaxYearsAsync();
-        Assert.Contains(2009, years);
-        Assert.Contains(2015, years);
+        Assert.DoesNotContain(2009, years);
+        Assert.DoesNotContain(2015, years);
         Assert.Contains(2026, years);
         var batch = await service.GetCategoryBatchAsync([2009, 2015, 2026], default);
         Assert.True(Assert.Single(batch[2015]).IsInherited);
@@ -315,10 +315,11 @@ public class DocumentVaultServiceTests
     }
 
     [Fact]
-    public async Task DeleteReliefCategoryAsync_PreservesInheritingDocumentsAndExplicitEmptyYears()
+    public async Task DeleteReliefCategoryAsync_KeepsLaterYearsRulesAndExplicitEmptyYears()
     {
         await using var context = TestHelpers.NewInMemoryContext("test-user");
         context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
+        AddTestCategory(context, 2024);
         AddTestCategory(context, 2025);
         var inherited = VaultDocumentForYear(2026, 1);
         inherited.ReliefCategory = "test-category";
@@ -326,23 +327,29 @@ public class DocumentVaultServiceTests
         await context.SaveChangesAsync();
         var service = NewService(context, new FakeDocumentVaultStore());
 
-        var inUse = await service.DeleteReliefCategoryAsync(2025, "test-category");
-        Assert.Equal(TaxReliefCategoryMutationStatus.InUse, inUse.Status);
+        // 2026 only inherits from 2025, and gets its own copy of the rules before 2025 changes, so a
+        // document filed there is no reason to refuse.
+        var earlier = await service.DeleteReliefCategoryAsync(2025, "test-category");
+        Assert.Equal(TaxReliefCategoryMutationStatus.Saved, earlier.Status);
+        Assert.Empty(await service.GetReliefCategoriesAsync(2025));
+        Assert.Equal("test-category", Assert.Single(await service.GetReliefCategoriesAsync(2026)).Id);
+        Assert.Equal(TaxReliefCategoryMutationStatus.InUse,
+            (await service.DeleteReliefCategoryAsync(2026, "test-category")).Status);
 
         context.VaultDocuments.Remove(inherited);
         await context.SaveChangesAsync();
         var removed = await service.DeleteReliefCategoryAsync(2026, "test-category");
         Assert.Equal(TaxReliefCategoryMutationStatus.Saved, removed.Status);
-        Assert.Single(await service.GetReliefCategoriesAsync(2025));
+        Assert.Single(await service.GetReliefCategoriesAsync(2024));
         Assert.Empty(await service.GetReliefCategoriesAsync(2026));
 
-        var filed = VaultDocumentForYear(2025, 2);
+        var filed = VaultDocumentForYear(2024, 2);
         filed.ReliefCategory = "test-category";
         context.VaultDocuments.Add(filed);
         await context.SaveChangesAsync();
         var move = await service.UpdateAsync(2, 2026, null, false, null, false, null, false, null, null);
         Assert.Equal(DocumentVaultUpdateStatus.InvalidMetadata, move.Status);
-        Assert.Equal(2025, filed.TaxYear);
+        Assert.Equal(2024, filed.TaxYear);
     }
 
     [Fact]
@@ -568,6 +575,121 @@ public class DocumentVaultServiceTests
     }
 
     [Fact]
+    public async Task UpdateAsync_AcceptsUnchangedFilingDetailsOnARecordThatCouldNotBeFiledToday()
+    {
+        // Undo sends a whole earlier copy of the document back. Its year is past the filing window
+        // and its category has been retired since, and neither is what is being changed.
+        var oldYear = FinancialClock.Utc.Today.Year - 9;
+        await using var context = TestHelpers.NewInMemoryContext("test-user");
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
+        var retired = VaultDocumentForYear(oldYear, 1);
+        retired.ReliefCategory = "retired";
+        retired.Amount = 12m;
+        var uncategorised = VaultDocumentForYear(oldYear, 2);
+        context.VaultDocuments.AddRange(retired, uncategorised);
+        await context.SaveChangesAsync();
+        var service = NewService(context, new FakeDocumentVaultStore());
+
+        var restored = await service.UpdateAsync(1, oldYear, "tx-1", true, "retired", true, 34m, true, "MYR", "Confirmed");
+        var restoredWithoutCategory = await service.UpdateAsync(2, oldYear, null, false, null, true, 5m, true, null, null);
+        var moved = await service.UpdateAsync(1, oldYear + 1, null, false, null, false, null, false, null, null);
+
+        Assert.Equal(DocumentVaultUpdateStatus.Updated, restored.Status);
+        Assert.Equal(34m, restored.Document!.Amount);
+        Assert.Equal(DocumentVaultUpdateStatus.Updated, restoredWithoutCategory.Status);
+        Assert.Equal(DocumentVaultUpdateStatus.InvalidMetadata, moved.Status);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_AppliesCurrencyAndStatusToTheAmountAlreadyThere()
+    {
+        await using var context = TestHelpers.NewInMemoryContext("test-user");
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
+        var read = VaultDocumentForYear(2026, 1);
+        read.Amount = 12m;
+        read.AmountStatus = "NeedsReview";
+        var unread = VaultDocumentForYear(2026, 2);
+        unread.AmountStatus = "NotFound";
+        context.VaultDocuments.AddRange(read, unread);
+        await context.SaveChangesAsync();
+        var service = NewService(context, new FakeDocumentVaultStore());
+
+        var confirmed = await service.UpdateAsync(1, null, null, false, null, false, null, false, "other", "Confirmed");
+        var nothingToConfirm = await service.UpdateAsync(2, null, null, false, null, false, null, false, "OTHER", "Confirmed");
+        var tooLarge = await service.UpdateAsync(1, null, null, false, null, false, FinancialConstants.MaxMoneyAmount + 1, true, null, null);
+
+        Assert.Equal(12m, confirmed.Document!.Amount);
+        Assert.Equal("OTHER", confirmed.Document.AmountCurrency);
+        Assert.Equal("Confirmed", confirmed.Document.AmountStatus);
+        Assert.Equal("NotFound", nothingToConfirm.Document!.AmountStatus);
+        Assert.Contains("cannot exceed", tooLarge.Message);
+    }
+
+    [Fact]
+    public async Task CreateAsync_FilesAnAmountSentWithoutACurrencyAsRinggit()
+    {
+        await using var context = TestHelpers.NewInMemoryContext("test-user");
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
+        AddTestCategory(context);
+        await context.SaveChangesAsync();
+        var service = NewService(context, new FakeDocumentVaultStore());
+
+        var filed = await service.CreateAsync(
+            "receipt.pdf", "%PDF-1.7"u8.ToArray(), 2026, "tx-1", null, "test-category", amountOverride: 42.50m);
+        var unknownCurrency = await service.CreateAsync(
+            "receipt.pdf", "%PDF-1.7"u8.ToArray(), 2026, "tx-1", null, "test-category", amountOverride: 42.50m, amountCurrencyOverride: "SGD");
+
+        Assert.Equal(DocumentVaultCreateStatus.Created, filed.Status);
+        var document = await context.VaultDocuments.SingleAsync();
+        Assert.Equal(42.50m, document.Amount);
+        Assert.Equal("MYR", document.AmountCurrency);
+        Assert.Equal(DocumentVaultCreateStatus.InvalidMetadata, unknownCurrency.Status);
+    }
+
+    [Fact]
+    public async Task ListAsync_FiltersByAmountStatusBeforePaging()
+    {
+        await using var context = TestHelpers.NewInMemoryContext("test-user");
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
+        var waiting = VaultDocumentForYear(2026, 9);
+        waiting.AmountStatus = "NeedsReview";
+        context.VaultDocuments.AddRange(VaultDocumentForYear(2026, 1), VaultDocumentForYear(2026, 2), waiting);
+        await context.SaveChangesAsync();
+
+        var (items, total) = await NewService(context, new FakeDocumentVaultStore())
+            .ListAsync(2026, null, null, "uploaded-desc", 0, 1, amountStatus: "NeedsReview");
+
+        Assert.Equal(9, Assert.Single(items).Id);
+        Assert.Equal(1, total);
+    }
+
+    [Fact]
+    public async Task WriteZipAsync_NamesEntriesSoWindowsCanUnpackThem()
+    {
+        await using var context = TestHelpers.NewInMemoryContext("test-user");
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "test", PasswordHash = "hash" });
+        string[] names = [@"C:\Users\me\clinic.pdf", "../up.pdf", "10:30 bill?.pdf", @"folder\"];
+        var store = new FakeDocumentVaultStore();
+        for (var index = 0; index < names.Length; index++)
+        {
+            var document = VaultDocumentForYear(2026, index + 1);
+            document.OriginalFileName = names[index];
+            context.VaultDocuments.Add(document);
+            store.Objects[document.StorageObjectPath] = [1];
+        }
+        await context.SaveChangesAsync();
+
+        using var output = new MemoryStream();
+        await NewService(context, store).WriteZipAsync(2026, output);
+
+        output.Position = 0;
+        using var archive = new System.IO.Compression.ZipArchive(output);
+        Assert.Equal(
+            ["2026/1-clinic.pdf", "2026/2-up.pdf", "2026/3-10_30 bill_.pdf", "2026/4-document"],
+            archive.Entries.Select(entry => entry.FullName));
+    }
+
+    [Fact]
     public async Task UpdateAsync_DropsExtractorConfidenceWhenAPersonEntersTheAmount()
     {
         await using var context = TestHelpers.NewInMemoryContext("test-user");
@@ -727,6 +849,11 @@ public class DocumentVaultServiceTests
         var missing = results.Single(result => result.Id == 404);
         Assert.False(missing.Updated);
         Assert.NotNull(missing.Message);
+        Assert.Equal("tx-new", (await context.VaultDocuments.FindAsync(1))!.TransactionId);
+
+        // An id longer than any other route accepts could never be remembered by a later detach.
+        var oversized = await service.UpdateTransactionLinksAsync([new TransactionLinkDocumentUpdate(1, new string('x', 451))]);
+        Assert.False(oversized.Single().Updated);
         Assert.Equal("tx-new", (await context.VaultDocuments.FindAsync(1))!.TransactionId);
     }
 
