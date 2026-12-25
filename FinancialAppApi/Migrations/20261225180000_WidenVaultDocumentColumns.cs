@@ -58,6 +58,9 @@ namespace FinancialAppApi.Migrations
             migrationBuilder.Sql(
                 "UPDATE \"VaultDocuments\" SET \"DetachedFromTransactionId\" = NULL " +
                 "WHERE length(\"DetachedFromTransactionId\") > 64;");
+            // Those updates queue the deferred revision trigger, and PostgreSQL will not alter a table
+            // that has trigger events waiting.
+            migrationBuilder.Sql("SET CONSTRAINTS ALL IMMEDIATE;");
 
             migrationBuilder.AlterColumn<string>(
                 name: "DetachedFromTransactionId",

@@ -72,7 +72,8 @@ public sealed class TaxReliefYearTests
         await context.SaveChangesAsync();
         var service = NewService(context);
 
-        Assert.Equal([2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2012], (await service.GetAvailableTaxYearsAsync()).ToArray());
+        var years = await service.GetAvailableTaxYearsAsync();
+        Assert.Equal([2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2012], years);
         // Still readable: an app opened before this change can be holding one of the years now left out.
         Assert.True(await service.CanReadTaxYearAsync(2010));
     }
