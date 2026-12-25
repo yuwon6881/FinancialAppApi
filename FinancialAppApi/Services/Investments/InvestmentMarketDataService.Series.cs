@@ -48,7 +48,7 @@ public sealed partial class InvestmentMarketDataService
             // attempt anyway; otherwise the freshness gate never advances and this symbol
             // re-burns a provider call on every refresh, forever.
             if (latest is not null && !request.IsBackfill) latest.FetchedAt = _clock.UtcNow;
-            logger.LogInformation("Provider returned no price bars for {Symbol}.", instrument.Symbol);
+            logger.LogDebug("Provider returned no price bars for {Symbol}.", instrument.Symbol);
             if (!request.IsBackfill)
                 warning = $"No recent prices were available for {instrument.Symbol}. Check the symbol mapping if this persists.";
         }
@@ -116,7 +116,7 @@ public sealed partial class InvestmentMarketDataService
             // See RefreshInstrumentAsync: record the attempt so the freshness gate advances
             // even when the provider has nothing for this pair.
             if (latest is not null && !request.IsBackfill) latest.FetchedAt = _clock.UtcNow;
-            logger.LogInformation("Provider returned no FX bars for {Base}/{Quote}.", baseCurrency, quoteCurrency);
+            logger.LogDebug("Provider returned no FX bars for {Base}/{Quote}.", baseCurrency, quoteCurrency);
             if (!request.IsBackfill)
                 warning = $"No recent {baseCurrency}/{quoteCurrency} exchange rates were available.";
         }

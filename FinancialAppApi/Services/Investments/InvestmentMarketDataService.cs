@@ -187,7 +187,7 @@ public sealed partial class InvestmentMarketDataService(
                     if (!Guid.TryParse(key["instrument:".Length..], out var id) ||
                         instruments.FirstOrDefault(value => value.Id == id) is not { } instrument)
                     {
-                        logger.LogInformation("Dropping stale market refresh item {Item}.", key);
+                        logger.LogDebug("Dropping stale market refresh item {Item}.", key);
                         items.Remove(item);
                         continue;
                     }
@@ -201,7 +201,7 @@ public sealed partial class InvestmentMarketDataService(
                     var pair = key.Split(':');
                     if (pair.Length != 3 || !key.StartsWith("fx:", StringComparison.Ordinal))
                     {
-                        logger.LogInformation("Dropping malformed market refresh item {Item}.", key);
+                        logger.LogDebug("Dropping malformed market refresh item {Item}.", key);
                         items.Remove(item);
                         continue;
                     }

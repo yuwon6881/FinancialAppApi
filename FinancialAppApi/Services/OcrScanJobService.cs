@@ -251,7 +251,7 @@ public class OcrScanJobService
         {
             // The terminal state is already durable. A stale path is safe because
             // retention cleanup treats an object-not-found response as success.
-            _logger.LogError(exception, "Could not clear the deleted receipt object path for OCR job {JobId}.", job.Id);
+            _logger.LogWarning(exception, "Could not clear the deleted receipt object path for OCR job {JobId}.", job.Id);
         }
     }
 

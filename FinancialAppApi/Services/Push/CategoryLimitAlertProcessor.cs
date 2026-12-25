@@ -143,7 +143,7 @@ public sealed class CategoryLimitAlertProcessor
         {
             // Every changed row was an inflow, a transfer/adjustment, or attributed to a different
             // cycle, so nothing could move this cycle's category total.
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "No in-cycle outflow delta for cycle {CycleKey}.",
                 cycleKey);
             return false;
@@ -233,7 +233,7 @@ public sealed class CategoryLimitAlertProcessor
             // Spend moved but no milestone was crossed. The case worth telling apart is
             // limitsFound=0: the category has no spending guide effective this cycle (or its flow
             // type does not allow one), so no amount of overspending can ever raise an alert.
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "No category limit crossing for cycle {CycleKey}: {DeltaCount} category delta(s), {LimitCount} with an effective limit.",
                 cycleKey,
                 deltas.Count,

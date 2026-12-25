@@ -97,11 +97,15 @@ public partial class AiClient
         }
 
         _logger.LogInformation(
-            "AI request {Feature}/{Model} completed in {ElapsedMs:F0} ms with {ToolCalls} tool call(s).",
+            "AI request {Feature}/{Model} completed in {ElapsedMs:F0} ms with {ToolCalls} tool call(s) (input={InputTokens}, output={OutputTokens}, reasoning={ReasoningTokens}, cached={CachedTokens}).",
             request.Feature,
             model,
             Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,
-            result.FunctionCalls.Count);
+            result.FunctionCalls.Count,
+            result.Usage.InputTokens,
+            result.Usage.OutputTokens,
+            result.Usage.ReasoningTokens,
+            result.Usage.CachedTokens);
         return result;
     }
 
@@ -161,7 +165,7 @@ public partial class AiClient
     private AiResponseResult ParseResponsesResult(JsonElement root, string model, AiResponseRequest request)
     {
         var feature = request.Feature;
-        var usage = LogUsage(root, model, feature);
+        var usage = ReadUsage(root);
         var status = root.TryGetProperty("status", out var statusElement) ? statusElement.GetString() : null;
         var incompleteReason = root.TryGetProperty("incomplete_details", out var details) &&
             details.ValueKind == JsonValueKind.Object &&

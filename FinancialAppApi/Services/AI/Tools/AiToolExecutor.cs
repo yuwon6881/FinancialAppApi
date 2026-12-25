@@ -132,7 +132,7 @@ public sealed class AiToolExecutor
         if (result.Approximate) envelope["approximate"] = true;
         var output = envelope.ToJsonString();
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "AI tool {Tool} ran in {ElapsedMs:F0} ms returning {Characters} characters.",
             tool.Name,
             Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,

@@ -283,7 +283,7 @@ public partial class ReceiptScanProcessor
         {
             // The terminal status was saved before object deletion. If clearing the
             // now-stale path fails, cleanup treats a later Storage 404 as success.
-            _logger.LogError(exception, "Could not clear the deleted receipt object path for OCR job {JobId}.", job.Id);
+            _logger.LogWarning(exception, "Could not clear the deleted receipt object path for OCR job {JobId}.", job.Id);
         }
     }
 

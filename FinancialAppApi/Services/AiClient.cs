@@ -200,12 +200,16 @@ public partial class AiClient
             model, JsonSerializer.SerializeToUtf8Bytes(requestBody), apiKey, feature, cancellationToken);
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var responseDoc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        var text = ParseResponse(responseDoc.RootElement, model, feature);
+        var (text, usage) = ParseResponse(responseDoc.RootElement, model, feature);
         _logger.LogInformation(
-            "AI request {Feature}/{Model} completed in {ElapsedMs:F0} ms.",
+            "AI request {Feature}/{Model} completed in {ElapsedMs:F0} ms (input={InputTokens}, output={OutputTokens}, reasoning={ReasoningTokens}, cached={CachedTokens}).",
             feature,
             model,
-            Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+            Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,
+            usage.InputTokens,
+            usage.OutputTokens,
+            usage.ReasoningTokens,
+            usage.CachedTokens);
         return text;
     }
 
@@ -275,9 +279,9 @@ public partial class AiClient
         }
     }
 
-    private string ParseResponse(JsonElement root, string model, string feature)
+    private (string Text, AiTokenUsage Usage) ParseResponse(JsonElement root, string model, string feature)
     {
-        LogUsage(root, model, feature);
+        var usage = ReadUsage(root);
 
         var status = root.TryGetProperty("status", out var statusProperty)
             ? statusProperty.GetString()
@@ -332,10 +336,10 @@ public partial class AiClient
             throw new AiClientException("AI returned an empty response. Please try again.");
         }
 
-        return StripMarkdownFence(text.Trim());
+        return (StripMarkdownFence(text.Trim()), usage);
     }
 
-    private AiTokenUsage LogUsage(JsonElement root, string model, string feature)
+    private static AiTokenUsage ReadUsage(JsonElement root)
     {
         if (!root.TryGetProperty("usage", out var usage)) return AiTokenUsage.None;
         var reasoningTokens = usage.TryGetProperty("output_tokens_details", out var outputDetails)
@@ -344,14 +348,6 @@ public partial class AiClient
         var cachedTokens = usage.TryGetProperty("input_tokens_details", out var inputDetails)
             ? ReadTokenCount(inputDetails, "cached_tokens")
             : 0;
-        _logger.LogInformation(
-            "AI usage {Feature}/{Model}: input={InputTokens}, output={OutputTokens}, reasoning={ReasoningTokens}, cached={CachedTokens}.",
-            feature,
-            model,
-            ReadTokenCount(usage, "input_tokens"),
-            ReadTokenCount(usage, "output_tokens"),
-            reasoningTokens,
-            cachedTokens);
         return new AiTokenUsage(
             ReadTokenCount(usage, "input_tokens"),
             cachedTokens,
