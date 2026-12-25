@@ -2429,8 +2429,8 @@ namespace FinancialAppApi.Migrations
 
                     b.Property<string>("AmountCurrency")
                         .IsRequired()
-                        .HasMaxLength(3)
-                        .HasColumnType("character varying(3)");
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
                     b.Property<string>("AmountExtractionMessage")
                         .HasMaxLength(300)
@@ -2451,8 +2451,8 @@ namespace FinancialAppApi.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<string>("DetachedFromTransactionId")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
 
                     b.Property<string>("OriginalFileName")
                         .IsRequired()
@@ -2497,6 +2497,9 @@ namespace FinancialAppApi.Migrations
                     b.HasIndex("UserId", "ClientKey")
                         .IsUnique()
                         .HasFilter("\"ClientKey\" IS NOT NULL");
+
+                    b.HasIndex("UserId", "DetachedFromTransactionId")
+                        .HasFilter("\"DetachedFromTransactionId\" IS NOT NULL");
 
                     b.HasIndex("UserId", "TransactionId");
 

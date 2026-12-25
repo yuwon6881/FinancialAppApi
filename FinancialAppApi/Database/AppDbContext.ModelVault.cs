@@ -17,6 +17,10 @@ public partial class AppDbContext
             entity.HasIndex(e => new { e.UserId, e.TaxYear, e.UploadedAt, e.Id })
                 .IsDescending(false, false, true, true);
             entity.HasIndex(e => new { e.UserId, e.TransactionId });
+            // Every transaction create looks for documents a delete detached from the same id. Almost
+            // no row carries the marker, so the index only holds the ones that do.
+            entity.HasIndex(e => new { e.UserId, e.DetachedFromTransactionId })
+                .HasFilter("\"DetachedFromTransactionId\" IS NOT NULL");
             entity.HasIndex(e => new { e.UserId, e.ClientKey })
                 .IsUnique()
                 .HasFilter("\"ClientKey\" IS NOT NULL");

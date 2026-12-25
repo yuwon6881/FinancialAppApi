@@ -42,7 +42,8 @@ public class VaultDocument : IUserOwnedEntity
     [Precision(18, 2)]
     public decimal? Amount { get; set; }
 
-    [StringLength(3)]
+    // Not an ISO code column: "OTHER" is one of the two values it holds, so three characters is too few.
+    [StringLength(10)]
     public string AmountCurrency { get; set; } = "MYR";
 
     [StringLength(20)]
@@ -65,7 +66,8 @@ public class VaultDocument : IUserOwnedEntity
     // of either, including one queued before a reload — re-links every document that still
     // remembers it. Ids are client-minted (`tx-<ms>-<random>`), so an unrelated transaction
     // cannot collide with a remembered one.
-    [StringLength(64)]
+    // As wide as the longest transaction id the API accepts, because it holds one.
+    [StringLength(450)]
     public string? DetachedFromTransactionId { get; set; }
 
     [Required]
