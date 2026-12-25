@@ -1,0 +1,155 @@
+using FinancialAppApi.Database;
+using FinancialAppApi.Models;
+using FinancialAppApi.Services.Documents;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+/// <summary>
+/// What only a real database can say about the vault: that the columns are wide enough for the
+/// values the app stores in them, and that its per-account lock keeps simultaneous uploads apart.
+/// EF InMemory enforces no column length and has no advisory locks.
+/// </summary>
+internal static class VaultDocumentCheck
+{
+    private const string UserId = "vault-owner";
+    private const string MigrationBeforeWidening = "20261221035804_RebuildCycleBalancesForStabilityIou";
+    private static readonly byte[] Pdf = "%PDF-1.7 receipt"u8.ToArray();
+
+    internal static async Task VerifyAsync(DbContextOptions<AppDbContext> options)
+    {
+        var taxYear = DateTime.UtcNow.Year;
+        await using (var context = NewContext(options))
+        {
+            context.AppUsers.Add(new AppUser { Id = UserId, Username = UserId, PasswordHash = "performance-only" });
+            await context.SaveChangesAsync();
+            context.TaxReliefCategoryLimits.Add(new TaxReliefCategoryLimit
+            {
+                UserId = UserId, CategoryId = "lifestyle", Name = "Lifestyle", Limit = 2500m, TaxYear = taxYear,
+            });
+            await context.SaveChangesAsync();
+        }
+
+        await VerifyForeignReceiptAsync(options, taxYear);
+        await VerifySimultaneousUploadsAsync(options, taxYear);
+        await VerifySimultaneousCategoriesAsync(options, taxYear);
+        await VerifyRollbackAsync(options);
+    }
+
+    private static async Task VerifyForeignReceiptAsync(DbContextOptions<AppDbContext> options, int taxYear)
+    {
+        await using var context = NewContext(options);
+        var result = await NewService(context, new CountingStore()).CreateAsync(
+            "hotel.pdf", Pdf, taxYear, null, null, "lifestyle", amountOverride: 120m, amountCurrencyOverride: "OTHER");
+        Require(result.Status == DocumentVaultCreateStatus.Created, $"A receipt in another currency was not saved: {result.Status}.");
+
+        var document = await context.VaultDocuments.SingleAsync(candidate => candidate.Id == result.DocumentId);
+        document.DetachedFromTransactionId = new string('x', 450);
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task VerifySimultaneousUploadsAsync(DbContextOptions<AppDbContext> options, int taxYear)
+    {
+        var store = new CountingStore();
+        var retries = await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
+        {
+            await using var context = NewContext(options);
+            return await NewService(context, store).CreateAsync(
+                "receipt.pdf", Pdf, taxYear, null, "one-upload", "lifestyle");
+        }));
+        Require(retries.All(result => result.Status == DocumentVaultCreateStatus.Created), "A repeated upload was refused.");
+        Require(retries.Select(result => result.DocumentId).Distinct().Count() == 1, "One upload sent several times became several documents.");
+        Require(store.Kept == 1, $"One upload sent several times left {store.Kept} files in storage.");
+
+        long used;
+        await using (var context = NewContext(options))
+        {
+            used = await context.VaultDocuments.SumAsync(document => document.SizeBytes);
+        }
+        var roomForTwo = used + (Pdf.Length * 2);
+        var competing = await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
+        {
+            await using var context = NewContext(options);
+            return await NewService(context, new CountingStore(), roomForTwo).CreateAsync(
+                "receipt.pdf", Pdf, taxYear, null, null, "lifestyle");
+        }));
+        Require(competing.Count(result => result.Status == DocumentVaultCreateStatus.Created) == 2, "Simultaneous uploads went past the storage limit.");
+    }
+
+    private static async Task VerifySimultaneousCategoriesAsync(DbContextOptions<AppDbContext> options, int taxYear)
+    {
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
+        {
+            await using var context = NewContext(options);
+            return await NewService(context, new CountingStore()).AddReliefCategoryAsync(taxYear, "Sports", 1000m);
+        }));
+        Require(results.Count(result => result.Status == TaxReliefCategoryMutationStatus.Saved) == 1
+            && results.Count(result => result.Status == TaxReliefCategoryMutationStatus.Duplicate) == 3,
+            "Simultaneous adds of one relief category did not settle on exactly one.");
+    }
+
+    /// <summary>The migration has to undo itself over data the narrower columns cannot hold.</summary>
+    private static async Task VerifyRollbackAsync(DbContextOptions<AppDbContext> options)
+    {
+        await using var context = NewContext(options);
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync(MigrationBeforeWidening);
+        await migrator.MigrateAsync();
+        var foreign = await context.VaultDocuments.AsNoTracking().SingleAsync(document => document.OriginalFileName == "hotel.pdf");
+        Require(foreign is { Amount: null, AmountStatus: "NotFound", DetachedFromTransactionId: null },
+            "Rolling the vault columns back turned a foreign amount into ringgit.");
+    }
+
+    private static AppDbContext NewContext(DbContextOptions<AppDbContext> options)
+    {
+        var context = new AppDbContext(options);
+        context.SetCurrentUser(UserId);
+        return context;
+    }
+
+    private static DocumentVaultService NewService(AppDbContext context, IDocumentVaultStore store, long maxTotalBytes = 1_000_000) =>
+        new(
+            context,
+            store,
+            new FixedOptions(new DocumentVaultOptions { MaxTotalBytesPerUser = maxTotalBytes }),
+            NullLogger<DocumentVaultService>.Instance);
+
+    private static void Require(bool condition, string failure)
+    {
+        if (!condition) throw new InvalidOperationException(failure);
+    }
+
+    private sealed class FixedOptions(DocumentVaultOptions value) : IOptionsMonitor<DocumentVaultOptions>
+    {
+        public DocumentVaultOptions CurrentValue => value;
+        public DocumentVaultOptions Get(string? name) => value;
+        public IDisposable? OnChange(Action<DocumentVaultOptions, string?> listener) => null;
+    }
+
+    /// <summary>Remembers which objects were kept. The pause makes every upload overlap the others.</summary>
+    private sealed class CountingStore : IDocumentVaultStore
+    {
+        private readonly HashSet<string> _objects = new(StringComparer.Ordinal);
+
+        public bool IsConfigured => true;
+        public int Kept { get { lock (_objects) return _objects.Count; } }
+
+        public async Task UploadAsync(string objectPath, byte[] data, string contentType, CancellationToken ct = default)
+        {
+            await Task.Delay(50, ct);
+            lock (_objects) _objects.Add(objectPath);
+        }
+
+        public Task<byte[]?> DownloadAsync(string objectPath, CancellationToken ct = default) => Task.FromResult<byte[]?>(null);
+
+        public Task<bool> DownloadToAsync(string objectPath, Stream destination, CancellationToken ct = default) => Task.FromResult(false);
+
+        public Task DeleteIfExistsAsync(string objectPath, CancellationToken ct = default)
+        {
+            lock (_objects) _objects.Remove(objectPath);
+            return Task.CompletedTask;
+        }
+    }
+}

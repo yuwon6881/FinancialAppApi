@@ -76,6 +76,8 @@ internal static class RevisionTriggerCheck
             throw new InvalidOperationException("Deleting an account left its revision behind.");
         await ExpectAsync(connection, userId, seeded + 2, "Another account's writes must not bump this revision.");
 
+        await VaultDocumentCheck.VerifyAsync(options);
+
         await using (var context = new AppDbContext(options))
         {
             await context.Database.EnsureDeletedAsync();
