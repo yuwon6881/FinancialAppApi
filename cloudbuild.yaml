@@ -68,7 +68,7 @@ steps:
       # (which CPU throttling can stall after the 202 response) to a Cloud Tasks HTTP
       # callback, so OCR work always runs inside a billed request. All four keys plus
       # OcrWorkerKey must be non-empty or the dispatcher silently keeps the fallback.
-      - '--update-env-vars=Database__MigrateOnStartup=false,Database__SeedOnStartup=false,ReceiptScanStorage__Bucket=${_RECEIPT_SCAN_BUCKET},CloudTasks__ProjectId=$PROJECT_ID,CloudTasks__LocationId=asia-southeast1,CloudTasks__QueueId=receipt-scan,CloudTasks__WorkerBaseUrl=https://financialapp-api-i47taxhzba-as.a.run.app,Fcm__ProjectId=$PROJECT_ID,Push__OidcAudience=https://financialapp-api-i47taxhzba-as.a.run.app/api/push/dispatch,Push__AllowlistedServiceAccounts__0=financialapp-scheduler@$PROJECT_ID.iam.gserviceaccount.com,DocumentVault__Bucket=${_DOCUMENT_VAULT_BUCKET}'
+      - '--update-env-vars=Database__MigrateOnStartup=false,Database__SeedOnStartup=false,ReceiptScanStorage__Bucket=${_RECEIPT_SCAN_BUCKET},CloudTasks__ProjectId=$PROJECT_ID,CloudTasks__LocationId=asia-southeast1,CloudTasks__QueueId=receipt-scan-restored,CloudTasks__WorkerBaseUrl=https://financialapp-api-i47taxhzba-as.a.run.app,Fcm__ProjectId=$PROJECT_ID,Push__OidcAudience=https://financialapp-api-i47taxhzba-as.a.run.app/api/push/dispatch,Push__AllowlistedServiceAccounts__0=financialapp-scheduler@$PROJECT_ID.iam.gserviceaccount.com,DocumentVault__Bucket=${_DOCUMENT_VAULT_BUCKET}'
       # Retired configuration is removed explicitly: --update-env-vars/--update-secrets only
       # add or overwrite, so a stale Supabase URL and API key would otherwise stay bound to
       # the revision long after the code stopped reading them.
