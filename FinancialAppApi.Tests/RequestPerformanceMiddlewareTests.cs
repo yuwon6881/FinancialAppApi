@@ -35,6 +35,7 @@ public sealed class RequestPerformanceMiddlewareTests
 
         await middleware.InvokeAsync(context, performance);
 
+        Assert.Equal(LogLevel.Debug, logger.Entries.Single().Level);
         Assert.Contains("Route=/api/transactions/{id}", logger.Messages.Single());
         Assert.Contains("DatabaseCommandCount=2", logger.Messages.Single());
         Assert.DoesNotContain("private-record-id", logger.Messages.Single());
@@ -53,12 +54,60 @@ public sealed class RequestPerformanceMiddlewareTests
 
         await middleware.InvokeAsync(context, new RequestPerformanceContext());
 
+        Assert.Equal(LogLevel.Debug, logger.Entries.Single().Level);
         Assert.Contains("Route=unmatched", logger.Messages.Single());
         Assert.DoesNotContain("private-filename.pdf", logger.Messages.Single());
     }
 
+    [Fact]
+    public async Task InvokeAsync_LogsServerErrorsAtWarningLevel()
+    {
+        var logger = new CapturingLogger<RequestPerformanceMiddleware>();
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = "/api/transactions";
+        context.SetEndpoint(new RouteEndpoint(
+            _ => Task.CompletedTask,
+            RoutePatternFactory.Parse("/api/transactions"),
+            order: 0,
+            EndpointMetadataCollection.Empty,
+            displayName: "transactions"));
+        var middleware = new RequestPerformanceMiddleware(
+            next: request =>
+            {
+                request.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                return Task.CompletedTask;
+            },
+            logger);
+
+        await middleware.InvokeAsync(context, new RequestPerformanceContext());
+
+        Assert.Equal(LogLevel.Warning, logger.Entries.Single().Level);
+        Assert.Contains("StatusCode=500", logger.Messages.Single());
+    }
+
+    [Theory]
+    [InlineData("/api/ping")]
+    [InlineData("/health/live")]
+    [InlineData("/health/ready")]
+    public async Task InvokeAsync_SkipsHealthAndPingProbePaths(string path)
+    {
+        var logger = new CapturingLogger<RequestPerformanceMiddleware>();
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = path;
+        var middleware = new RequestPerformanceMiddleware(
+            next: _ => Task.CompletedTask,
+            logger);
+
+        await middleware.InvokeAsync(context, new RequestPerformanceContext());
+
+        Assert.Empty(logger.Entries);
+    }
+
     private sealed class CapturingLogger<T> : ILogger<T>
     {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
         public List<string> Messages { get; } = [];
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
@@ -72,7 +121,9 @@ public sealed class RequestPerformanceMiddlewareTests
             Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            Messages.Add(formatter(state, exception));
+            var message = formatter(state, exception);
+            Entries.Add((logLevel, message));
+            Messages.Add(message);
         }
     }
 }

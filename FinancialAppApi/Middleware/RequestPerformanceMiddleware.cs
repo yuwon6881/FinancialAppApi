@@ -11,11 +11,23 @@ public sealed class RequestPerformanceMiddleware(
     ILogger<RequestPerformanceMiddleware> logger)
 {
     private const double SlowRequestThresholdMilliseconds = 1_000;
+    private static readonly HashSet<string> ProbePaths = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "/api/ping",
+        "/health/live",
+        "/health/ready"
+    };
 
     public async Task InvokeAsync(
         HttpContext context,
         RequestPerformanceContext requestPerformance)
     {
+        if (ProbePaths.Contains(context.Request.Path.Value ?? string.Empty))
+        {
+            await next(context);
+            return;
+        }
+
         var stopwatch = Stopwatch.StartNew();
         try
         {
@@ -37,7 +49,8 @@ public sealed class RequestPerformanceMiddleware(
             Telemetry.DatabaseDurationPerRequest.Record(databaseDurationMs);
             Telemetry.DatabaseCommandsPerRequest.Record(databaseCommandCount);
 
-            if (durationMs >= SlowRequestThresholdMilliseconds)
+            if (durationMs >= SlowRequestThresholdMilliseconds
+                || context.Response.StatusCode >= StatusCodes.Status500InternalServerError)
             {
                 logger.LogWarning(
                     "Slow API request. Method={Method} Route={Route} StatusCode={StatusCode} DurationMs={DurationMs:F1} DatabaseDurationMs={DatabaseDurationMs:F1} DatabaseCommandCount={DatabaseCommandCount} CorrelationId={CorrelationId}",
@@ -51,7 +64,7 @@ public sealed class RequestPerformanceMiddleware(
             }
             else
             {
-                logger.LogInformation(
+                logger.LogDebug(
                     "API request performance. Method={Method} Route={Route} StatusCode={StatusCode} DurationMs={DurationMs:F1} DatabaseDurationMs={DatabaseDurationMs:F1} DatabaseCommandCount={DatabaseCommandCount} CorrelationId={CorrelationId}",
                     context.Request.Method,
                     route,
