@@ -85,6 +85,22 @@ public class AiController : ControllerBase
         {
             // The client stopped the turn or went away; there is no one left to tell.
         }
+        catch (TaskCanceledException ex)
+        {
+            _logger.LogWarning(ex, "AI chat stream request timed out.");
+            await events.ErrorAsync(
+                StatusCodes.Status503ServiceUnavailable,
+                new { reply = "AI service timed out. Please try again.", actions = Array.Empty<object>() },
+                CancellationToken.None);
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogWarning(ex, "AI chat stream returned invalid JSON.");
+            await events.ErrorAsync(
+                StatusCodes.Status503ServiceUnavailable,
+                new { reply = "AI returned an unreadable response. Please try again.", actions = Array.Empty<object>() },
+                CancellationToken.None);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error while streaming an AI chat turn.");
