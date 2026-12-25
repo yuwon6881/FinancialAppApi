@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FinancialAppApi.Database;
 
 namespace FinancialAppApi.Services.Documents;
 
@@ -6,6 +7,11 @@ public sealed record VaultAmountExtraction(decimal? Amount, string Currency, dec
 
 public class VaultAmountExtractor
 {
+    // Stored on the document and shown to the person, so it stays inside the column and never
+    // carries a parser's own wording.
+    private const int MaxMessageLength = 300;
+    private const string UnreadableReplyMessage = "The amount could not be read automatically. Add it manually if needed.";
+
     private static readonly object AmountSchema = new
     {
         type = "object",
@@ -62,9 +68,13 @@ public class VaultAmountExtractor
             using var json = JsonDocument.Parse(text);
             var root = json.RootElement;
             decimal? amount = root.TryGetProperty("amount", out var amountValue) &&
-                              amountValue.ValueKind == JsonValueKind.Number
-                ? Math.Abs(amountValue.GetDecimal())
+                              amountValue.ValueKind == JsonValueKind.Number &&
+                              amountValue.TryGetDecimal(out var parsedAmount)
+                ? Math.Abs(parsedAmount)
                 : null;
+            // A figure past the app's own ceiling is a misread (a reference number, usually), and the
+            // column could not hold it either.
+            if (amount > FinancialConstants.MaxMoneyAmount) amount = null;
             var currency = root.TryGetProperty("currency", out var currencyValue)
                 ? currencyValue.GetString()?.ToUpperInvariant()
                 : null;
@@ -95,10 +105,13 @@ public class VaultAmountExtractor
                 : new(null, "MYR", confidence, "NotFound",
                     "An amount was read, but the document does not say which currency it is in. Add it manually if needed.");
         }
-        catch (Exception ex) when (ex is AiClientException or JsonException or FormatException)
+        // InvalidOperationException is what JsonElement throws when a field is not the type asked for.
+        // The document itself is fine in every one of these cases, so it must still be saved.
+        catch (Exception ex) when (ex is AiClientException or JsonException or FormatException or InvalidOperationException)
         {
             _logger.LogWarning(ex, "AI amount extraction failed for a vault document.");
-            return new(null, "MYR", null, "Failed", ex.Message);
+            var message = ex is AiClientException ? ex.Message : UnreadableReplyMessage;
+            return new(null, "MYR", null, "Failed", message.Length > MaxMessageLength ? message[..MaxMessageLength] : message);
         }
     }
 }

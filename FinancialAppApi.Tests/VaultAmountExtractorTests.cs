@@ -65,6 +65,25 @@ public class VaultAmountExtractorTests
         Assert.Contains("No reliable amount", result.Message);
     }
 
+    [Theory]
+    [InlineData("""{"amount":99999999999999.99,"currency":"MYR","confidence":0.9}""", "NotFound")]
+    [InlineData("""{"amount":1e60,"currency":"MYR","confidence":0.9}""", "NotFound")]
+    [InlineData("""{"amount":12.5,"currency":"MYR","confidence":"high"}""", "Failed")]
+    [InlineData("""{"amount":12.5,"currency":7,"confidence":0.9}""", "Failed")]
+    [InlineData("""[12.5]""", "Failed")]
+    [InlineData("""not json at all""", "Failed")]
+    public async Task ExtractAsync_NeverLetsAnUnusableReplyStopTheUpload(string reply, string expectedStatus)
+    {
+        var result = await ExtractorReturning(reply).ExtractAsync("receipt.pdf", "application/pdf", [1, 2, 3]);
+
+        Assert.Null(result.Amount);
+        Assert.Equal(expectedStatus, result.Status);
+        Assert.InRange(result.Message!.Length, 1, 300);
+        // The person reads this message, so it must not be the parser's.
+        Assert.DoesNotContain("BytePositionInLine", result.Message);
+        Assert.DoesNotContain("JsonElement", result.Message);
+    }
+
     [Fact]
     public async Task ExtractAsync_ReportsThatExtractionIsUnavailableWhenNoKeyIsConfigured()
     {
