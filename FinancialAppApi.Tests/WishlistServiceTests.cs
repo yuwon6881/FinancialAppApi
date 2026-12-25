@@ -277,6 +277,38 @@ public class WishlistServiceTests
     }
 
     [Fact]
+    public async Task PurchaseWishlistItemAsync_RestoringAClaimGivesItsDocumentsBack()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.WishlistItems.Add(NewItem(1, "Headphones", active: true, price: 80m));
+        context.Transactions.Add(new Transaction { Id = "reward", Date = DateTime.UtcNow, Amount = 1000m, LedgerCategory = "Rewards" });
+        context.VaultDocuments.Add(new VaultDocument
+        {
+            StorageObjectPath = "test-user/2026/1.pdf",
+            OriginalFileName = "receipt.pdf",
+            ContentType = "application/pdf",
+            SizeBytes = 10,
+            Sha256 = new string('a', 64),
+            TaxYear = 2026,
+            TransactionId = "claim-1",
+            UploadedAt = DateTime.UtcNow,
+            RetentionUntil = new DateOnly(2033, 12, 31),
+        });
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+        await service.PurchaseWishlistItemAsync(1, transactionId: "claim-1", accountId: "acct-rewards");
+
+        await service.UnpurchaseWishlistItemAsync(1);
+        Assert.Null((await context.VaultDocuments.SingleAsync()).TransactionId);
+        var restored = await service.PurchaseWishlistItemAsync(1, transactionId: "claim-1", accountId: "acct-rewards");
+
+        Assert.Equal(WishlistMutationStatus.Success, restored.Status);
+        var document = await context.VaultDocuments.SingleAsync();
+        Assert.Equal("claim-1", document.TransactionId);
+        Assert.Null(document.DetachedFromTransactionId);
+    }
+
+    [Fact]
     public async Task UnpurchaseWishlistItemAsync_FindsLegacyTransactionByWishlistItemId()
     {
         await using var context = TestHelpers.NewInMemoryContext();

@@ -373,6 +373,9 @@ public class WishlistService
             AccountId = requestedAccountId,
         };
 
+        // Restoring a deleted claim, and undoing an unclaim, both come back through here under the
+        // original transaction id rather than through the ledger's own create.
+        await TransactionVaultLinks.RelinkAsync(_context, tx.Id, cancellationToken);
         item.PurchaseTransactionId = tx.Id;
         _context.Transactions.Add(tx);
 

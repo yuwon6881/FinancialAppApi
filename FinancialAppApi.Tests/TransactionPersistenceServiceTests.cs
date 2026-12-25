@@ -1521,6 +1521,25 @@ public class TransactionPersistenceServiceTests
         Assert.Equal("tx-9", (await context.VaultDocuments.SingleAsync()).TransactionId);
     }
 
+    [Fact]
+    public async Task DeleteTransactionAsync_DetachesDocumentsFiledUnderItsSplitRows()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        context.Transactions.AddRange(NewTransaction("tx-1"), NewTransaction("tx-1-split-Growth"), NewTransaction("tx-10"));
+        context.VaultDocuments.AddRange(NewVaultDocument("tx-1-split-Growth"), NewVaultDocument("tx-10"));
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+
+        await service.DeleteTransactionAsync("tx-1");
+
+        var documents = await context.VaultDocuments.OrderBy(document => document.Id).ToListAsync();
+        Assert.Null(documents[0].TransactionId);
+        // The split row cannot be restored by itself, so the document waits for its parent.
+        Assert.Equal("tx-1", documents[0].DetachedFromTransactionId);
+        Assert.Equal("tx-10", documents[1].TransactionId);
+    }
+
     private static VaultDocument NewVaultDocument(string transactionId)
     {
         return new VaultDocument

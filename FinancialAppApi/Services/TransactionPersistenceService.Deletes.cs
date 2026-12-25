@@ -146,6 +146,8 @@ public partial class TransactionPersistenceService
         if (transactions.Count == 0) return (TransactionMutationStatus.Deleted, [], null);
 
         var earliestDate = transactions.Min(transaction => transaction.Date);
+        await TransactionVaultLinks.DetachAsync(
+            _context, transactions.Select(transaction => transaction.Id).ToArray(), cancellationToken);
         foreach (var transaction in transactions)
         {
             await ClearWishlistPurchaseLinkAsync(transaction, cancellationToken);
@@ -160,8 +162,6 @@ public partial class TransactionPersistenceService
                     .ToListAsync(cancellationToken);
                 RecurringOccurrenceLedgerService.RecomputeOccurrenceStatus(recurringOccurrence, remainingTxs);
             }
-
-            await TransactionVaultLinks.DetachAsync(_context, transaction.Id, cancellationToken);
 
             var splits = await _context.Transactions
                 .Where(candidate => candidate.Id.StartsWith(transaction.Id + "-split-"))
