@@ -84,4 +84,5 @@ public sealed record BootstrapDocumentsRefreshDto(
     int? SelectedTaxYear,
     TaxYearReliefSummary? Summary,
     IReadOnlyList<TaxReliefCategoryDefinition> ReliefCategories, int? CurrentTaxYear = null,
-    int? MaxConfigurableTaxYear = null);
+    int? MaxConfigurableTaxYear = null,
+    IReadOnlyList<TaxReliefSharedCapDefinition>? SharedCaps = null);

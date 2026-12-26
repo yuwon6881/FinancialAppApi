@@ -90,7 +90,7 @@ public sealed class TaxReliefYearTests
         context.VaultDocuments.AddRange(foreign, unread, Document(3, 2026, "retired"), Document(4, 2026));
         await context.SaveChangesAsync();
 
-        var (summary, categories) = await NewService(context).GetTaxYearOverviewAsync(2026);
+        var (summary, categories, _) = await NewService(context).GetTaxYearOverviewAsync(2026);
 
         Assert.Equal(4, summary!.DocumentCount);
         Assert.Equal(2, summary.UnassignedDocumentCount);

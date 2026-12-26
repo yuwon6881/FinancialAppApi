@@ -2183,6 +2183,10 @@ namespace FinancialAppApi.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
+                    b.Property<string>("SharedCapId")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
                     b.Property<int>("TaxYear")
                         .HasColumnType("integer");
 
@@ -2209,6 +2213,43 @@ namespace FinancialAppApi.Migrations
                     b.HasKey("UserId", "TaxYear");
 
                     b.ToTable("TaxReliefEmptyYears");
+                });
+
+            modelBuilder.Entity("FinancialAppApi.Models.TaxReliefSharedCap", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("CapId")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<decimal>("Limit")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<int>("TaxYear")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "TaxYear", "CapId")
+                        .IsUnique();
+
+                    b.ToTable("TaxReliefSharedCaps");
                 });
 
             modelBuilder.Entity("FinancialAppApi.Models.Transaction", b =>
@@ -3040,6 +3081,15 @@ namespace FinancialAppApi.Migrations
                 });
 
             modelBuilder.Entity("FinancialAppApi.Models.TaxReliefEmptyYear", b =>
+                {
+                    b.HasOne("FinancialAppApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FinancialAppApi.Models.TaxReliefSharedCap", b =>
                 {
                     b.HasOne("FinancialAppApi.Models.AppUser", null)
                         .WithMany()

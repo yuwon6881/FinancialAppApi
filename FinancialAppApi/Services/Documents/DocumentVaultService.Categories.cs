@@ -45,8 +45,27 @@ public partial class DocumentVaultService
 
     /// <summary>
     /// The rules in force for a year, and the year they were written for: the year itself, the
-    /// earlier one it inherits from, or null when nothing has been set up yet.
+    /// earlier one it inherits from, or null when nothing has been set up yet. The reliefs and the
+    /// caps they share always come from the same year, and are copied to another one together.
     /// </summary>
+    private sealed record EffectiveRules(List<TaxReliefCategoryLimit> Rows, List<TaxReliefSharedCap> Caps, int? SourceYear)
+    {
+        public static EffectiveRules None => new([], [], null);
+    }
+
+    private async Task<EffectiveRules> GetEffectiveRulesAsync(int taxYear, CancellationToken ct)
+    {
+        var (rows, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
+        var caps = sourceYear is { } year
+            ? await _context.TaxReliefSharedCaps
+                .AsNoTracking()
+                .Where(cap => cap.TaxYear == year)
+                .OrderBy(cap => cap.Id)
+                .ToListAsync(ct)
+            : [];
+        return new EffectiveRules(rows, caps, sourceYear);
+    }
+
     private async Task<(List<TaxReliefCategoryLimit> Rows, int? SourceYear)> GetEffectiveCategoryRowsAsync(
         int taxYear,
         CancellationToken ct)
@@ -105,18 +124,24 @@ public partial class DocumentVaultService
     /// copies are only staged. They are saved together with the edit that needed them, so an edit
     /// that is refused or fails leaves the year inheriting as it did before.
     /// </summary>
-    private async Task<List<TaxReliefCategoryLimit>> StageExplicitConfigurationAsync(
+    private async Task<(List<TaxReliefCategoryLimit> Rows, List<TaxReliefSharedCap> Caps)> StageExplicitConfigurationAsync(
         int taxYear,
-        IReadOnlyList<TaxReliefCategoryLimit> effective,
-        int? sourceYear,
-        CancellationToken ct) => sourceYear == taxYear
-            ? await _context.TaxReliefCategoryLimits
-                .Where(row => row.TaxYear == taxYear)
-                .OrderBy(row => row.Id)
-                .ToListAsync(ct)
-            : CopyTaxYearCategories(effective, taxYear);
+        EffectiveRules effective,
+        CancellationToken ct) => effective.SourceYear == taxYear
+            ? (await _context.TaxReliefCategoryLimits
+                    .Where(row => row.TaxYear == taxYear)
+                    .OrderBy(row => row.Id)
+                    .ToListAsync(ct),
+                await _context.TaxReliefSharedCaps
+                    .Where(cap => cap.TaxYear == taxYear)
+                    .OrderBy(cap => cap.Id)
+                    .ToListAsync(ct))
+            : CopyTaxYearRules(effective.Rows, effective.Caps, taxYear);
 
-    private List<TaxReliefCategoryLimit> CopyTaxYearCategories(IEnumerable<TaxReliefCategoryLimit> categories, int taxYear)
+    private (List<TaxReliefCategoryLimit> Rows, List<TaxReliefSharedCap> Caps) CopyTaxYearRules(
+        IEnumerable<TaxReliefCategoryLimit> categories,
+        IEnumerable<TaxReliefSharedCap> caps,
+        int taxYear)
     {
         var copies = categories.Select(row => new TaxReliefCategoryLimit
         {
@@ -124,9 +149,18 @@ public partial class DocumentVaultService
             Name = row.Name,
             Limit = row.Limit,
             TaxYear = taxYear,
+            SharedCapId = row.SharedCapId,
+        }).ToList();
+        var capCopies = caps.Select(cap => new TaxReliefSharedCap
+        {
+            CapId = cap.CapId,
+            Name = cap.Name,
+            Limit = cap.Limit,
+            TaxYear = taxYear,
         }).ToList();
         _context.TaxReliefCategoryLimits.AddRange(copies);
-        return copies;
+        _context.TaxReliefSharedCaps.AddRange(capCopies);
+        return (copies, capCopies);
     }
 
     private static TaxReliefCategoryDefinition ToDefinition(

@@ -35,6 +35,7 @@ internal static class VaultDocumentCheck
         await VerifyForeignReceiptAsync(options, taxYear);
         await VerifySimultaneousUploadsAsync(options, taxYear);
         await VerifySimultaneousCategoriesAsync(options, taxYear);
+        await VerifySharedCapsAsync(options, taxYear);
         await VerifyRollbackAsync(options);
     }
 
@@ -88,6 +89,36 @@ internal static class VaultDocumentCheck
         Require(results.Count(result => result.Status == TaxReliefCategoryMutationStatus.Saved) == 1
             && results.Count(result => result.Status == TaxReliefCategoryMutationStatus.Duplicate) == 3,
             "Simultaneous adds of one relief category did not settle on exactly one.");
+    }
+
+    /// <summary>One cap sent several times at once is one cap, and a refresh on another device sees it.</summary>
+    private static async Task VerifySharedCapsAsync(DbContextOptions<AppDbContext> options, int taxYear)
+    {
+        var before = await RevisionAsync(options);
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
+        {
+            await using var context = NewContext(options);
+            return await NewService(context, new CountingStore()).AddSharedCapAsync(
+                taxYear, "one-cap", "Together", 3000m, ["lifestyle", "sports"]);
+        }));
+        Require(results.All(result => result is { Status: TaxReliefCategoryMutationStatus.Saved, Cap.CategoryIds.Count: 2 }),
+            "A repeated shared cap was refused.");
+        Require(await RevisionAsync(options) == before + 1, "Adding a shared cap did not bump the revision exactly once.");
+
+        // Only the cap's own row changes here, so this is the new table's trigger and no other.
+        await using (var context = NewContext(options))
+        {
+            await NewService(context, new CountingStore()).UpdateSharedCapAsync(taxYear, "one-cap", "Together", 3500m, ["lifestyle", "sports"]);
+        }
+        Require(await RevisionAsync(options) == before + 2, "Changing a shared cap did not bump the revision.");
+    }
+
+    private static async Task<long> RevisionAsync(DbContextOptions<AppDbContext> options)
+    {
+        await using var context = NewContext(options);
+        return await context.Database
+            .SqlQuery<long>($"""SELECT "Revision" AS "Value" FROM "FinancialDataRevisions" WHERE "UserId" = {UserId}""")
+            .SingleAsync();
     }
 
     /// <summary>The migration has to undo itself over data the narrower columns cannot hold.</summary>

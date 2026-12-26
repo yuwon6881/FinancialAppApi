@@ -305,6 +305,43 @@ public sealed class DocumentsControllerTests(FinancialApiFactory factory)
         Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
     }
 
+    [Fact]
+    public async Task SharedCaps_CanBeAddedChangedAndRemoved()
+    {
+        var client = await CreateSignedInClientAsync();
+        var categoryId = await AddCategoryAsync(client, Year);
+        var route = $"/api/documents/relief-shared-caps/{Year}";
+
+        var added = await client.PostAsJsonAsync(route, new { id = "cap-1", name = "Together", limit = 3000m, categoryIds = new[] { categoryId } });
+        Assert.Equal(HttpStatusCode.OK, added.StatusCode);
+        var refused = await client.PostAsJsonAsync(route, new { id = "cap-2", name = "Together", limit = 1m, categoryIds = new[] { categoryId } });
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        await AssertCarriesAReason(refused);
+        var empty = await client.PostAsJsonAsync(route, new { id = "cap-2", name = "Nothing in it", limit = 1m });
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+        await AssertCarriesAReason(empty);
+
+        var changed = await client.PatchAsJsonAsync($"{route}/cap-1", new { name = "Together", limit = 3500m, categoryIds = new[] { categoryId } });
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        foreach (var shown in new[]
+        {
+            await client.GetFromJsonAsync<JsonElement>("/api/documents/overview"),
+            (await client.GetFromJsonAsync<JsonElement>("/api/bootstrap/refresh?slices=documents")).GetProperty("documents"),
+        })
+        {
+            var cap = Assert.Single(shown.GetProperty("sharedCaps").EnumerateArray());
+            Assert.Equal("cap-1", cap.GetProperty("id").GetString());
+            Assert.Equal(3500m, cap.GetProperty("limit").GetDecimal());
+            Assert.Equal(categoryId, Assert.Single(cap.GetProperty("categoryIds").EnumerateArray()).GetString());
+        }
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"{route}/cap-1")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.DeleteAsync($"{route}/cap-1")).StatusCode);
+        var after = await client.GetFromJsonAsync<JsonElement>("/api/documents/overview");
+        Assert.Empty(after.GetProperty("sharedCaps").EnumerateArray());
+        Assert.Single(after.GetProperty("reliefCategories").EnumerateArray());
+    }
+
     /// <summary>
     /// A refusal with an empty body leaves the client nothing to show but its own generic fallback,
     /// which is the regression these assertions exist to catch.

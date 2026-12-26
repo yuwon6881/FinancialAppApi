@@ -327,6 +327,17 @@ public sealed class SaveTaxReliefCategoryRequest
 {
     public string? Name { get; set; }
     public decimal Limit { get; set; }
+
+    /// <summary>Only read when adding: the shared cap the new relief counts towards.</summary>
+    public string? SharedCapId { get; set; }
+}
+
+public sealed class SaveTaxReliefSharedCapRequest
+{
+    public string? Id { get; set; }
+    public string? Name { get; set; }
+    public decimal Limit { get; set; }
+    public List<string>? CategoryIds { get; set; }
 }
 
 public sealed class BulkDeleteDocumentsRequest

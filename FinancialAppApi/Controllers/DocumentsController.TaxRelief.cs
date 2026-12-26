@@ -20,7 +20,7 @@ public partial class DocumentsController
         var selectedTaxYear = taxYear ?? _service.ResolveDefaultTaxYear(availableYears);
         var usage = await _service.GetUsageAsync(ct);
         var retention = await _retentionService.GetReviewAsync(ct);
-        var (summary, reliefCategories) = await _service.GetTaxYearOverviewAsync(selectedTaxYear, ct);
+        var (summary, reliefCategories, sharedCaps) = await _service.GetTaxYearOverviewAsync(selectedTaxYear, ct);
 
         return Ok(new
         {
@@ -32,6 +32,7 @@ public partial class DocumentsController
             selectedTaxYear = (int?)selectedTaxYear,
             summary,
             reliefCategories,
+            sharedCaps,
         });
     }
 
@@ -61,7 +62,7 @@ public partial class DocumentsController
         CancellationToken ct)
     {
         var result = await _service.AddReliefCategoryAsync(
-            taxYear, request.Name, request.Limit, ct);
+            taxYear, request.Name, request.Limit, request.SharedCapId, ct);
         return TaxReliefCategoryResult(result);
     }
 
@@ -88,6 +89,39 @@ public partial class DocumentsController
             ? NoContent()
             : TaxReliefCategoryResult(result);
     }
+
+    [HttpPost("relief-shared-caps/{taxYear:int}")]
+    public async Task<IActionResult> AddSharedCap(
+        int taxYear,
+        [FromBody] SaveTaxReliefSharedCapRequest request,
+        CancellationToken ct) =>
+        SharedCapResult(await _service.AddSharedCapAsync(
+            taxYear, request.Id, request.Name, request.Limit, request.CategoryIds, ct));
+
+    [HttpPatch("relief-shared-caps/{taxYear:int}/{capId}")]
+    public async Task<IActionResult> UpdateSharedCap(
+        int taxYear,
+        string capId,
+        [FromBody] SaveTaxReliefSharedCapRequest request,
+        CancellationToken ct) =>
+        SharedCapResult(await _service.UpdateSharedCapAsync(
+            taxYear, capId, request.Name, request.Limit, request.CategoryIds, ct));
+
+    [HttpDelete("relief-shared-caps/{taxYear:int}/{capId}")]
+    public async Task<IActionResult> DeleteSharedCap(int taxYear, string capId, CancellationToken ct)
+    {
+        var result = await _service.DeleteSharedCapAsync(taxYear, capId, ct);
+        return result.Status == TaxReliefCategoryMutationStatus.Saved ? NoContent() : SharedCapResult(result);
+    }
+
+    private IActionResult SharedCapResult(TaxReliefSharedCapMutationResult result) =>
+        result.Status switch
+        {
+            TaxReliefCategoryMutationStatus.Saved => Ok(result.Cap),
+            TaxReliefCategoryMutationStatus.Duplicate => Conflict(new { message = "A shared cap with this name already exists for the selected tax year." }),
+            TaxReliefCategoryMutationStatus.NotFound => NotFound(),
+            _ => BadRequest(new { message = "A shared cap needs a name, a limit and at least one relief of the selected tax year." }),
+        };
 
     [HttpGet("summary/{taxYear:int}")]
     public async Task<IActionResult> GetTaxYearSummary(int taxYear, CancellationToken ct)

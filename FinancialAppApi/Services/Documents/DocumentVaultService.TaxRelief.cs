@@ -14,8 +14,12 @@ public partial class DocumentVaultService
     /// </summary>
     public async Task<TaxYearReliefOverview> GetTaxYearOverviewAsync(int taxYear, CancellationToken ct = default)
     {
-        var definitions = await GetReliefCategoriesAsync(taxYear, ct);
-        return new TaxYearReliefOverview(await SummarizeTaxYearAsync(taxYear, definitions, ct), definitions);
+        var rules = await CanReadTaxYearAsync(taxYear, ct) ? await GetEffectiveRulesAsync(taxYear, ct) : EffectiveRules.None;
+        var definitions = ToDefinitions(rules, taxYear);
+        return new TaxYearReliefOverview(
+            await SummarizeTaxYearAsync(taxYear, definitions, ct),
+            definitions,
+            rules.Caps.Select(cap => ToDefinition(cap, rules.Rows)).ToList());
     }
 
     private async Task<TaxYearReliefSummary?> SummarizeTaxYearAsync(
@@ -90,11 +94,11 @@ public partial class DocumentVaultService
     {
         if (!await CanReadTaxYearAsync(taxYear, ct)) return [];
 
-        var (rows, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
-        return rows
-            .Select(row => ToDefinition(row, sourceYear == taxYear ? null : sourceYear))
-            .ToList();
+        return ToDefinitions(await GetEffectiveRulesAsync(taxYear, ct), taxYear);
     }
+
+    private static List<TaxReliefCategoryDefinition> ToDefinitions(EffectiveRules rules, int taxYear) =>
+        rules.Rows.Select(row => ToDefinition(row, rules.SourceYear == taxYear ? null : rules.SourceYear)).ToList();
 
     public bool IsTaxYearAllowed(int taxYear) => IsAllowedTaxYear(taxYear);
 
@@ -102,11 +106,11 @@ public partial class DocumentVaultService
 
     // Freeze the next year's effective rules before changing history. Every later
     // inheriting year then keeps its previous values, even across gaps of many years.
-    private async Task PreserveFollowingYearAsync(int year, IReadOnlyList<TaxReliefCategoryLimit> rows, CancellationToken ct)
+    private async Task PreserveFollowingYearAsync(int year, EffectiveRules rules, CancellationToken ct)
     {
         if (year >= _financialClock.Today.Year || await ConfiguredTaxYears().ContainsAsync(year + 1, ct)) return;
-        if (rows.Count > 0) CopyTaxYearCategories(rows, year + 1);
-        else _context.TaxReliefEmptyYears.Add(new TaxReliefEmptyYear
+        CopyTaxYearRules(rules.Rows, rules.Caps, year + 1);
+        if (rules.Rows.Count == 0) _context.TaxReliefEmptyYears.Add(new TaxReliefEmptyYear
         {
             UserId = _context.RequireCurrentUserId(), TaxYear = year + 1,
         });
@@ -124,6 +128,7 @@ public partial class DocumentVaultService
         int taxYear,
         string? name,
         decimal limit,
+        string? sharedCapId = null,
         CancellationToken ct = default)
     {
         if (!TryNormalizeCategoryInput(name, limit, out var normalizedName))
@@ -136,14 +141,14 @@ public partial class DocumentVaultService
         }
 
         await using var vaultLock = await AcquireVaultLockAsync(ct);
-        var (effective, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
-        if (effective.Any(row => string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
+        var effective = await GetEffectiveRulesAsync(taxYear, ct);
+        if (effective.Rows.Any(row => string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
         }
 
         await PreserveFollowingYearAsync(taxYear, effective, ct);
-        var rows = await StageExplicitConfigurationAsync(taxYear, effective, sourceYear, ct);
+        var (rows, caps) = await StageExplicitConfigurationAsync(taxYear, effective, ct);
         // The year is about to have a category again, so it is no longer deliberately empty.
         if (await _context.TaxReliefEmptyYears.FirstOrDefaultAsync(row => row.TaxYear == taxYear, ct) is { } emptyYear)
         {
@@ -154,7 +159,10 @@ public partial class DocumentVaultService
             CategoryId = CreateCategoryId(normalizedName, rows),
             Name = normalizedName,
             Limit = limit,
-            TaxYear = taxYear
+            TaxYear = taxYear,
+            // Undoing a delete puts the relief back under the cap it counted towards. A cap that is
+            // gone by then is simply not joined.
+            SharedCapId = caps.FirstOrDefault(cap => cap.CapId == sharedCapId)?.CapId,
         };
         _context.TaxReliefCategoryLimits.Add(category);
         try
@@ -192,19 +200,19 @@ public partial class DocumentVaultService
         }
 
         await using var vaultLock = await AcquireVaultLockAsync(ct);
-        var (effective, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
-        if (!effective.Any(row => row.CategoryId == categoryId))
+        var effective = await GetEffectiveRulesAsync(taxYear, ct);
+        if (!effective.Rows.Any(row => row.CategoryId == categoryId))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.NotFound);
         }
-        if (effective.Any(row => row.CategoryId != categoryId &&
+        if (effective.Rows.Any(row => row.CategoryId != categoryId &&
                                 string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
         }
 
         await PreserveFollowingYearAsync(taxYear, effective, ct);
-        var rows = await StageExplicitConfigurationAsync(taxYear, effective, sourceYear, ct);
+        var (rows, _) = await StageExplicitConfigurationAsync(taxYear, effective, ct);
         var category = rows.First(row => row.CategoryId == categoryId);
         category.Name = normalizedName;
         category.Limit = limit;
@@ -232,8 +240,8 @@ public partial class DocumentVaultService
         }
 
         await using var vaultLock = await AcquireVaultLockAsync(ct);
-        var (effective, sourceYear) = await GetEffectiveCategoryRowsAsync(taxYear, ct);
-        if (!effective.Any(row => row.CategoryId == categoryId))
+        var effective = await GetEffectiveRulesAsync(taxYear, ct);
+        if (!effective.Rows.Any(row => row.CategoryId == categoryId))
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.NotFound);
         }
@@ -255,9 +263,9 @@ public partial class DocumentVaultService
         }
 
         await PreserveFollowingYearAsync(taxYear, effective, ct);
-        if (sourceYear != taxYear)
+        if (effective.SourceYear != taxYear)
         {
-            CopyTaxYearCategories(effective.Where(row => row.CategoryId != categoryId), taxYear);
+            CopyTaxYearRules(effective.Rows.Where(row => row.CategoryId != categoryId), effective.Caps, taxYear);
         }
         else
         {
@@ -265,7 +273,7 @@ public partial class DocumentVaultService
                 .SingleAsync(row => row.TaxYear == taxYear && row.CategoryId == categoryId, ct);
             _context.TaxReliefCategoryLimits.Remove(category);
         }
-        if (effective.Count == 1 && !await _context.TaxReliefEmptyYears.AnyAsync(row => row.TaxYear == taxYear, ct))
+        if (effective.Rows.Count == 1 && !await _context.TaxReliefEmptyYears.AnyAsync(row => row.TaxYear == taxYear, ct))
         {
             _context.TaxReliefEmptyYears.Add(new TaxReliefEmptyYear
             {

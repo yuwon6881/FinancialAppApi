@@ -28,4 +28,8 @@ public sealed class TaxReliefCategoryLimit : IUserOwnedEntity
 
     [Required]
     public int TaxYear { get; set; }
+
+    /// <summary>The <see cref="TaxReliefSharedCap"/> of the same year this relief counts towards, if any.</summary>
+    [StringLength(80)]
+    public string? SharedCapId { get; set; }
 }

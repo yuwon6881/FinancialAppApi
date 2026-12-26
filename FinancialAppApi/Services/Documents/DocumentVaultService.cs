@@ -56,10 +56,17 @@ public sealed record TaxYearReliefSummary(
     int DocumentCount,
     IReadOnlyList<TaxReliefCategorySummary> Categories,
     int UnassignedDocumentCount = 0);
+/// <summary>One limit that the named reliefs count towards together, on top of the limit each has itself.</summary>
+public sealed record TaxReliefSharedCapDefinition(
+    string Id,
+    string Name,
+    decimal Limit,
+    IReadOnlyList<string> CategoryIds);
 /// <summary>One tax year's totals with the category rules they were measured against.</summary>
 public sealed record TaxYearReliefOverview(
     TaxYearReliefSummary? Summary,
-    IReadOnlyList<TaxReliefCategoryDefinition> ReliefCategories);
+    IReadOnlyList<TaxReliefCategoryDefinition> ReliefCategories,
+    IReadOnlyList<TaxReliefSharedCapDefinition> SharedCaps);
 
 /// <summary>What a delete attempt actually did. Only <see cref="StorageFailed"/> is a failure.</summary>
 public enum DocumentDeleteOutcome
@@ -81,6 +88,10 @@ public enum TaxReliefCategoryMutationStatus
 public sealed record TaxReliefCategoryMutationResult(
     TaxReliefCategoryMutationStatus Status,
     TaxReliefCategoryDefinition? Category = null);
+
+public sealed record TaxReliefSharedCapMutationResult(
+    TaxReliefCategoryMutationStatus Status,
+    TaxReliefSharedCapDefinition? Cap = null);
 
 /// <summary>
 /// Outcome codes for a vault document upload attempt.
