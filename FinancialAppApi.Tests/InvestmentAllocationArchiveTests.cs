@@ -50,8 +50,23 @@ public sealed class InvestmentAllocationArchiveTests
         Assert.True(await service.UpdateAllocationOrderAsync([archived.Id, first.Id, second.Id], CancellationToken.None));
         Assert.Equal((0, 1, 2), (archived.AllocationOrder, first.AllocationOrder, second.AllocationOrder));
 
-        Assert.False(await service.UpdateAllocationOrderAsync([first.Id], CancellationToken.None));
         Assert.False(await service.UpdateAllocationOrderAsync([first.Id, second.Id, Guid.NewGuid()], CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task AllocationOrder_KeepsAnInvestmentAddedSinceTheOrderWasMadeAtTheEnd()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var first = new InvestmentInstrument { Symbol = "AAA", Name = "AAA", AllocationOrder = 0 };
+        var second = new InvestmentInstrument { Symbol = "BBB", Name = "BBB", AllocationOrder = 1 };
+        var added = new InvestmentInstrument { Symbol = "NEW", Name = "NEW", AllocationOrder = 2 };
+        context.InvestmentInstruments.AddRange(first, second, added);
+        await context.SaveChangesAsync();
+
+        // A fund added a moment earlier, or on another device, is not in the list being saved.
+        Assert.True(await new InvestmentAllocationService(context)
+            .UpdateAllocationOrderAsync([second.Id, first.Id], CancellationToken.None));
+        Assert.Equal((0, 1, 2), (second.AllocationOrder, first.AllocationOrder, added.AllocationOrder));
     }
 
     [Fact]

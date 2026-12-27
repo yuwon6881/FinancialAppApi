@@ -152,14 +152,15 @@ public sealed partial class InvestmentAllocationService
         IReadOnlyList<Guid> instrumentIds,
         CancellationToken cancellationToken)
     {
+        await using var lease = await LockPlanAsync(cancellationToken);
         var instruments = await context.InvestmentInstruments
             .ToDictionaryAsync(value => value.Id, cancellationToken);
         var listed = instrumentIds.ToHashSet();
-        // Every active investment must be placed. Archived ones are not shown for ordering, but a
-        // change queued before an archive may still name them, so they are accepted either way.
-        if (listed.Count != instrumentIds.Count || instrumentIds.Any(id => !instruments.ContainsKey(id))
-            || instruments.Values.Any(value => !value.IsArchived && !listed.Contains(value.Id)))
+        if (listed.Count != instrumentIds.Count || instrumentIds.Any(id => !instruments.ContainsKey(id)))
             return false;
+
+        // An order can leave investments out: archived ones are not shown for ordering, and one added
+        // a moment earlier or on another device was not in the list. Those keep their place at the end.
 
         var ordered = instrumentIds.Concat(instruments.Values
                 .Where(value => !listed.Contains(value.Id))

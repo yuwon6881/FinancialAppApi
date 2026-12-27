@@ -82,6 +82,25 @@ public sealed class InvestmentAllocationControllerTests
     }
 
     [Fact]
+    public async Task RenamingAGroupKeepsItsInvestments()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.InvestmentPlans.Add(InvestmentAllocationServiceTests.MigratedPlan());
+        var bonds = new InvestmentInstrument { Symbol = "BND", Name = "Bonds", Type = "ETF", AllocationSleeve = "Bonds" };
+        context.InvestmentInstruments.Add(bonds);
+        await context.SaveChangesAsync();
+        var controller = NewController(context);
+        var renamed = InvestmentAllocationService.ToDto(await context.InvestmentPlans.SingleAsync()).Groups
+            .Select(group => group.Key == "Bonds" ? group with { Label = " Safe money " } : group).ToArray();
+
+        var saved = Assert.IsType<InvestmentPlanDto>(Assert.IsType<OkObjectResult>(
+            (await controller.UpdatePlan(new(null, null, null, 3, 5, renamed))).Result).Value);
+
+        Assert.Equal("Safe money", saved.Groups.Single(group => group.Key == "Bonds").Label);
+        Assert.Equal("Bonds", bonds.AllocationSleeve);
+    }
+
+    [Fact]
     public async Task StalePlanCannotRemoveGroupsAddedAfterItsDraftStarted()
     {
         await using var context = TestHelpers.NewInMemoryContext();
@@ -176,7 +195,7 @@ public sealed class InvestmentAllocationControllerTests
         Assert.IsType<BadRequestObjectResult>(await controller.UpdateAllocationOrder(
             new AllocationOrderMutationDto([first.Id, first.Id])));
         Assert.IsType<BadRequestObjectResult>(await controller.UpdateAllocationOrder(
-            new AllocationOrderMutationDto([first.Id])));
+            new AllocationOrderMutationDto([first.Id, Guid.NewGuid()])));
 
         var plan = Assert.IsType<InvestmentPlanDto>(
             Assert.IsType<OkObjectResult>((await controller.UpdatePlan(
