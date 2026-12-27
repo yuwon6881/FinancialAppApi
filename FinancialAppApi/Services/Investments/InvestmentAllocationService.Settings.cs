@@ -169,9 +169,9 @@ public sealed partial class InvestmentAllocationService
             .ToList();
         for (var index = 0; index < ordered.Count; index++)
         {
-            var instrument = instruments[ordered[index]];
-            instrument.AllocationOrder = index;
-            instrument.UpdatedAt = DateTime.UtcNow;
+            // UpdatedAt marks a change of group, which is what undoing a group's removal checks.
+            // Dragging the list into another order in between must not lose the group's investments.
+            instruments[ordered[index]].AllocationOrder = index;
         }
 
         await context.SaveChangesAsync(cancellationToken);

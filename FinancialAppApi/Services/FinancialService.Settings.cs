@@ -71,7 +71,8 @@ public partial class FinancialService
         setting.StabilityAlloc = update.StabilityAlloc;
         setting.RewardsAlloc = update.RewardsAlloc;
         var newCycleDay = Math.Clamp(update.CycleDay, 1, 31);
-        var cycleDayChanged = newCycleDay != setting.CycleDay;
+        var previousCycleDay = setting.CycleDay;
+        var cycleDayChanged = newCycleDay != previousCycleDay;
         setting.CycleDay = newCycleDay;
         if (update.DarkMode.HasValue)
         {
@@ -101,6 +102,8 @@ public partial class FinancialService
             if (cycleDayChanged)
             {
                 await _cycleBalanceService.InvalidateAllAsync(cancellationToken);
+                await CycleStartDayChange.CarryCurrentCycleAsync(
+                    _context, setting, previousCycleDay, _financialClock.Today, cancellationToken);
             }
             else if (targetStabilityFundChanged || stabilityAllocChanged)
             {

@@ -194,7 +194,9 @@ public class TransactionCategoryService
         var recurringPaymentMatches = await _context.RecurringPayments
             .Where(rp => rp.Category.ToLower() == category.Name.ToLower())
             .ToListAsync();
-        var isInUse = transactionMatches.Count > 0 || recurringPaymentMatches.Count > 0;
+        // A skipped bill leaves a zero row that no list shows, so it cannot be what keeps a category.
+        var entryCount = transactionMatches.Count(t => !TransactionReportSemantics.IsDiscarded(t.LedgerCategory));
+        var isInUse = entryCount > 0 || recurringPaymentMatches.Count > 0;
 
         if (isInUse)
         {
@@ -203,7 +205,7 @@ public class TransactionCategoryService
                 return new DeleteTransactionCategoryResult(
                     DeleteTransactionCategoryStatus.InUse,
                     "Category is in use. Choose a replacement category before deleting it.",
-                    transactionMatches.Count,
+                    entryCount,
                     recurringPaymentMatches.Count);
             }
 
@@ -215,7 +217,7 @@ public class TransactionCategoryService
                 return new DeleteTransactionCategoryResult(
                     DeleteTransactionCategoryStatus.InvalidReplacement,
                     "Choose an existing non-reserved replacement category.",
-                    transactionMatches.Count,
+                    entryCount,
                     recurringPaymentMatches.Count);
             }
 
@@ -226,7 +228,7 @@ public class TransactionCategoryService
                 return new DeleteTransactionCategoryResult(
                     DeleteTransactionCategoryStatus.InvalidReplacement,
                     $"{replacement.Name} only accepts {CategoryCleanupApplier.FlowLabel(CategoryFlowType.Normalize(replacement.Type))}, but {category.Name} has {flowConflict}. Choose a replacement that accepts both.",
-                    transactionMatches.Count,
+                    entryCount,
                     recurringPaymentMatches.Count);
             }
 

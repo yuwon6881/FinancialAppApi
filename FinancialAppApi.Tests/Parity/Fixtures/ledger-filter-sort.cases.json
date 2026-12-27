@@ -28,6 +28,19 @@
       "expected": { "matchingIds": ["tx-text"] }
     },
     {
+      "id": "terms-read-an-amount-and-a-date-as-people-write-them",
+      "why": "A currency, a sign or a day beside a month's name must not hide the row both the list and quick search show.",
+      "input": {
+        "rows": [
+          { "id": "tx-match", "date": "2026-12-25", "postedAt": "2026-12-25T12:00:00.000Z", "description": "Dinner", "category": "Food", "ledgerCategory": "Essentials", "amount": -1500.0 },
+          { "id": "tx-other-day", "date": "2026-12-26", "postedAt": "2026-12-26T12:00:00.000Z", "description": "Dinner", "category": "Food", "ledgerCategory": "Essentials", "amount": -1500.0 },
+          { "id": "tx-other-amount", "date": "2026-12-25", "postedAt": "2026-12-25T13:00:00.000Z", "description": "Dinner", "category": "Food", "ledgerCategory": "Essentials", "amount": -90.0 }
+        ],
+        "criteria": { "search": "RM 1,500 25 dec 25/12/2026", "searchMode": "terms" }
+      },
+      "expected": { "matchingIds": ["tx-match"] }
+    },
+    {
       "id": "bucket-lowercase-criteria",
       "why": "A deep-linked or hand-edited lower-cased bucket name must resolve to that bucket on both sides, not be demoted to a sub-category that matches nothing.",
       "input": {

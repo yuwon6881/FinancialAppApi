@@ -1624,6 +1624,11 @@ namespace FinancialAppApi.Migrations
                         .HasMaxLength(4096)
                         .HasColumnType("character varying(4096)");
 
+                    b.Property<bool>("KindChannels")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("Platform")
                         .IsRequired()
                         .ValueGeneratedOnAdd()

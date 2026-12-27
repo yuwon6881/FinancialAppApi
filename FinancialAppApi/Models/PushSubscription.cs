@@ -49,6 +49,12 @@ public class PushSubscription : IUserOwnedEntity
     [Required]
     public bool CategoryAlertsEnabled { get; set; }
 
+    // Android only: this install created one notification category per kind, so bills and spending
+    // alerts can be silenced separately in the phone's settings. Android drops a message addressed
+    // to a category the app never made, so an older install must keep getting the shared one.
+    [Required]
+    public bool KindChannels { get; set; }
+
     [Required]
     public DateTime CreatedAt { get; set; }
 

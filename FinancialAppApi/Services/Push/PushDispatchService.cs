@@ -336,7 +336,11 @@ public sealed partial class PushDispatchService
             localNow,
             shortfallAmount,
             accountName,
-            isPartiallyPaid) with { Platform = PushPlatform.Normalize(subscription.Platform) };
+            isPartiallyPaid) with
+        {
+            Platform = PushPlatform.Normalize(subscription.Platform),
+            KindChannels = subscription.KindChannels
+        };
         var result = await fcmSender.SendAsync(subscription.FcmToken, content, cancellationToken);
 
         switch (result.Status)

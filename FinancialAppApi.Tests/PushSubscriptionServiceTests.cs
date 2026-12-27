@@ -136,6 +136,20 @@ public class PushSubscriptionServiceTests
     }
 
     [Fact]
+    public async Task SubscribeAsync_RemembersWhetherTheInstallHasACategoryForEachKind()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = new PushSubscriptionService(context);
+
+        var updated = await service.SubscribeAsync("phone", "token", platform: PushPlatform.Android, kindChannels: true);
+        Assert.True(updated!.KindChannels);
+
+        // An older version put back on the phone does not have them.
+        var older = await service.SubscribeAsync("phone", "token", platform: PushPlatform.Android);
+        Assert.False(older!.KindChannels);
+    }
+
+    [Fact]
     public async Task GetDevicesAsync_ShowsLabelAfterExistingDeviceRefreshAndKeepsItForOlderClients()
     {
         await using var context = TestHelpers.NewInMemoryContext();

@@ -70,6 +70,9 @@ public sealed class InvestmentAllocationControllerTests
         Assert.Equal("USEquity", us.AllocationSleeve);
         Assert.Null(bonds.AllocationSleeve);
 
+        // Reordering the list is not a new classification, so Undo still knows where each belonged.
+        Assert.IsType<NoContentResult>(await controller.UpdateAllocationOrder(new([bonds.Id, us.Id])));
+
         // A restore naming a group the plan does not contain is ignored rather than reviving it.
         Assert.IsType<OkObjectResult>((await controller.UpdatePlan(new InvestmentPlanMutationDto(
             null, null, null, 3, 5, original,

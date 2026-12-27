@@ -408,7 +408,8 @@ public sealed class CategoryLimitAlertProcessor
                         Route: "/reports?focus=category-limits",
                         TimeToLive: ttl < TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : ttl,
                         Data: data,
-                        Platform: PushPlatform.Normalize(subscription.Platform)),
+                        Platform: PushPlatform.Normalize(subscription.Platform),
+                        KindChannels: subscription.KindChannels),
                     cancellationToken);
 
                 if (result.Status == FcmSendStatus.Sent)

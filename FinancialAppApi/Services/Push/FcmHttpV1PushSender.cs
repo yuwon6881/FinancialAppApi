@@ -110,7 +110,7 @@ public sealed class FcmHttpV1PushSender : IFcmPushSender
                     {
                         title = content.Title,
                         body = content.Body,
-                        channelId = "financialapp-alerts-v2",
+                        channelId = AndroidChannel(content),
                         tag = content.Tag,
                         // Full notification previews are the product default. PUBLIC tells Android
                         // to show the supplied title and body on the lock screen when OS settings
@@ -156,6 +156,14 @@ public sealed class FcmHttpV1PushSender : IFcmPushSender
             }
         };
     }
+
+    // Names shared with the app, which creates these categories (nativeMessaging.ts).
+    private static string AndroidChannel(PushNotificationContent content) => content switch
+    {
+        { KindChannels: true, Kind: "recurring-payment" } => "financialapp-bills-v1",
+        { KindChannels: true, Kind: "category-limit" } => "financialapp-spending-v1",
+        _ => "financialapp-alerts-v2"
+    };
 
     // FCM can return the same HTTP status for a bad registration token and for a bad project or
     // payload. Only the structured FcmError detail identifies a device-specific failure; treating

@@ -152,7 +152,8 @@ public class PushSubscriptionService
         bool? categoryAlerts = null,
         CancellationToken cancellationToken = default,
         string platform = PushPlatform.Web,
-        string? deviceLabel = null)
+        string? deviceLabel = null,
+        bool kindChannels = false)
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var normalizedPlatform = PushPlatform.Normalize(platform);
@@ -173,6 +174,7 @@ public class PushSubscriptionService
 
             existing.FcmToken = fcmToken;
             existing.Platform = normalizedPlatform;
+            existing.KindChannels = kindChannels;
             existing.DeviceLabel = label ?? existing.DeviceLabel;
             existing.Enabled = true;
             existing.BillRemindersEnabled = wantsBills;
@@ -196,6 +198,7 @@ public class PushSubscriptionService
             DeviceId = deviceId,
             FcmToken = fcmToken,
             Platform = normalizedPlatform,
+            KindChannels = kindChannels,
             DeviceLabel = label,
             Enabled = true,
             BillRemindersEnabled = newBills,
@@ -221,6 +224,7 @@ public class PushSubscriptionService
                 .FirstAsync(s => s.DeviceId == deviceId, cancellationToken);
             winner.FcmToken = fcmToken;
             winner.Platform = normalizedPlatform;
+            winner.KindChannels = kindChannels;
             winner.DeviceLabel = label ?? winner.DeviceLabel;
             winner.Enabled = true;
             winner.BillRemindersEnabled = newBills || winner.BillRemindersEnabled;

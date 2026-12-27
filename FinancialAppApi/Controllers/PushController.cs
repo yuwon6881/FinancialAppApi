@@ -117,7 +117,8 @@ public class PushController : ControllerBase
             dto.CategoryAlerts,
             HttpContext.RequestAborted,
             PushPlatform.Normalize(dto.Platform),
-            dto.DeviceLabel);
+            dto.DeviceLabel,
+            dto.KindChannels);
 
         // Keyed on what this device now RECEIVES, not on whether this particular request asked to
         // turn the channel on. The client re-registers its rotated token on every launch and omits
@@ -206,4 +207,6 @@ public class PushSubscribeDto
     public string Platform { get; set; } = PushPlatform.Web;
     public bool? BillReminders { get; set; }
     public bool? CategoryAlerts { get; set; }
+    /// <summary>This Android install has a notification category for each kind. Omitted by older ones.</summary>
+    public bool KindChannels { get; set; }
 }

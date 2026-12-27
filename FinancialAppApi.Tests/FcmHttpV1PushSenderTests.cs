@@ -23,6 +23,20 @@ public class FcmHttpV1PushSenderTests
         Assert.Equal("/recurring/rp-1", message.GetProperty("data").GetProperty("route").GetString());
     }
 
+    [Theory]
+    [InlineData("recurring-payment", true, "financialapp-bills-v1")]
+    [InlineData("category-limit", true, "financialapp-spending-v1")]
+    // An install that never made the separate categories would have the message dropped by Android.
+    [InlineData("recurring-payment", false, "financialapp-alerts-v2")]
+    [InlineData("category-limit", false, "financialapp-alerts-v2")]
+    public void BuildMessage_AndroidAddressesACategoryThePhoneHas(string kind, bool kindChannels, string channel)
+    {
+        using var document = BuildDocument(PushPlatform.Android, kind, kindChannels);
+
+        Assert.Equal(channel, document.RootElement.GetProperty("message").GetProperty("android")
+            .GetProperty("notification").GetProperty("channelId").GetString());
+    }
+
     [Fact]
     public void BuildMessage_IosUsesApnsAlertAndPreservesDataRoute()
     {
@@ -51,17 +65,19 @@ public class FcmHttpV1PushSenderTests
         Assert.False(message.TryGetProperty("apns", out _));
     }
 
-    private static JsonDocument BuildDocument(string platform)
+    private static JsonDocument BuildDocument(
+        string platform, string kind = "recurring-payment", bool kindChannels = false)
     {
         var content = new PushNotificationContent(
-            "recurring-payment",
+            kind,
             "FinancialApp",
             "A bill reminder is ready.",
             "reminder-1",
             "/recurring/rp-1",
             TimeSpan.FromHours(1),
             new Dictionary<string, string> { ["recurringPaymentId"] = "rp-1" },
-            platform);
+            platform,
+            kindChannels);
         var message = FcmHttpV1PushSender.BuildMessage(
             "test-token",
             content,

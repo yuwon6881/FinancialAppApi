@@ -22,7 +22,8 @@ public sealed record PushNotificationContent(
     string Route,
     TimeSpan TimeToLive,
     IReadOnlyDictionary<string, string> Data,
-    string Platform = PushPlatform.Web);
+    string Platform = PushPlatform.Web,
+    bool KindChannels = false);
 
 public interface IFcmPushSender
 {

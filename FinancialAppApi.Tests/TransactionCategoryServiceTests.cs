@@ -219,6 +219,23 @@ public class TransactionCategoryServiceTests
     }
 
     [Fact]
+    public async Task DeleteCategoryAsync_IgnoresSkippedBillsThatNoListShows()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.TransactionCategories.Add(new TransactionCategory { Id = "cat-gym", Name = "Gym" });
+        var skipped = NewTransaction("skipped", "Gym");
+        skipped.LedgerCategory = "Discarded";
+        skipped.Amount = 0m;
+        context.Transactions.Add(skipped);
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context).DeleteCategoryAsync("cat-gym");
+
+        Assert.Equal(DeleteTransactionCategoryStatus.Deleted, result.Status);
+        Assert.Equal("Gym", (await context.Transactions.SingleAsync()).Category);
+    }
+
+    [Fact]
     public async Task DeleteCategoryAsync_TransfersTransactionsAndRecurringPaymentsBeforeDelete()
     {
         await using var context = TestHelpers.NewInMemoryContext();

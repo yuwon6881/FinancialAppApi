@@ -71,6 +71,60 @@ public class FinancialServiceTests
     }
 
     [Fact]
+    public async Task UpdateSettingsAsync_MovingTheStartDayLaterCarriesTheCurrentCycleWithIt()
+    {
+        // On 15 August, starting on the 25th instead of the 1st makes the current cycle July's.
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1, LastSummaryCycleSeen = "2026-08" });
+        context.CategorySpendingGuides.AddRange(
+            Guide("food-june", "Food", "2026-06", 300m), Guide("food-july", "Food", "2026-07", 400m), Guide("food-august", "Food", "2026-08", 500m),
+            Guide("fun-august", "Fun", "2026-08", 90m), Guide("rent-july", "Rent", "2026-07", 1200m));
+        context.CategoryLimitAlertMilestones.AddRange(
+            Milestone("food-july", "Food", "2026-07"), Milestone("food-august", "Food", "2026-08"),
+            Milestone("fun-august", "Fun", "2026-08"), Milestone("rent-july", "Rent", "2026-07"), Milestone("rent-june", "Rent", "2026-06"));
+        await context.SaveChangesAsync();
+
+        await NewService(context).UpdateSettingsAsync(CycleDayUpdate(25));
+
+        Assert.Equal("2026-07", context.FinancialSettings.Single().LastSummaryCycleSeen);
+        Assert.Equal(
+            [("Food", "2026-06", 300m), ("Food", "2026-07", 500m), ("Fun", "2026-07", 90m), ("Rent", "2026-07", 1200m)],
+            context.CategorySpendingGuides.AsEnumerable().OrderBy(guide => guide.CategoryName).ThenBy(guide => guide.EffectiveFromCycleKey)
+                .Select(guide => (guide.CategoryName, guide.EffectiveFromCycleKey, guide.LimitAmount!.Value)));
+        // July's own alert for Rent is gone, so Rent can still warn in the cycle that is now July's.
+        Assert.Equal(
+            [("Food", "2026-07"), ("Fun", "2026-07"), ("Rent", "2026-06")],
+            context.CategoryLimitAlertMilestones.AsEnumerable().OrderBy(milestone => milestone.CategoryName)
+                .Select(milestone => (milestone.CategoryName, milestone.CycleKey)));
+    }
+
+    [Fact]
+    public async Task UpdateSettingsAsync_MovingTheStartDayWithinTheSameCycleLeavesItsRecordsAlone()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1, LastSummaryCycleSeen = "2026-08" });
+        context.CategorySpendingGuides.Add(Guide("food-august", "Food", "2026-08", 500m));
+        context.CategoryLimitAlertMilestones.Add(Milestone("food-august", "Food", "2026-08"));
+        await context.SaveChangesAsync();
+
+        await NewService(context).UpdateSettingsAsync(CycleDayUpdate(10));
+
+        Assert.Equal("2026-08", context.FinancialSettings.Single().LastSummaryCycleSeen);
+        Assert.Equal("2026-08", context.CategorySpendingGuides.Single().EffectiveFromCycleKey);
+        Assert.Equal("2026-08", context.CategoryLimitAlertMilestones.Single().CycleKey);
+    }
+
+    private static CategorySpendingGuide Guide(string id, string category, string cycleKey, decimal limit) =>
+        new() { Id = id, CategoryName = category, EffectiveFromCycleKey = cycleKey, LimitAmount = limit };
+
+    private static CategoryLimitAlertMilestone Milestone(string id, string category, string cycleKey) =>
+        new() { Id = id, EventId = $"event-{id}", CategoryName = category, CycleKey = cycleKey, Milestone = "Limit" };
+
+    private static FinancialSettingsUpdate CycleDayUpdate(int cycleDay) => new(
+        ObfuscationHelper.Obfuscate(1000m), .5m, .25m, .15m, .1m, cycleDay, null, null, "USD",
+        StabilityOverflowRedirectOptions.GrowthRewards);
+
+    [Fact]
     public async Task UpdateSettingsAsync_RejectsAnUnknownRedirectButKeepsAnUnchangedLegacyOne()
     {
         await using var context = TestHelpers.NewInMemoryContext();

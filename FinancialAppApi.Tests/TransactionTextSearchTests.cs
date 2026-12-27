@@ -13,6 +13,21 @@ public class TransactionTextSearchTests
     [InlineData("café january", false, true)]
     [InlineData("cafe 1,500", false, false)]
     [InlineData("cafe feb", true, false)]
+    [InlineData("rm1,500", true, true)]
+    [InlineData("RM 1,500.00", true, true)]
+    [InlineData("-$1500", true, true)]
+    [InlineData("rm 1,500", false, false)]
+    [InlineData("2026-01-08", true, true)]
+    [InlineData("2026-01", false, true)]
+    [InlineData("8/1/2026", false, true)]
+    [InlineData("08/01/26", false, true)]
+    [InlineData("8/1", false, true)]
+    [InlineData("1/8/2026", true, false)]
+    [InlineData("8 jan", false, true)]
+    [InlineData("8th january", false, true)]
+    [InlineData("9 jan", false, false)]
+    // Without a month beside it a number is an amount, never a day.
+    [InlineData("8", true, false)]
     public void LedgerTermsMatchAcrossFields(string query, bool includeAmounts, bool matches)
     {
         var rows = new[]
@@ -46,6 +61,8 @@ public class TransactionTextSearchTests
         Assert.Contains("regexp_replace", sql);
         Assert.Contains("date_part", sql);
         Assert.Contains("abs(", sql);
+        foreach (var date in new[] { "2026-01-08", "2026-01", "8/1/26", "8 jan" })
+            Assert.Contains("date_part", TransactionTermSearch.Apply(rows, true, date, false).ToQueryString());
         Assert.DoesNotContain("abs(", TransactionTermSearch.Apply(rows, true, "1500", false).ToQueryString());
     }
 

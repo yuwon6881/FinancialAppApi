@@ -94,8 +94,7 @@ public sealed class CategoryCleanupApplier
                 continue;
             }
 
-            var inUse = await _context.Transactions.AnyAsync(t => t.Category.ToLower() == category.Name.ToLower()) ||
-                await _context.RecurringPayments.AnyAsync(rp => rp.Category.ToLower() == category.Name.ToLower());
+            var inUse = await IsInUseAsync(category.Name);
             if (inUse)
             {
                 return CleanupStepResult.Conflict("Category is in use. Choose a replacement category before deleting it.");
@@ -210,8 +209,7 @@ public sealed class CategoryCleanupApplier
                 continue;
             }
 
-            var inUse = await _context.Transactions.AnyAsync(t => t.Category.ToLower() == category.Name.ToLower()) ||
-                await _context.RecurringPayments.AnyAsync(rp => rp.Category.ToLower() == category.Name.ToLower());
+            var inUse = await IsInUseAsync(category.Name);
             if (inUse)
             {
                 return CleanupStepResult.Conflict("Undo could not remove a category that is now in use.");
@@ -309,6 +307,11 @@ public sealed class CategoryCleanupApplier
     }
 
     internal static string FlowLabel(string flow) => flow == CategoryFlowType.Inflow ? "money in" : "money out";
+
+    // Skipped bills leave zero rows that no list shows; they do not keep a category.
+    private async Task<bool> IsInUseAsync(string name) =>
+        await _context.Transactions.AnyAsync(t => t.Category.ToLower() == name.ToLower() && t.LedgerCategory.ToLower() != "discarded") ||
+        await _context.RecurringPayments.AnyAsync(rp => rp.Category.ToLower() == name.ToLower());
 
     private static int CountActionCategories(IEnumerable<string>? categories) =>
         (categories ?? [])
