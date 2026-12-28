@@ -151,11 +151,14 @@ public class PushController : ControllerBase
     // than 200: a wholly dead pipeline (missing Fcm:ProjectId, no send credential, FCM
     // unreachable) used to look identical in Scheduler history to a day with nothing due.
     // Successful delivery claims remain committed, so a retry visits only unfinished sends.
+    //
+    // The day's clean-up follows the reminders and never changes this answer.
     [HttpPost("dispatch")]
     [AuthorizeGoogleOidc]
-    public async Task<IActionResult> Dispatch()
+    public async Task<IActionResult> Dispatch([FromServices] DailyMaintenanceService maintenance)
     {
         var summary = await _dispatchService.DispatchAsync(HttpContext.RequestAborted);
+        await maintenance.RunAsync(HttpContext.RequestAborted);
         var body = new
         {
             sent = summary.Sent,

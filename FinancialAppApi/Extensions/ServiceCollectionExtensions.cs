@@ -297,6 +297,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<LedgerRetentionPolicy>();
         services.AddScoped<LedgerRetentionService>();
         services.AddHostedService<LedgerRetentionBackgroundService>();
+        services.AddScoped<DailyMaintenanceService>();
         services.AddScoped<OcrScanJobService>();
         
         services.AddHttpClient(GcsDocumentVaultStore.HttpClientName, client =>

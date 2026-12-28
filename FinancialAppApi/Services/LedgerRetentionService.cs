@@ -181,6 +181,10 @@ public sealed class LedgerRetentionService
             .IgnoreQueryFilters()
             .Where(pending => pending.ExpiresAt < now)
             .ExecuteDeleteAsync(cancellationToken);
+        expiredAuthRecords += await _context.PersonalApiTokens
+            .IgnoreQueryFilters()
+            .Where(token => token.ExpiresAt <= now)
+            .ExecuteDeleteAsync(cancellationToken);
 
         return new LedgerRetentionResult(
             priceBars,

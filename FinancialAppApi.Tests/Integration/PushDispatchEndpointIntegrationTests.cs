@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Headers;
+using FinancialAppApi.Models;
 using FinancialAppApi.Services.Push;
 using Google.Apis.Auth;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace FinancialAppApi.Tests.Integration;
@@ -112,6 +114,33 @@ public class PushDispatchEndpointIntegrationTests(FinancialApiFactory factory)
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         Assert.Contains("\"configured\":false", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Dispatch_CleansUpExpiredRecordsWithoutChangingItsAnswer()
+    {
+        await Factory.WithDbContextAsync(async db =>
+        {
+            db.SetCurrentUser("retention-user");
+            db.ReceiptScanJobs.Add(new ReceiptScanJob
+            {
+                Id = "expired-scan",
+                UserId = "retention-user",
+                Status = "completed",
+                CreatedAt = DateTime.UtcNow.AddDays(-30),
+                UpdatedAt = DateTime.UtcNow.AddDays(-30),
+            });
+            await db.SaveChangesAsync();
+        });
+        var client = CreateDispatchClient(verifier: new StubVerifier(ValidPayload()), fcmProjectId: null);
+        AddBearerToken(client, "token");
+
+        var response = await client.PostAsync("/api/push/dispatch", null);
+
+        // Reminders still report that they cannot be sent; the clean-up ran all the same.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        await Factory.WithDbContextAsync(async db =>
+            Assert.False(await db.ReceiptScanJobs.IgnoreQueryFilters().AnyAsync()));
     }
 
     private HttpClient CreateDispatchClient(

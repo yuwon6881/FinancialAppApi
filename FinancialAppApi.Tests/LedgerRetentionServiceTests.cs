@@ -59,6 +59,29 @@ public sealed class LedgerRetentionServiceTests
     }
 
     [Fact]
+    public async Task PruneAsync_RemovesExpiredApiTokensButNotLiveOrUnlimitedOnes()
+    {
+        await using var connection = TestHelpers.NewSqliteConnection();
+        await using var context = NewContext(connection);
+        context.AppUsers.Add(new AppUser { Id = TestHelpers.DefaultUserId, Username = "retention", NormalizedUsername = "RETENTION" });
+        context.PersonalApiTokens.AddRange(
+            Token("expired", DateTime.UtcNow.AddDays(-1)),
+            Token("live", DateTime.UtcNow.AddDays(1)),
+            Token("unlimited", null));
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context).PruneAsync();
+
+        Assert.Equal(1, result.ExpiredAuthRecords);
+        Assert.Equal(["live", "unlimited"], context.PersonalApiTokens.IgnoreQueryFilters().Select(token => token.Name).OrderBy(name => name).ToList());
+
+        static PersonalApiToken Token(string name, DateTime? expiresAt) => new()
+        {
+            Id = Guid.NewGuid(), UserId = TestHelpers.DefaultUserId, Name = name, Hash = name, CreatedAt = DateTime.UtcNow, ExpiresAt = expiresAt,
+        };
+    }
+
+    [Fact]
     public async Task PruneAsync_DoesNothingWhenRetentionIsDisabled()
     {
         await using var connection = TestHelpers.NewSqliteConnection();

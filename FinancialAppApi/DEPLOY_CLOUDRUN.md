@@ -283,6 +283,10 @@ configured it returns immediately without claiming a single reminder, and with
 no `Push:OidcAudience`/`Push:AllowlistedServiceAccounts` configured the filter
 above rejects every request before the dispatcher ever runs.
 
+The same request then runs the daily clean-up (expired receipt scans, old alert and session records,
+aged price history), so it no longer competes with the first load after a cold start. Without this
+job, an instance that stays up for ten minutes does it instead.
+
 ### Configuration
 Three config sections gate this feature end-to-end; leaving any of them empty
 disables the corresponding layer instead of degrading insecurely:
