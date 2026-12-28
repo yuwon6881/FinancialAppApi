@@ -166,15 +166,22 @@ internal static class AiResponseSchemas
             ["units"] = NullableNumber("Positive units; null if unclear or not applicable."),
             ["unitPrice"] = NullableNumber("Positive price per unit; null if unclear or not applicable."),
             ["cashAmount"] = NullableNumber("Positive gross amount, dividend, charge, deposit, withdrawal, or source conversion amount; null if unclear."),
+            ["netAmount"] = NullableNumber("Printed total after fees and taxes for a buy, sell, or dividend; null if not shown."),
             ["fees"] = NullableNumber("Non-negative fee amount; null if not explicitly supported."),
             ["taxes"] = NullableNumber("Non-negative tax amount; null if not explicitly supported."),
             ["currency"] = NullableString("Visible source currency code; null if unclear or not applicable."),
             ["toCurrency"] = NullableString("Visible destination currency code for a conversion; null otherwise."),
             ["toAmount"] = NullableNumber("Positive destination amount for a conversion; null otherwise."),
+            ["symbol"] = NullableString("Investment symbol or code as printed; null if not shown."),
+            ["instrumentName"] = NullableString("Investment name as printed; null if not shown."),
+            ["accountName"] = NullableString("Broker or account name as printed; null if not shown."),
+            ["dateUnclear"] = Bool("True when tradeDate could be read as another date."),
+            ["activityCount"] = Num("How many separate activities the image shows.", 1),
             ["confidence"] = Num("Overall extraction confidence from 0 to 1.", 0, 1)
         },
         ["type", "accountId", "instrumentId", "tradeDate", "units", "unitPrice",
-            "cashAmount", "fees", "taxes", "currency", "toCurrency", "toAmount", "confidence"]);
+            "cashAmount", "netAmount", "fees", "taxes", "currency", "toCurrency", "toAmount",
+            "symbol", "instrumentName", "accountName", "dateUnclear", "activityCount", "confidence"]);
 
     private static object ActionPayload(
         IReadOnlyList<string> categories,

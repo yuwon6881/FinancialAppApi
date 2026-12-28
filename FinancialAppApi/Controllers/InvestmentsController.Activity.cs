@@ -19,7 +19,7 @@ public partial class InvestmentsController
     public async Task<ActionResult<InvestmentTransactionDto>> CreateTransaction(InvestmentTransactionMutationDto dto)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
-        var agent = HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey);
+        var agent = IsAgentRequest;
         if (agent && (dto.Id.GetValueOrDefault() == Guid.Empty || dto.CreatedAt is not null))
             return BadRequest(new { message = "Provide an activity id and leave createdAt unset. Reuse the id for retries." });
         if (agent && AgentTradeFiguresError(dto) is { } figuresError)
@@ -36,6 +36,8 @@ public partial class InvestmentsController
         var result = await BuildTransactionAsync(dto, null);
         if (result.Error is not null) return BadRequest(new { message = result.Error });
         var transaction = result.Transaction!;
+        if (agent && !dto.AllowDuplicate && await FindRepeatedTransactionAsync(transaction) is { } repeated)
+            return PossibleDuplicate(repeated.Id, InvestmentPortfolioService.ToDto(repeated));
         transaction.Id = dto.Id ?? Guid.NewGuid();
         context.InvestmentTransactions.Add(transaction);
         var validation = await historyValidationService.ValidateTransactionMutationAsync(
@@ -67,7 +69,7 @@ public partial class InvestmentsController
     public async Task<IActionResult> UpdateTransaction(Guid id, InvestmentTransactionMutationDto dto)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
-        if (HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey) &&
+        if (IsAgentRequest &&
             AgentTradeFiguresError(dto) is { } figuresError)
             return BadRequest(new { message = figuresError });
         var existing = await context.InvestmentTransactions
@@ -178,7 +180,7 @@ public partial class InvestmentsController
     public async Task<ActionResult<InvestmentCashFlowDto>> CreateCashFlow(CashFlowMutationDto dto)
     {
         await using var activityLock = await LockInvestmentActivityAsync();
-        var agent = HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey);
+        var agent = IsAgentRequest;
         if (agent && (dto.Id.GetValueOrDefault() == Guid.Empty || dto.CreatedAt is not null))
             return BadRequest(new { message = "Provide an activity id and leave createdAt unset. Reuse the id for retries." });
         if (dto.Id is Guid requestedId)
@@ -192,6 +194,8 @@ public partial class InvestmentsController
         }
         var (flow, error) = await BuildCashFlowAsync(dto);
         if (error is not null) return BadRequest(new { message = error });
+        if (agent && !dto.AllowDuplicate && await FindRepeatedCashFlowAsync(flow!) is { } repeated)
+            return PossibleDuplicate(repeated.Id, InvestmentPortfolioService.ToDto(repeated));
         context.InvestmentCashFlows.Add(flow!);
         flow!.Id = dto.Id ?? Guid.NewGuid();
         var validation = await historyValidationService.ValidateCashHistoryAsync(HttpContext.RequestAborted);
@@ -290,49 +294,9 @@ public partial class InvestmentsController
         return NoContent();
     }
 
-    // The app's form never sends a non-positive trade figure; an agent's is rejected rather than
-    // read as "not supplied" and derived from the other two.
-    private static string? AgentTradeFiguresError(InvestmentTransactionMutationDto dto)
-        => InvestmentKinds.CanonicalTransactionType(dto.Type) is ("Buy" or "Sell") &&
-           (dto.Units is <= 0 || dto.UnitPrice is <= 0 || dto.CashAmount is <= 0)
-            ? "Any supplied units, unit price, or gross amount must be positive."
-            : null;
-
     // The provider quota is a globally shared pool, so the freshness gate is applied to every
     // user-initiated refresh. It used to hang off a client-supplied `automatic` query flag,
     // which let any authenticated caller loop this endpoint and drain the ceiling for everyone.
-    private static bool MatchesInvestmentRetry(InvestmentTransaction existing, InvestmentTransactionMutationDto dto)
-    {
-        if (existing.AccountId != dto.AccountId || existing.InstrumentId != dto.InstrumentId ||
-            existing.TradeDate != dto.TradeDate || !existing.Type.Equals(dto.Type, StringComparison.OrdinalIgnoreCase) ||
-            !SameRecordedAmount(existing.Fees, dto.Fees) || !SameRecordedAmount(existing.Taxes, dto.Taxes))
-            return false;
-
-        if (existing.Type == "Split")
-            return existing.SplitFrom == dto.SplitFrom && existing.SplitTo == dto.SplitTo;
-        if (existing.Type is not ("Buy" or "Sell"))
-            return SameRecordedAmount(existing.CashAmount, dto.CashAmount);
-
-        var specified = new[] { dto.Units, dto.UnitPrice, dto.CashAmount }.Count(value => value is > 0);
-        return specified >= 2 &&
-            (!(dto.Units is > 0) || SameRecordedAmount(existing.Units, dto.Units)) &&
-            (!(dto.UnitPrice is > 0) || SameRecordedAmount(existing.UnitPrice, dto.UnitPrice)) &&
-            (!(dto.CashAmount is > 0) || SameRecordedAmount(existing.CashAmount, dto.CashAmount));
-    }
-
-    private static bool MatchesCashFlowRetry(InvestmentCashFlow existing, CashFlowMutationDto dto)
-        => existing.AccountId == dto.AccountId && existing.Date == dto.Date &&
-           existing.Type.Equals(dto.Type, StringComparison.OrdinalIgnoreCase) &&
-           existing.Currency.Equals(dto.Currency.Trim(), StringComparison.OrdinalIgnoreCase) &&
-           SameRecordedAmount(Math.Abs(existing.Amount), dto.Amount) &&
-           (existing.Type != "Conversion" ||
-            (string.Equals(existing.ToCurrency, dto.ToCurrency?.Trim(), StringComparison.OrdinalIgnoreCase) &&
-             SameRecordedAmount(existing.ToAmount, dto.ToAmount)));
-
-    private static bool SameRecordedAmount(decimal? left, decimal? right)
-        => (left is decimal stored ? decimal.Round(stored, 10, MidpointRounding.AwayFromZero) : (decimal?)null) ==
-           (right is decimal provided ? decimal.Round(provided, 10, MidpointRounding.AwayFromZero) : (decimal?)null);
-
     [HttpPost("market-data/refresh")]
     public async Task<ActionResult<MarketRefreshResponse>> RefreshMarketData()
         => Ok(await marketDataService.RefreshAsync(HttpContext.RequestAborted));

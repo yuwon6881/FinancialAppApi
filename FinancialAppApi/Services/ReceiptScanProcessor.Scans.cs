@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.Investments;
 using Microsoft.EntityFrameworkCore;
@@ -100,9 +101,10 @@ Rules:
         string description = root.TryGetProperty("description", out var descProp) ? (descProp.GetString() ?? "").Trim() : "";
         if (description.Length > 120) description = description[..120].Trim();
         decimal? amount = null;
-        if (root.TryGetProperty("amount", out var amtProp) && amtProp.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("amount", out var amtProp) && amtProp.ValueKind == JsonValueKind.Number &&
+            amtProp.TryGetDecimal(out var readAmount))
         {
-            amount = Math.Abs(amtProp.GetDecimal());
+            amount = Math.Abs(readAmount);
         }
 
         string? date = null;
@@ -273,16 +275,21 @@ Rules:
     private const string InvestmentScanSystemInstruction = @"Extract one investment activity or cash movement from a broker confirmation, statement, or screenshot.
 Only these activity types are supported: Buy, Sell, Dividend, FeeTax, Deposit, Withdrawal, Conversion.
 Rules:
-- Choose an accountId or instrumentId only from the supplied options and only when the image clearly supports the match.
+- Choose an accountId or instrumentId only from the supplied options and only when the image clearly supports the match. Never pick the nearest option.
+- symbol, instrumentName and accountName are what the image prints for the investment and for the broker or account, whether or not they match an option.
+- activityCount is how many separate activities the image shows. When there are several, extract the most prominent one only and never add amounts of different activities together.
 - Use FeeTax for a standalone broker fee or tax charge, not fees/taxes attached to a buy, sell, or dividend.
 - Use Deposit or Withdrawal for money moved into or out of the broker account.
 - Use Conversion only for an exchange between two currencies; currency/cashAmount are the source leg and toCurrency/toAmount are the destination leg.
 - cashAmount is the positive gross trade amount, gross dividend, standalone charge, deposit, withdrawal, or source conversion amount.
 - For Buy, Sell, and Dividend, inspect the whole confirmation for attached costs. Put commissions, platform fees, and other broker fees in fees; put stamp duty, withholding tax, and other taxes in taxes. Do not fold them into cashAmount.
+- netAmount is the printed total that left or reached the cash balance after those costs, such as Total Amount, Net Amount or Amount Credited. A printed total is netAmount, not cashAmount, whenever costs are shown.
+- currency is the currency the amounts are printed in. If the image shows the trade in two currencies, use the figures in the investment's own currency.
 - fees and taxes are separate non-negative amounts; use 0 only when the image clearly shows none, otherwise null.
 - Return null for every field that is unclear, absent, or not applicable. Never guess.
 - For dropdown fields, choose the single most confident supported option; otherwise return null.
-- Dates must be YYYY-MM-DD and must be visibly supported by the image.";
+- tradeDate is the date the order was executed, never the settlement date. For a dividend use the payment date, not the ex-date or record date.
+- Dates must be YYYY-MM-DD and must be visibly supported by the image. When day and month could be read either way round, decide from the other dates, the language and the market shown; set dateUnclear to true if that does not settle it, or if the year is not shown.";
 
     private async Task<ScanOutcome> ScanInvestmentImageAsync(
         string base64Image,
@@ -321,7 +328,7 @@ Rules:
                 new AiGenerationOptions(
                     Feature: "investment-ocr",
                     Temperature: 0,
-                    MaxOutputTokens: 800,
+                    MaxOutputTokens: 1000,
                     SystemInstruction: InvestmentScanSystemInstruction,
                     OutputJsonSchema: AiResponseSchemas.InvestmentActivityScan,
                     ThinkingLevel: "low",
@@ -343,7 +350,8 @@ Rules:
         {
             if (!root.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.Number)
                 return null;
-            var value = property.GetDecimal();
+            // A misread run of digits can be a number no amount can hold; that is unreadable, not a crash.
+            if (!property.TryGetDecimal(out var value) || value > FinancialConstants.MaxInvestmentAmount) return null;
             return positive ? value > 0 ? value : null : value >= 0 ? value : null;
         }
 
@@ -368,11 +376,21 @@ Rules:
             confidenceProperty.ValueKind == JsonValueKind.Number
                 ? Math.Clamp(confidenceProperty.GetDouble(), 0, 1)
                 : 0.5;
-        var units = ReadNonNegative("units", positive: true);
-        var unitPrice = ReadNonNegative("unitPrice", positive: true);
-        var cashAmount = ReadNonNegative("cashAmount", positive: true);
-        var fees = ReadNonNegative("fees");
-        var taxes = ReadNonNegative("taxes");
+        string? ReadLabel(string name, int length)
+        {
+            var value = ReadString(name)?.Trim();
+            return string.IsNullOrEmpty(value) ? null : value[..Math.Min(value.Length, length)];
+        }
+
+        var (figures, figureChecks) = InvestmentScanReview.Reconcile(type, new InvestmentScanFigures(
+            ReadNonNegative("units", positive: true),
+            ReadNonNegative("unitPrice", positive: true),
+            ReadNonNegative("cashAmount", positive: true),
+            ReadNonNegative("fees"),
+            ReadNonNegative("taxes"),
+            ReadNonNegative("netAmount", positive: true)));
+        var symbol = ReadLabel("symbol", 32);
+        var checks = figureChecks.ToList();
         var currency = ReadString("currency")?.Trim().ToUpperInvariant();
         var toCurrency = ReadString("toCurrency")?.Trim().ToUpperInvariant();
         var toAmount = ReadNonNegative("toAmount", positive: true);
@@ -381,28 +399,43 @@ Rules:
         // land in the dropdown as an option that does not exist and cannot be saved.
         if (!CurrencyCatalog.Contains(currency)) currency = null;
         if (!CurrencyCatalog.Contains(toCurrency)) toCurrency = null;
-        if (type == "FeeTax")
+        var belongsToInvestment = type is not ("Deposit" or "Withdrawal" or "Conversion");
+        if (belongsToInvestment)
         {
-            var charge = (fees ?? 0) + (taxes ?? 0);
-            if (cashAmount is null && charge > 0) cashAmount = charge;
-            fees = null;
-            taxes = null;
+            // The printed code is firmer evidence than the model's choice from the list.
+            instrumentId = InvestmentScanReview.MatchSymbol(symbol, currency,
+                instruments.Select(value => (value.id, value.symbol, value.currency)).ToList()) ?? instrumentId;
+            var tradedIn = instruments.FirstOrDefault(value => value.id == instrumentId)?.currency;
+            if (tradedIn is not null && currency is not null && tradedIn != currency)
+                checks.Add(InvestmentScanCheck.CurrencyDiffers);
         }
+        if (tradeDate is not null && root.TryGetProperty("dateUnclear", out var unclear) && unclear.ValueKind == JsonValueKind.True)
+            checks.Add(InvestmentScanCheck.DateUnclear);
+        var activityCount = root.TryGetProperty("activityCount", out var countProperty) &&
+            countProperty.ValueKind == JsonValueKind.Number
+                ? (int)Math.Clamp(countProperty.GetDouble(), 1, 999)
+                : 1;
+        if (activityCount > 1) checks.Add(InvestmentScanCheck.SeveralActivities);
 
         var result = new InvestmentActivityScanResult(
             type,
             accountId,
             instrumentId,
             tradeDate,
-            units,
-            unitPrice,
-            cashAmount,
-            fees,
-            taxes,
+            figures.Units,
+            figures.UnitPrice,
+            figures.Gross,
+            figures.Fees,
+            figures.Taxes,
             currency,
             toCurrency,
             toAmount,
-            confidence);
+            confidence,
+            symbol,
+            ReadLabel("instrumentName", 200),
+            ReadLabel("accountName", 120),
+            activityCount,
+            checks);
         if (result.Type is null && result.AccountId is null && result.InstrumentId is null &&
             result.TradeDate is null && result.Units is null && result.UnitPrice is null &&
             result.CashAmount is null && result.Fees is null && result.Taxes is null &&

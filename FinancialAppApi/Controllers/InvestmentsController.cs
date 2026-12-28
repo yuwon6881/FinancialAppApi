@@ -159,20 +159,39 @@ public sealed partial class InvestmentsController(
     }
 
     [HttpGet("instruments/search")]
+    [AllowPersonalApiToken(PersonalApiAccess.FindInvestment)]
     public async Task<ActionResult<InvestmentSearchResponse>> SearchInstruments([FromQuery] string q = "")
         => Ok(await marketDataService.SearchAsync(q, HttpContext.RequestAborted));
 
+    // A token may add an investment, because a first trade needs one to belong to. Editing, archiving
+    // and deleting saved investments stay with the owner.
     [HttpPost("instruments")]
+    [AllowPersonalApiToken(PersonalApiAccess.WriteInvestmentActivity)]
     public async Task<ActionResult<InvestmentInstrument>> CreateInstrument(InstrumentMutationDto dto)
     {
+        var agent = IsAgentRequest;
+        if (agent && (dto.Id.GetValueOrDefault() == Guid.Empty || dto.IsArchived))
+            return BadRequest(new { message = "Provide an investment id and leave isArchived unset. Reuse the id for retries." });
         var error = ValidateInstrument(dto);
         if (error is not null) return BadRequest(new { message = error });
         if (dto.Id is Guid requestedId)
         {
             var existing = await context.InvestmentInstruments.AsNoTracking()
                 .FirstOrDefaultAsync(value => value.Id == requestedId, HttpContext.RequestAborted);
-            if (existing is not null) return Ok(existing);
+            if (existing is not null)
+                return agent && !IsSameInvestment(existing, dto)
+                    ? Conflict(new { message = "This investment id is already in use." })
+                    : Ok(existing);
         }
+        if (agent && await FindSavedInvestmentAsync(dto) is { } saved)
+            return Conflict(new
+            {
+                code = "already_saved",
+                message = saved.IsArchived
+                    ? $"{saved.Symbol} is already saved but archived. The owner can restore it in the app before you record activity for it."
+                    : $"{saved.Symbol} is already saved. Record its activity with the id in existing.",
+                existing = saved
+            });
         var instrument = MapInstrument(dto);
         instrument.Id = dto.Id ?? Guid.NewGuid();
         instrument.AllocationOrder = (await context.InvestmentInstruments
@@ -279,7 +298,9 @@ public sealed record InvestmentTransactionMutationDto(
     DateTime? CreatedAt = null,
     // Only for a "Split": every SplitFrom units held became SplitTo units.
     decimal? SplitFrom = null,
-    decimal? SplitTo = null);
+    decimal? SplitTo = null,
+    // A token's own confirmation that this repeats recorded activity on purpose.
+    bool AllowDuplicate = false);
 
 public sealed record CashFlowMutationDto(
     Guid AccountId,
@@ -290,6 +311,7 @@ public sealed record CashFlowMutationDto(
     Guid? Id = null,
     string? ToCurrency = null,
     decimal? ToAmount = null,
-    DateTime? CreatedAt = null);
+    DateTime? CreatedAt = null,
+    bool AllowDuplicate = false);
 
 public sealed record DeletedTransactionsSnapshot(IReadOnlyList<InvestmentTransactionDto> Transactions);

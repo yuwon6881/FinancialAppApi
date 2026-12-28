@@ -29,6 +29,7 @@ public sealed class InvestmentAccountingService
         public decimal Realised;
         public decimal Dividends;
         public decimal Contributions;
+        public bool EverHeld;
     }
 
     // opening: positions carried from a stored month-end snapshot. Replaying only the
@@ -48,6 +49,8 @@ public sealed class InvestmentAccountingService
                 Realised = carried.RealisedNative,
                 Dividends = carried.DividendsNative,
                 Contributions = carried.NetContributionsNative,
+                // Only activity that already passed the full replay is carried, so it is not checked again.
+                EverHeld = true,
             };
         }
 
@@ -68,6 +71,7 @@ public sealed class InvestmentAccountingService
                     RequirePositive(transaction.Units, "Units must be greater than zero.");
                     var basis = ResolveGross(transaction) + feesAndTaxes;
                     position.Units += transaction.Units;
+                    position.EverHeld = true;
                     position.Basis += basis;
                     position.Contributions += basis;
                     break;
@@ -83,7 +87,8 @@ public sealed class InvestmentAccountingService
                 }
                 case "Dividend":
                 {
-                    if (position.Units <= 0)
+                    // Units sold between the ex-date and the payment date still earn the dividend.
+                    if (!position.EverHeld)
                         throw new InvestmentValidationException("A dividend cannot be recorded before any units are held.");
                     var net = (transaction.CashAmount ?? 0) - feesAndTaxes;
                     if (net < 0) throw new InvestmentValidationException("Dividend cash cannot be less than fees and taxes.");

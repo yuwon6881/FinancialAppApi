@@ -82,33 +82,35 @@ public partial class InvestmentsController
             return (null, splitError);
         if (dto.Fees > FinancialConstants.MaxInvestmentAmount || dto.Taxes > FinancialConstants.MaxInvestmentAmount)
             return (null, "Fees and taxes exceed the maximum allowed amount.");
-        decimal units = dto.Units ?? 0;
-        decimal? unitPrice = dto.UnitPrice;
-        decimal? cash = dto.CashAmount;
+        decimal units = AsStored(dto.Units) ?? 0;
+        decimal? unitPrice = AsStored(dto.UnitPrice);
+        decimal? cash = AsStored(dto.CashAmount);
         if (units > FinancialConstants.MaxInvestmentAmount
             || unitPrice > FinancialConstants.MaxInvestmentAmount
             || cash > FinancialConstants.MaxInvestmentAmount)
             return (null, "Trade values exceed the maximum allowed amount.");
         if (type is "Buy" or "Sell")
         {
-            var supplied = new[] { dto.Units is > 0, dto.UnitPrice is > 0, dto.CashAmount is > 0 }.Count(value => value);
+            var supplied = new[] { units > 0, unitPrice is > 0, cash is > 0 }.Count(value => value);
             if (supplied < 2) return (null, "Enter any two of units, unit price, and gross amount.");
-            if (units <= 0) units = cash!.Value / unitPrice!.Value;
-            else if (unitPrice is null or <= 0) unitPrice = cash!.Value / units;
+            if (units <= 0) units = AsStored(cash!.Value / unitPrice!.Value);
+            else if (unitPrice is null or <= 0) unitPrice = AsStored(cash!.Value / units);
             else if (cash is null or <= 0)
             {
                 if (units > decimal.MaxValue / unitPrice.Value)
                     return (null, "Trade values exceed the maximum allowed amount.");
-                cash = units * unitPrice.Value;
+                cash = AsStored(units * unitPrice.Value);
             }
             if (units > FinancialConstants.MaxInvestmentAmount
                 || unitPrice.Value > FinancialConstants.MaxInvestmentAmount
                 || cash.Value > FinancialConstants.MaxInvestmentAmount
                 || units > decimal.MaxValue / unitPrice.Value)
                 return (null, "Trade values exceed the maximum allowed amount.");
+            // Only a figure the caller gave can disagree; a worked-out one differs by storage rounding at most.
             var expected = units * unitPrice.Value;
-            if (Math.Abs(expected - cash.Value) > Math.Max(0.01m, cash.Value * 0.000001m))
-                return (null, "Units, unit price, and gross amount do not agree.");
+            if (supplied == 3 && Math.Abs(expected - cash.Value) > Math.Max(0.01m, cash.Value * 0.000001m))
+                return (null, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"Units × unit price comes to {expected:N2}, but the gross amount is {cash.Value:N2}. Check the figures and keep fees out of the gross amount. If the price is rounded, leave it out and it is worked out from the other two."));
         }
         if (type == "Dividend" && cash is not > 0)
             return (null, "Enter a positive gross dividend.");
@@ -135,13 +137,20 @@ public partial class InvestmentsController
         value.Units = units;
         value.UnitPrice = unitPrice;
         value.CashAmount = cash;
-        value.Fees = dto.Fees;
-        value.Taxes = dto.Taxes;
+        value.Fees = AsStored(dto.Fees);
+        value.Taxes = AsStored(dto.Taxes);
         value.SplitFrom = type == "Split" ? dto.SplitFrom : null;
         value.SplitTo = type == "Split" ? dto.SplitTo : null;
         value.UpdatedAt = DateTime.UtcNow;
         return (value, null);
     }
+
+    /// <summary>
+    /// A figure at the precision the columns keep. History is checked against these values, so an
+    /// unrounded one could pass here and leave a stored holding that no longer adds up.
+    /// </summary>
+    private static decimal AsStored(decimal value) => decimal.Round(value, 10, MidpointRounding.AwayFromZero);
+    private static decimal? AsStored(decimal? value) => value is { } figure ? AsStored(figure) : null;
 
     // Largest part of a split ratio. Real splits run to a few hundred to one; this only keeps a
     // typo from multiplying a holding past what units can store.

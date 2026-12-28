@@ -67,7 +67,14 @@ public record InvestmentActivityScanResult(
     string? Currency,
     string? ToCurrency,
     decimal? ToAmount,
-    double Confidence);
+    double Confidence,
+    // What the image calls the investment and the account, so the reviewer can choose or add the
+    // right one when neither is saved here yet.
+    string? Symbol = null,
+    string? InstrumentName = null,
+    string? AccountName = null,
+    int ActivityCount = 1,
+    IReadOnlyList<string>? Checks = null);
 
 public enum ReceiptScanProcessStatus
 {
@@ -164,7 +171,7 @@ public partial class ReceiptScanProcessor
 
         if (string.IsNullOrWhiteSpace(job.StorageObjectPath))
         {
-            await MarkFailed(job, "Receipt image was not available for processing.", cancellationToken);
+            await MarkFailed(job, "The image did not reach us. Please scan it again.", cancellationToken);
             return ReceiptScanProcessStatus.Processed;
         }
 
@@ -185,7 +192,7 @@ public partial class ReceiptScanProcessor
 
         if (imageData is not { Length: > 0 })
         {
-            await MarkFailed(job, "Receipt image was not available for processing.", cancellationToken);
+            await MarkFailed(job, "The image did not reach us. Please scan it again.", cancellationToken);
             return ReceiptScanProcessStatus.Processed;
         }
 
@@ -228,7 +235,9 @@ public partial class ReceiptScanProcessor
         catch (JsonException ex)
         {
             _logger.LogWarning(ex, "Receipt scan job {JobId} returned invalid JSON.", jobId);
-            await MarkFailed(job, "Could not read the receipt. Please try a clearer photo.", cancellationToken);
+            await MarkFailed(job, job.ScanType == "investment"
+                ? "Could not read this investment record. Please try a clearer image."
+                : "Could not read the receipt. Please try a clearer photo.", cancellationToken);
         }
         catch (Exception ex)
         {

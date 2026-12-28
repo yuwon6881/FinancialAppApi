@@ -60,6 +60,8 @@ public sealed class PersonalApiTokensTests(FinancialApiFactory factory)
         foreach (var route in spec.GetProperty("paths").EnumerateObject())
         {
             if (!route.Value.TryGetProperty("get", out _)) continue;
+            // A lookup spends shared market-data quota, so it needs the permission to add what it finds.
+            if (route.Name == "/api/investments/instruments/search") continue;
             var pathValue = route.Name.Replace("{id}", route.Name.StartsWith("/api/investments/", StringComparison.Ordinal)
                 ? instrumentId.ToString() : Guid.Empty.ToString());
             using var result = await readOnly.GetAsync(pathValue);

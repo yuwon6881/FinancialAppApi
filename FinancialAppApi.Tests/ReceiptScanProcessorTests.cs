@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services;
 using Microsoft.Extensions.Caching.Memory;
@@ -438,6 +439,98 @@ public class ReceiptScanProcessorTests
         Assert.Equal(instrumentId, instrument.GetProperty("id").GetGuid());
         Assert.Equal("VOO", instrument.GetProperty("symbol").GetString());
         Assert.Equal("Vanguard S&P 500 ETF", instrument.GetProperty("name").GetString());
+    }
+
+    // The fund is not saved yet, the total was printed where the gross was expected, and a second
+    // order sits below the first. None of that may be guessed at or hidden from the reviewer.
+    [Fact]
+    public async Task ProcessAsync_InvestmentScanReportsWhatTheReviewerHasToSettle()
+    {
+        var result = await ScanInvestmentAsync("""
+            {"type":"Buy","accountId":null,"instrumentId":null,"tradeDate":"2026-01-02","units":10,"unitPrice":25.5,"cashAmount":258,"netAmount":null,"fees":null,"taxes":null,"currency":"USD","toCurrency":null,"toAmount":null,"symbol":"VT","instrumentName":"Vanguard Total World","accountName":"IBKR","dateUnclear":true,"activityCount":2,"confidence":0.9}
+            """);
+
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("instrumentId").ValueKind);
+        Assert.Equal("VT", result.GetProperty("symbol").GetString());
+        Assert.Equal("Vanguard Total World", result.GetProperty("instrumentName").GetString());
+        Assert.Equal("IBKR", result.GetProperty("accountName").GetString());
+        Assert.Equal(255m, result.GetProperty("cashAmount").GetDecimal());
+        Assert.Equal(3m, result.GetProperty("fees").GetDecimal());
+        Assert.Equal(2, result.GetProperty("activityCount").GetInt32());
+        Assert.Equal(["feesWorkedOut", "dateUnclear", "severalActivities"],
+            result.GetProperty("checks").EnumerateArray().Select(value => value.GetString()));
+    }
+
+    [Fact]
+    public async Task ProcessAsync_InvestmentScanMatchesThePrintedSymbolAndNoticesAnotherCurrency()
+    {
+        var result = await ScanInvestmentAsync("""
+            {"type":"Buy","accountId":null,"instrumentId":null,"tradeDate":"2026-01-02","units":1,"unitPrice":2000,"cashAmount":2000,"netAmount":2000,"fees":0,"taxes":0,"currency":"MYR","toCurrency":null,"toAmount":null,"symbol":"VOO.US","instrumentName":null,"accountName":null,"dateUnclear":false,"activityCount":1,"confidence":0.9}
+            """);
+
+        Assert.NotEqual(JsonValueKind.Null, result.GetProperty("instrumentId").ValueKind);
+        Assert.Equal(["currencyDiffers"], result.GetProperty("checks").EnumerateArray().Select(value => value.GetString()));
+    }
+
+    // 1e40 is a valid JSON number no amount can hold. It used to surface as an unexpected error.
+    [Fact]
+    public async Task ProcessAsync_InvestmentScanTreatsAnImpossibleNumberAsUnread()
+    {
+        var result = await ScanInvestmentAsync("""
+            {"type":"Dividend","accountId":null,"instrumentId":null,"tradeDate":"2026-01-02","units":1e40,"unitPrice":null,"cashAmount":12.5,"netAmount":null,"fees":null,"taxes":null,"currency":"USD","toCurrency":null,"toAmount":null,"symbol":"VOO","instrumentName":null,"accountName":null,"dateUnclear":false,"activityCount":1,"confidence":0.9}
+            """);
+
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("units").ValueKind);
+        Assert.Equal(12.5m, result.GetProperty("cashAmount").GetDecimal());
+    }
+
+    [Fact]
+    public async Task ProcessAsync_AnUnreadableInvestmentImageIsNotCalledAReceipt()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await RunInvestmentScanAsync(context, "not json");
+        var job = context.ReceiptScanJobs.Single();
+        Assert.Equal("failed", job.Status);
+        Assert.DoesNotContain("receipt", job.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<JsonElement> ScanInvestmentAsync(string modelJson)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await RunInvestmentScanAsync(context, modelJson);
+        var job = context.ReceiptScanJobs.Single();
+        Assert.True(job.Status == "completed", job.ErrorMessage);
+        return JsonDocument.Parse(job.ResultJson!).RootElement.Clone();
+    }
+
+    private static async Task RunInvestmentScanAsync(AppDbContext context, string modelJson)
+    {
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "alice", PasswordHash = "hash" });
+        context.InvestmentAccounts.Add(new InvestmentAccount { UserId = "test-user", Name = "Moomoo MY", BaseCurrency = "MYR" });
+        context.InvestmentInstruments.Add(new InvestmentInstrument
+        {
+            UserId = "test-user", Symbol = "VOO", Name = "Vanguard S&P 500 ETF", Type = "ETF", Currency = "USD",
+        });
+        var imageStore = new FakeReceiptImageStore();
+        imageStore.Objects.Add("receipts/scan-1.jpg", "investment-image"u8.ToArray());
+        context.ReceiptScanJobs.Add(new ReceiptScanJob
+        {
+            Id = "scan-1", UserId = "test-user", Username = "alice", Status = "queued", ScanType = "investment",
+            StorageObjectPath = "receipts/scan-1.jpg", MimeType = "image/jpeg",
+        });
+        await context.SaveChangesAsync();
+        var handler = new DelegateHandler((_, _) => Task.FromResult(SuccessResponse(modelJson)));
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var processor = new ReceiptScanProcessor(
+            new AiClient(
+                new HttpClient(handler),
+                TestHelpers.NewConfiguration(("OpenAiApiKey", "key"), ("OpenAiModel", "test-model")),
+                NullLogger<AiClient>.Instance),
+            context,
+            imageStore,
+            new TransactionCategoryService(context, cache),
+            NullLogger<ReceiptScanProcessor>.Instance);
+        Assert.Equal(ReceiptScanProcessStatus.Processed, await processor.ProcessAsync("scan-1"));
     }
 
     [Fact]

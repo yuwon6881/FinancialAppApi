@@ -14,8 +14,12 @@ public enum PersonalApiAccess
     SimulateForecast,
     // POST /api/personal-api/tools/{name}: run one allowlisted read-only Ask AI tool.
     RunTool,
-    // Add, correct, or delete investment activity; requires the token's CanAddInvestmentActivity grant.
-    WriteInvestmentActivity
+    // Add, correct, or delete investment activity, or add an investment for it to belong to; requires the
+    // token's CanAddInvestmentActivity grant.
+    WriteInvestmentActivity,
+    // Look an investment up before adding it. A read, but each lookup can spend shared market-data
+    // quota, so only a token that can act on the answer may ask.
+    FindInvestment
 }
 
 [AttributeUsage(AttributeTargets.Method)]
@@ -62,6 +66,7 @@ public sealed class AllowPersonalApiTokenAttribute(PersonalApiAccess access = Pe
             PersonalApiAccess.WriteInvestmentActivity => token.CanAddInvestmentActivity &&
                 (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method) ||
                  HttpMethods.IsDelete(http.Request.Method)),
+            PersonalApiAccess.FindInvestment => token.CanAddInvestmentActivity && HttpMethods.IsGet(http.Request.Method),
             _ => false
         };
         if (!allowed)
