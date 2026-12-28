@@ -583,6 +583,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<TransactionPersistenceService>();
         services.AddScoped<TransactionQueryService>();
         services.AddScoped<FinancialService>();
+        services.AddScoped<FinancialFreshnessService>();
         services.AddScoped<PushSubscriptionService>();
         services.Configure<MarketDataOptions>(configuration.GetSection("MarketData"));
         services.AddOptions<TwelveDataMarketDataOptions>()

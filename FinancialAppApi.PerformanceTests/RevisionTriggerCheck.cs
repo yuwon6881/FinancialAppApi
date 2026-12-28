@@ -46,6 +46,8 @@ internal static class RevisionTriggerCheck
             await batch.CommitAsync();
         }
         await ExpectAsync(connection, userId, seeded + 1, "One committed transaction must bump the revision exactly once.");
+        await ExpectTableAsync(connection, userId, "Transactions", seeded + 1, "Every table the transaction changed must carry its revision.");
+        await ExpectTableAsync(connection, userId, "LedgerAccounts", seeded + 1, "Every table the transaction changed must carry its revision.");
 
         await using (var rolledBack = await connection.BeginTransactionAsync())
         {
@@ -56,6 +58,8 @@ internal static class RevisionTriggerCheck
 
         await ExecuteAsync(connection, """UPDATE "FinancialSettings" SET "TargetStabilityFund" = "TargetStabilityFund" + 1 WHERE "UserId" = $1""", userId);
         await ExpectAsync(connection, userId, seeded + 2, "A shared setting change must bump the revision.");
+        await ExpectTableAsync(connection, userId, "FinancialSettings", seeded + 2, "The changed table must carry the new revision.");
+        await ExpectTableAsync(connection, userId, "Transactions", seeded + 1, "An untouched table must keep its own revision.");
 
         const string departingUser = "revision-departing";
         await using (var context = new AppDbContext(options))
@@ -75,6 +79,8 @@ internal static class RevisionTriggerCheck
         if (await RevisionAsync(connection, departingUser) is not null)
             throw new InvalidOperationException("Deleting an account left its revision behind.");
         await ExpectAsync(connection, userId, seeded + 2, "Another account's writes must not bump this revision.");
+
+        await FreshnessCheck.VerifyChangesAsync(migratedConnection, userId);
 
         await VaultDocumentCheck.VerifyAsync(options);
 
@@ -120,6 +126,18 @@ internal static class RevisionTriggerCheck
         var actual = await RevisionAsync(connection, userId);
         if (actual != expected)
             throw new InvalidOperationException($"{failure} Expected revision {expected}, found {actual?.ToString() ?? "none"}.");
+    }
+
+    private static async Task ExpectTableAsync(
+        NpgsqlConnection connection, string userId, string table, long expected, string failure)
+    {
+        await using var command = new NpgsqlCommand(
+            """SELECT "Revision" FROM "FinancialDataTableRevisions" WHERE "UserId" = $1 AND "TableName" = $2""", connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = userId });
+        command.Parameters.Add(new NpgsqlParameter { Value = table });
+        var actual = await command.ExecuteScalarAsync() as long?;
+        if (actual != expected)
+            throw new InvalidOperationException($"{failure} Expected {table} at {expected}, found {actual?.ToString() ?? "none"}.");
     }
 
     private static async Task<long?> RevisionAsync(NpgsqlConnection connection, string userId)

@@ -69,10 +69,13 @@ public class TransactionCategoryService
         _financialClock = financialClock ?? FinancialClock.Utc;
     }
 
+    // Pass the table's last change where the caller knows it: a client keeps an answer that carries a
+    // revision until the table moves again, so a list this instance cached earlier will not do.
     public async Task<IReadOnlyList<TransactionCategory>> GetCategoriesAsync(
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? revision = null)
     {
-        var categories = await _cache.GetOrCreateAsync(CacheKey, async entry =>
+        var categories = await _cache.GetOrCreateAsync(revision is null ? CacheKey : $"{CacheKey}:{revision}", async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = CacheTtl;
             return await _context.TransactionCategories

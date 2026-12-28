@@ -15,6 +15,22 @@ public sealed class BootstrapRefreshIntegrationTests(FinancialApiFactory factory
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/bootstrap/refresh")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/bootstrap/refresh?slices=core,core")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/bootstrap/refresh?slices=unknown")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/bootstrap/refresh?slices=core&since=1&force=unknown")).StatusCode);
+    }
+
+    // The in-memory database keeps no revisions, like a server from before they existed.
+    [Fact]
+    public async Task RefreshReturnsEverySliceAskedForWhenItHasNothingToCompare()
+    {
+        var client = await CreateSignedInClientAsync();
+
+        var payload = await client.GetFromJsonAsync<JsonElement>(
+            "/api/bootstrap/refresh?month=Jul&year=2026&slices=categories,wishlist&since=5.20260710.0.abcd1234.Jul2026&force=wishlist");
+
+        Assert.True(payload.TryGetProperty("categories", out _));
+        Assert.True(payload.TryGetProperty("wishlist", out _));
+        Assert.False(payload.TryGetProperty("changed", out _));
+        Assert.False(payload.TryGetProperty("freshness", out _));
     }
 
     [Fact]

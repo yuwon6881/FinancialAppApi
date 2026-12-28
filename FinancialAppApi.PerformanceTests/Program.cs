@@ -44,6 +44,7 @@ await using (var setup = new AppDbContext(optionsBuilder.Options))
         await PerformanceSeed.SeedAsync(setup, selectedProfile);
     }
 }
+await FreshnessCheck.VerifyTablesAsync(connectionString, PerformanceSeed.UserId(profiles[0]));
 
 var sequentialIterations = isCiProfile ? 1 : 3;
 var concurrentIterations = isCiProfile ? 0 : 10;
@@ -197,6 +198,8 @@ public sealed class CountingCommandInterceptor : DbCommandInterceptor
 
 public static class PerformanceSeed
 {
+    public const int CycleDay = 28;
+
     public static int TransactionCount(PerformanceProfile profile) => profile switch
     {
         PerformanceProfile.CiSmall => 100,
@@ -240,7 +243,7 @@ public static async Task SeedAsync(AppDbContext context, PerformanceProfile prof
             GrowthAlloc = .25m,
             StabilityAlloc = .15m,
             RewardsAlloc = .1m,
-            CycleDay = 28,
+            CycleDay = CycleDay,
             HideSensitive = false,
             Currency = "USD",
             CategoryLimitAlertsEnabled = false,
@@ -366,7 +369,7 @@ public static async Task SeedAsync(AppDbContext context, PerformanceProfile prof
             TradeDate = new DateOnly(2026, 7, 10),
             Units = 2,
             UnitPrice = 100,
-            CashAmount = -200,
+            CashAmount = 200,
         });
         context.InvestmentCashFlows.Add(new InvestmentCashFlow
         {

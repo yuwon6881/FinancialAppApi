@@ -54,6 +54,7 @@ public class BootstrapController : ControllerBase
     private readonly DocumentRetentionService _documentRetentionService;
     private readonly Services.Accounts.LedgerAccountService? _accountService;
     private readonly AiClient? _aiClient;
+    private readonly FinancialFreshnessService? _freshnessService;
 
     public BootstrapController(
         FinancialService financialService,
@@ -68,7 +69,8 @@ public class BootstrapController : ControllerBase
         DocumentVaultService documentVaultService,
         DocumentRetentionService documentRetentionService,
         Services.Accounts.LedgerAccountService? accountService = null,
-        AiClient? aiClient = null)
+        AiClient? aiClient = null,
+        FinancialFreshnessService? freshnessService = null)
     {
         _savingsGoalService = savingsGoalService;
         _loanService = loanService;
@@ -83,6 +85,7 @@ public class BootstrapController : ControllerBase
         _documentRetentionService = documentRetentionService;
         _accountService = accountService;
         _aiClient = aiClient;
+        _freshnessService = freshnessService;
     }
 
     // GET: api/bootstrap?month=Jul&year=2026
@@ -97,6 +100,7 @@ public class BootstrapController : ControllerBase
             return BadRequest(new { message = "Month must be a valid three-letter abbreviation and include a year." });
 
         var cancellationToken = HttpContext.RequestAborted;
+        var freshness = await ReadFreshnessAsync(cancellationToken);
 
         // Resolve (and optionally persist) the active cycle once. Everything below is then
         // built for one explicit period, which is what removes the client-side waterfall.
@@ -139,7 +143,7 @@ public class BootstrapController : ControllerBase
         var recurringPayments = await RecurringPaymentsController.BuildRecurringPaymentDtosAsync(
             _recurringPaymentService, _payEarlyService, cancellationToken);
 
-        var categories = await _categoryService.GetCategoriesAsync(cancellationToken);
+        var categories = await _categoryService.GetCategoriesAsync(cancellationToken, freshness?.RevisionOf("TransactionCategories"));
         var wishlist = await _wishlistService.GetWishlistAsync(cancellationToken);
         var savingsGoals = await _savingsGoalService.GetGoalsAsync(cancellationToken);
         List<LoanDto>? loanDtos = null;
@@ -170,6 +174,7 @@ public class BootstrapController : ControllerBase
             walletBalance,
             accounts = accounts.Select(account => LedgerAccountsController.MapToDto(account, accountBalances, cardStatements)).ToList(),
             aiConfigured = _aiClient?.IsConfigured ?? false,
+            freshness = freshness?.ToToken(month, year),
         });
     }
 
@@ -178,19 +183,35 @@ public class BootstrapController : ControllerBase
     // This is intentionally a separate route and never persists the selected period. It is used
     // after a successful mutation, when the client already has an optimistic projection and only
     // needs the read models affected by that mutation.
+    //
+    // A client that sends back the `freshness` of the data it holds as `since` gets only the slices
+    // that changed after it, plus the ones named in `force` (parts it has never loaded, or parts its
+    // own save touched). A return to the app with nothing new then costs one small query.
     [HttpGet("refresh")]
     public async Task<ActionResult<BootstrapRefreshResponse>> Refresh(
         [FromQuery(Name = "month")] string? queryMonth = null,
         [FromQuery(Name = "year")] int? queryYear = null,
-        [FromQuery(Name = "slices")] string? slices = null)
+        [FromQuery(Name = "slices")] string? slices = null,
+        [FromQuery(Name = "since")] string? since = null,
+        [FromQuery(Name = "force")] string? force = null)
     {
         if (!IsValidPeriod(queryMonth, queryYear))
             return BadRequest(new { message = "Month must be a valid three-letter abbreviation and include a year." });
         if (!RefreshSliceNames.TryParseRequest(slices, out var requestedSlices, out var sliceError))
             return BadRequest(new { message = sliceError });
+        IReadOnlyList<string> forcedSlices = [];
+        if (!string.IsNullOrEmpty(force) && !RefreshSliceNames.TryParseRequest(force, out forcedSlices, out sliceError))
+            return BadRequest(new { message = sliceError });
 
         var requested = requestedSlices.ToHashSet(StringComparer.Ordinal);
         var cancellationToken = HttpContext.RequestAborted;
+        var freshness = await ReadFreshnessAsync(cancellationToken);
+        List<string>? changed = null;
+        if (since is not null && freshness is not null && queryMonth is not null && queryYear is not null)
+        {
+            changed = freshness.ChangedSince(since, queryMonth, queryYear.Value).Where(requested.Contains).ToList();
+            requested.IntersectWith([.. changed, .. forcedSlices]);
+        }
 
         // Resolve the period without loading the full financial snapshot unless core was asked
         // for. A categories/goals/loans-only refresh should not pay for transaction replay,
@@ -209,6 +230,11 @@ public class BootstrapController : ControllerBase
             month = snapshot.Cycle.ActiveMonth;
             year = snapshot.Cycle.ActiveYear;
         }
+        else if (changed is not null)
+        {
+            // Only an explicit, already validated period can be compared.
+            (month, year) = (queryMonth!, queryYear!.Value);
+        }
         else
         {
             (month, year) = await _financialService.ResolveActivePeriodAsync(
@@ -221,6 +247,8 @@ public class BootstrapController : ControllerBase
         {
             Month = month,
             Year = year,
+            Freshness = freshness?.ToToken(month, year),
+            Changed = changed,
         };
 
         // Core is deliberately composed from the same snapshot and mappers as full bootstrap so
@@ -252,7 +280,7 @@ public class BootstrapController : ControllerBase
         }
         if (requested.Contains(RefreshSliceNames.Categories))
         {
-            response.Categories = (await _categoryService.GetCategoriesAsync(cancellationToken))
+            response.Categories = (await _categoryService.GetCategoriesAsync(cancellationToken, freshness?.RevisionOf("TransactionCategories")))
                 .Select(TransactionCategoriesController.ToResponse)
                 .ToList();
         }
@@ -332,6 +360,9 @@ public class BootstrapController : ControllerBase
         return year.Value > 0 && FinancialConstants.MonthAbbreviations.Contains(month, StringComparer.Ordinal);
     }
 
+    private async Task<FinancialFreshness?> ReadFreshnessAsync(CancellationToken cancellationToken) =>
+        _freshnessService is null ? null : await _freshnessService.ReadAsync(cancellationToken);
+
     private static JsonElement ToWireJson(object value) =>
         JsonSerializer.SerializeToElement(value, WireJsonOptions);
 }
@@ -344,6 +375,10 @@ public sealed class BootstrapRefreshResponse
 {
     public string Month { get; init; } = string.Empty;
     public int Year { get; init; }
+    /// <summary>How recent this answer is. Sent back as <c>since</c> on the next refresh.</summary>
+    public string? Freshness { get; init; }
+    /// <summary>The slices that moved after <c>since</c>. Absent when there was nothing to compare with.</summary>
+    public IReadOnlyList<string>? Changed { get; init; }
     public JsonElement? Dashboard { get; set; }
     public JsonElement? Insights { get; set; }
     public List<TransactionDto>? Transactions { get; set; }
