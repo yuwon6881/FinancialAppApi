@@ -28,7 +28,9 @@ public sealed record AiGenerationOptions(
     string? SystemInstruction = null,
     object? OutputJsonSchema = null,
     string? ThinkingLevel = "low",
-    string ModelConfigurationKey = "OpenAiModel");
+    string ModelConfigurationKey = "OpenAiModel",
+    // How long one answer may take. Left out, it is the 30 seconds every feature has always had.
+    TimeSpan? Timeout = null);
 
 // Single point of contact with the AI provider. Feature services supply a schema and a small,
 // explicit compute budget; transport, retries, usage telemetry and provider parsing stay here.
@@ -37,6 +39,7 @@ public partial class AiClient
     private const string DefaultPrimaryModel = "gpt-5.4";
     private const string ResponsesEndpoint = "https://api.openai.com/v1/responses";
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(30);
 
     private readonly HttpClient _httpClient;
     private readonly IConfiguration _configuration;
@@ -69,13 +72,25 @@ public partial class AiClient
         activity?.SetTag("ai.model_key", options.ModelConfigurationKey);
         var requestBody = BuildRequestBody(parts, options, primaryModel);
 
+        // The HttpClient's own timeout is only a ceiling now: a long receipt needs longer than a
+        // chat reply, so each call sets its own limit and the old 30 seconds stays the default.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(options.Timeout ?? DefaultRequestTimeout);
         try
         {
-            return await CallWithRetryAsync(primaryModel, requestBody, apiKey, options.Feature, cancellationToken);
+            return await CallWithRetryAsync(primaryModel, requestBody, apiKey, options.Feature, timeout.Token);
         }
         catch (AiProviderUnavailableException) when (!cancellationToken.IsCancellationRequested)
         {
             throw new AiClientException("AI service is temporarily unavailable. Please try again.");
+        }
+        catch (OperationCanceledException exception) when (
+            !cancellationToken.IsCancellationRequested && exception is not TaskCanceledException)
+        {
+            // Callers have always told a timeout apart by TaskCanceledException, which is what the
+            // HttpClient's own timeout threw. A limit that runs out while reading the body throws
+            // the plain kind, so it is given the familiar one.
+            throw new TaskCanceledException("AI request timed out.", exception);
         }
     }
 

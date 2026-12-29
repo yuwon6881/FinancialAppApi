@@ -16,6 +16,20 @@ public partial class ReceiptScanProcessor
     private const int MaxSplitItems = 80;
     private const int MaxSplitCharges = 20;
 
+    // Output budgets. Reasoning counts against the same cap as the answer, so a tight cap cut off a
+    // hard-to-read receipt partway and failed it with "try again". A split line costs about 40
+    // tokens, so 80 lines and 20 charges need room well past the old 2,500. A cap is only a ceiling:
+    // a short answer still costs only what it uses.
+    private const int ReceiptOutputTokens = 1_000;
+    private const int ReceiptSplitOutputTokens = 8_000;
+    private const int InvestmentOutputTokens = 2_000;
+
+    // A long itemised receipt takes longer to write out than the 30 seconds a chat reply gets. Every
+    // limit stays under the two-minute processing lease, so no second worker claims a job that is
+    // still being read.
+    private static readonly TimeSpan ReceiptReadTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ReceiptSplitReadTimeout = TimeSpan.FromSeconds(100);
+
     private const string ScanSystemInstruction = @"Extract one receipt or invoice for a personal finance app.
 Rules:
 - description: use the merchant/store name if visible; otherwise describe the purchase type
@@ -83,11 +97,12 @@ Rules:
                 new AiGenerationOptions(
                     Feature: "receipt-ocr",
                     Temperature: 0,
-                    MaxOutputTokens: 260,
+                    MaxOutputTokens: ReceiptOutputTokens,
                     SystemInstruction: ScanSystemInstruction,
                     OutputJsonSchema: AiResponseSchemas.Receipt(categories),
                     ThinkingLevel: "low",
-                    ModelConfigurationKey: "OpenAiModels:ReceiptOcr"),
+                    ModelConfigurationKey: "OpenAiModels:ReceiptOcr",
+                    Timeout: ReceiptReadTimeout),
                 cancellationToken);
         }
         catch (AiClientException ex)
@@ -154,11 +169,12 @@ Rules:
                 new AiGenerationOptions(
                     Feature: "receipt-split-ocr",
                     Temperature: 0,
-                    MaxOutputTokens: 2500,
+                    MaxOutputTokens: ReceiptSplitOutputTokens,
                     SystemInstruction: ReceiptSplitScanSystemInstruction,
                     OutputJsonSchema: AiResponseSchemas.ReceiptSplit(categories),
                     ThinkingLevel: "low",
-                    ModelConfigurationKey: "OpenAiModels:ReceiptOcr"),
+                    ModelConfigurationKey: "OpenAiModels:ReceiptOcr",
+                    Timeout: ReceiptSplitReadTimeout),
                 cancellationToken);
         }
         catch (AiClientException ex)
@@ -328,11 +344,12 @@ Rules:
                 new AiGenerationOptions(
                     Feature: "investment-ocr",
                     Temperature: 0,
-                    MaxOutputTokens: 1000,
+                    MaxOutputTokens: InvestmentOutputTokens,
                     SystemInstruction: InvestmentScanSystemInstruction,
                     OutputJsonSchema: AiResponseSchemas.InvestmentActivityScan,
                     ThinkingLevel: "low",
-                    ModelConfigurationKey: "OpenAiModels:ReceiptOcr"),
+                    ModelConfigurationKey: "OpenAiModels:ReceiptOcr",
+                    Timeout: ReceiptReadTimeout),
                 cancellationToken);
         }
         catch (AiClientException ex)

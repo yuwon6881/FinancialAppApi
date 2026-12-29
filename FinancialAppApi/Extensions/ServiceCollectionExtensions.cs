@@ -251,7 +251,8 @@ public static class ServiceCollectionExtensions
             };
         });
 
-        services.AddHttpClient<AiClient>(client => client.Timeout = TimeSpan.FromSeconds(30));
+        // A ceiling only: AiClient gives each call its own limit, 30 seconds unless the feature asks.
+        services.AddHttpClient<AiClient>(client => client.Timeout = TimeSpan.FromMinutes(3));
         services.AddHttpClient<ReceiptScanTaskDispatcher>(client => client.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient(GcsReceiptImageStore.HttpClientName, client =>
         {

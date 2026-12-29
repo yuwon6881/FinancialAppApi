@@ -64,7 +64,8 @@ public class VaultAmountExtractor
                 new AiGenerationOptions(
                     Feature: "vault-amount-extraction",
                     Temperature: 0,
-                    MaxOutputTokens: 120,
+                    // Reasoning shares this cap with the answer; 120 left a hard document no room to reply.
+                    MaxOutputTokens: 600,
                     SystemInstruction: "Extract only evidence visible in the supplied document. Never calculate or invent a total. Amount must be non-negative. Use MYR only when RM or MYR is shown or the document clearly establishes Malaysian ringgit. The result is a suggestion that a person will review.",
                     OutputJsonSchema: AmountSchema,
                     ThinkingLevel: "low",
