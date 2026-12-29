@@ -13,7 +13,8 @@ public partial class LoanRepaymentService
         string? accountId,
         string? clientKey,
         DateTime? postedAt = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        StabilityReloadAnswer? reload = null)
     {
         lenderQuoteAmount = Math.Round(lenderQuoteAmount, 2, MidpointRounding.AwayFromZero);
         if (lenderQuoteAmount < 0.01m)
@@ -28,7 +29,7 @@ public partial class LoanRepaymentService
         await using var paymentLease = await AcquireLoanPaymentLockAsync(loanId, cancellationToken);
 
         var outcome = await InTransactionAsync(
-            () => FullSettlementCoreAsync(loanId, lenderQuoteAmount, accountId, clientKey, postedAt, cancellationToken),
+            () => FullSettlementCoreAsync(loanId, lenderQuoteAmount, accountId, clientKey, postedAt, reload, cancellationToken),
             cancellationToken);
         if (outcome.Status != LoanRepaymentStatus.Success) return outcome;
         return outcome with { LoanView = await _loanService.GetLoanAsync(loanId, cancellationToken) };
@@ -40,6 +41,7 @@ public partial class LoanRepaymentService
         string? accountId,
         string? clientKey,
         DateTime? postedAt,
+        StabilityReloadAnswer? reload,
         CancellationToken cancellationToken)
     {
         var loan = await _context.Loans.FirstOrDefaultAsync(l => l.Id == loanId, cancellationToken);
@@ -136,7 +138,9 @@ public partial class LoanRepaymentService
             payment.Id,
             null,
             dateStr,
+            StabilityReloadIntent: reload?.Intent,
             AccountId: requestedAccountId,
+            StabilityRepaymentCycles: reload?.RepaymentCycles,
             OccurrenceAuthorizedByLoan: true), cancellationToken);
 
         if (mutation.Status is not (TransactionMutationStatus.Created or TransactionMutationStatus.Existing))

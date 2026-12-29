@@ -107,11 +107,36 @@ public class AiDerivedInsightsTests
         };
 
         var json = System.Text.Json.JsonSerializer.Serialize(
-            AiAssistantService.BuildRecurringCostSummary(recurring));
+            AiAssistantService.BuildRecurringCostSummary(recurring, new DateOnly(2026, 7, 11)));
 
         // 12 (monthly) + 10*52/12 (weekly ~43.33) + 120/12 (annually = 10) = ~65.33
         Assert.Contains("\"activeCount\":3", json);
         Assert.Contains("65.33", json);
         Assert.DoesNotContain("OldPlan", json);
+    }
+
+    // The same cases as the app's buildRecurringYearProjection tests, so Ask AI and the Bill averages
+    // pop-up quote one yearly figure.
+    [Theory]
+    [InlineData("Monthly", null, "2026-12-31", 1200)]
+    [InlineData("Monthly", "2027-02-28", "2026-12-31", 300)]
+    [InlineData("Monthly", "2027-05-31", "2027-02-28", 400)] // two paid ahead
+    [InlineData("Monthly", "2027-02-28", "", 0)] // all paid ahead
+    [InlineData("Monthly", null, "2027-01-31", 1200)] // paying early never lowers a bill that runs on
+    [InlineData("Annually", null, "2027-01-31", 100)]
+    [InlineData("Monthly", "2026-12-30", "", 0)] // ended
+    public void BuildRecurringCostSummary_CountsTheYearAheadFromRealDueDates(
+        string frequency, string? endDate, string nextDueDate, double expected)
+    {
+        var row = new AiAssistantService.AiRecurringRow(
+            "1", "Bill", -100m, "Bills", "Essentials", "2026-01-31", endDate, 31, true, frequency, nextDueDate);
+
+        using var summary = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(
+            AiAssistantService.BuildRecurringCostSummary([row], new DateOnly(2026, 12, 31))));
+
+        Assert.Equal((decimal)expected, summary.RootElement.GetProperty("annualTotal").GetDecimal());
+        Assert.Equal(
+            Math.Round((decimal)expected / 12m, 2),
+            summary.RootElement.GetProperty("monthlyAverage").GetDecimal());
     }
 }

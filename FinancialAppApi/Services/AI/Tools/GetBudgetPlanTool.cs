@@ -14,10 +14,11 @@ public sealed class GetBudgetPlanTool : IAiTool
     private const string ReloadRule =
         "Money taken out of Stability and marked to be put back is one IOU. Every withdrawal adds its amount over " +
         "its chosen term (rounded up to the cent) to one fixed payment per cycle, starting the cycle after it left. " +
-        "All money into Stability counts as putting it back, including the ordinary salary share, oldest withdrawal " +
-        "first. A missed payment is not carried forward; it only leaves more owed. A paid-off withdrawal drops its " +
-        "share. Reaching the target clears everything owed. A withdrawal marked as not needing to be put back creates " +
-        "nothing to repay.";
+        "All money into Stability counts as putting it back, including the ordinary salary share and a balance " +
+        "correction upwards. It covers each withdrawal's share for the cycle first, then goes to the oldest " +
+        "withdrawal. A missed payment is not carried forward; it only leaves more owed. A paid-off withdrawal drops " +
+        "its share. Reaching the target clears everything owed. A withdrawal marked as not needing to be put back " +
+        "creates nothing to repay.";
 
     private readonly AppDbContext _context;
     private readonly StabilityRecoveryService _stability;
@@ -127,7 +128,7 @@ public sealed class GetBudgetPlanTool : IAiTool
                 })
                 .ToList(),
             upcoming = Upcoming(plan.Schedule, cycleDay, null),
-            upcomingAssumes = "Exactly the payment goes back each cycle, oldest withdrawal first, and nothing else is taken out or reaches the target. The salary share usually puts back more, so it often clears sooner."
+            upcomingAssumes = "Exactly the payment goes back each cycle, each withdrawal getting its own share, and nothing else is taken out. A payment that fills the fund to its target is the last one, because reaching the target clears the rest. The salary share usually puts back more, so it often clears sooner."
         };
     }
 
@@ -142,7 +143,11 @@ public sealed class GetBudgetPlanTool : IAiTool
                 .Append(new StabilityIouEntry("what-if", schedule.CycleKey, amount, amount, amount, null))
                 .ToList()
             : schedule.Entries.ToList();
-        var withExtra = StabilityIouPlanner.Compute(schedule.CycleKey, schedule.Plan.PutBackThisCycle, entries);
+        var withExtra = StabilityIouPlanner.Compute(
+            schedule.CycleKey,
+            schedule.Plan.PutBackThisCycle,
+            entries,
+            StabilityIouPlanner.RoomToTarget(schedule.Target, balanceAfter));
         return new
         {
             extraWithdrawal = amount,

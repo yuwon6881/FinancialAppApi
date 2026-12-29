@@ -278,6 +278,32 @@ public sealed class LoanRepaymentServiceTests
     }
 
     [Fact]
+    public async Task Repayments_KeepThePutBackAnswerWhenTheyComeOutOfTheStabilityFund()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var (loan, _, _) = await SeedLoanAsync(context);
+        context.LedgerAccounts.Add(new LedgerAccount
+        {
+            Id = "acc-fund", UserId = "test-user", Name = "Fund", Bucket = "Stability", Kind = "Bank"
+        });
+        await context.SaveChangesAsync();
+        var service = CreateService(context);
+
+        var advance = await service.AdvanceCyclesRepaymentAsync(
+            loan.Id, cycles: 2, accountId: "acc-fund", clientKey: "key-fund",
+            reload: new StabilityReloadAnswer("Required", 6));
+        var settled = await service.FullSettlementRepaymentAsync(
+            loan.Id, lenderQuoteAmount: 500m, accountId: "acc-fund", clientKey: "key-fund-full",
+            reload: new StabilityReloadAnswer("NotRequired", null));
+
+        Assert.Equal(LoanRepaymentStatus.Success, advance.Status);
+        Assert.All(advance.Transactions!, row => Assert.Equal(("Required", 6), (row.StabilityReloadIntent, row.StabilityRepaymentCycles)));
+        Assert.Equal(2, advance.Transactions!.Count);
+        Assert.Equal(LoanRepaymentStatus.Success, settled.Status);
+        Assert.Equal("NotRequired", Assert.Single(settled.Transactions!).StabilityReloadIntent);
+    }
+
+    [Fact]
     public async Task FullSettlementRepayment_ReplaysTheSameActionAfterALostResponse()
     {
         await using var context = TestHelpers.NewInMemoryContext();

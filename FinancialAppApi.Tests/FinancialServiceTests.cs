@@ -114,6 +114,25 @@ public class FinancialServiceTests
         Assert.Equal("2026-08", context.CategoryLimitAlertMilestones.Single().CycleKey);
     }
 
+    [Theory]
+    [InlineData("2026-07", "2026-08", "2026-08")]
+    [InlineData("2026-08", "2026-07", "2026-08")]
+    [InlineData("2026-12", "2027-01", "2027-01")]
+    [InlineData("2027-01", "2026-12", "2027-01")]
+    [InlineData(null, "2026-08", "2026-08")]
+    [InlineData("2026-08", null, null)]
+    public async Task UpdateSummarySeenAsync_ALateAcknowledgementNeverReopensAnEarlierCycle(
+        string? stored, string? delivered, string? expected)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1, LastSummaryCycleSeen = stored });
+        await context.SaveChangesAsync();
+
+        await NewService(context).UpdateSummarySeenAsync(delivered);
+
+        Assert.Equal(expected, context.FinancialSettings.Single().LastSummaryCycleSeen);
+    }
+
     private static CategorySpendingGuide Guide(string id, string category, string cycleKey, decimal limit) =>
         new() { Id = id, CategoryName = category, EffectiveFromCycleKey = cycleKey, LimitAmount = limit };
 

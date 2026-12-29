@@ -56,7 +56,8 @@ public sealed class RecurringOccurrenceSettlementService
         string? transactionId = null,
         DateTime? postedAt = null,
         string? accountId = null,
-        decimal? requestedAmount = null, bool confirmVariable = false)
+        decimal? requestedAmount = null, bool confirmVariable = false,
+        StabilityReloadAnswer? reload = null)
     {
         if (status is not (RecurringOccurrenceStatus.Paid or RecurringOccurrenceStatus.Discarded))
         {
@@ -251,7 +252,9 @@ public sealed class RecurringOccurrenceSettlementService
             payment.Id,
             null,
             occurrenceDate.ToString("yyyy-MM-dd"),
-            AccountId: status == RecurringOccurrenceStatus.Discarded ? null : accountId), cancellationToken);
+            StabilityReloadIntent: status == RecurringOccurrenceStatus.Discarded ? null : reload?.Intent,
+            AccountId: status == RecurringOccurrenceStatus.Discarded ? null : accountId,
+            StabilityRepaymentCycles: status == RecurringOccurrenceStatus.Discarded ? null : reload?.RepaymentCycles), cancellationToken);
 
         if (mutation.Status is not (TransactionMutationStatus.Created or TransactionMutationStatus.Existing))
         {

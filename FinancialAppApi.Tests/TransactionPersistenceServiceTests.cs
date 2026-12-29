@@ -1326,6 +1326,120 @@ public class TransactionPersistenceServiceTests
         Assert.Equal(1000m, splits.Sum(t => t.Amount));
     }
 
+    // The edit keeps the salary's posting time, which is before the withdrawal it now repays.
+    [Fact]
+    public async Task UpdateTransactionAsync_TopUpAddedAfterAWithdrawalLowersWhatIsOwed()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 10000m);
+        var seed = NewTransaction("seed", ledgerCategory: "Stability", amount: 5000m);
+        var salary = NewTransaction("salary", ledgerCategory: "Income", amount: 2000m);
+        var share = NewTransaction("salary-split-Stability", ledgerCategory: "Transfer:Income->Stability", amount: 300m);
+        var withdrawal = NewTransaction("withdrawal", ledgerCategory: "Transfer:Stability->Essentials", amount: 1000m);
+        withdrawal.StabilityReloadIntent = StabilityReloadIntent.Required;
+        seed.PostedAt = new DateTime(2026, 7, 9, 1, 0, 0, DateTimeKind.Utc);
+        salary.PostedAt = share.PostedAt = new DateTime(2026, 7, 9, 2, 0, 0, DateTimeKind.Utc);
+        withdrawal.PostedAt = new DateTime(2026, 7, 9, 3, 0, 0, DateTimeKind.Utc);
+        context.Transactions.AddRange(seed, salary, share, withdrawal);
+        await context.SaveChangesAsync();
+        var clock = ClockAt(2026, 7, 9);
+        var setting = context.FinancialSettings.Local.Single();
+        var fund = new Services.Stability.StabilityRecoveryService(context, new CycleBalanceService(context), clock);
+        Assert.Equal(1000m, (await fund.GetStabilityStateAsync(setting)).OutstandingObligation);
+
+        var result = await NewService(context, clock).UpdateTransactionAsync(
+            "salary",
+            NewRequest("salary", ledgerCategory: "Income", amount: 2000m, recoveryTopUp: 400m));
+
+        Assert.Equal(400m, result.Transaction!.StabilityRecoveryTopUpAmount);
+        var after = await fund.GetStabilityStateAsync(setting);
+        Assert.Equal(4700m, after.CurrentBalance);
+        Assert.Equal(600m, after.OutstandingObligation);
+    }
+
+    // The salary repaid 300 of the 1,000 where it was. Moved into this cycle it repays that 300 here
+    // instead, so 700 is still left for a top-up. Taking its share off the 700 again allowed only 400.
+    [Fact]
+    public async Task UpdateTransactionAsync_ASalaryMovedInFromAnEarlierCycleMayTopUpAllThatIsLeftOwed()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedFundWithSalary(context, salaryOn: new DateTime(2026, 6, 20), withdrawalOn: new DateTime(2026, 5, 10));
+        await context.SaveChangesAsync();
+        var clock = ClockAt(2026, 7, 9);
+
+        var result = await NewService(context, clock).UpdateTransactionAsync(
+            "salary", NewRequest("salary", ledgerCategory: "Income", amount: 2000m, recoveryTopUp: 700m));
+
+        Assert.Equal(700m, result.Transaction!.StabilityRecoveryTopUpAmount);
+        var after = await FundAsync(context, clock);
+        Assert.Equal((5000m, 0m), (after.CurrentBalance, after.OutstandingObligation));
+    }
+
+    // The ordinary share came in before the money went out, so it repaid none of it.
+    [Fact]
+    public async Task UpdateTransactionAsync_ATopUpMayCoverTheWholeOfALaterWithdrawal()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedFundWithSalary(context, salaryOn: new DateTime(2026, 7, 2), withdrawalOn: new DateTime(2026, 7, 5));
+        await context.SaveChangesAsync();
+        var clock = ClockAt(2026, 7, 9);
+
+        var result = await NewService(context, clock).UpdateTransactionAsync(
+            "salary", NewRequest("salary", ledgerCategory: "Income", amount: 2000m, recoveryTopUp: 1200m));
+
+        Assert.Equal(1000m, result.Transaction!.StabilityRecoveryTopUpAmount);
+        Assert.Equal(0m, (await FundAsync(context, clock)).OutstandingObligation);
+    }
+
+    // Money put in afterwards covered the rest, so nothing is owed any more. Renaming the salary must
+    // not take the top-up it was saved with back out of the fund.
+    [Fact]
+    public async Task UpdateTransactionAsync_ResavingASalaryKeepsItsTopUp()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedFundWithSalary(context, salaryOn: new DateTime(2026, 7, 2), withdrawalOn: new DateTime(2026, 6, 10));
+        context.Transactions.Local.Single(row => row.Id == "salary").StabilityRecoveryTopUpAmount = 250m;
+        context.Transactions.Local.Single(row => row.Id == "salary-split-Stability").Amount = 550m;
+        var later = NewTransaction("later", ledgerCategory: "Transfer:Growth->Stability", amount: 900m);
+        later.Date = later.PostedAt = new DateTime(2026, 7, 6, 0, 0, 0, DateTimeKind.Utc);
+        context.Transactions.Add(later);
+        await context.SaveChangesAsync();
+        var clock = ClockAt(2026, 7, 9);
+        var before = await FundAsync(context, clock);
+
+        var result = await NewService(context, clock).UpdateTransactionAsync(
+            "salary", NewRequest("salary", ledgerCategory: "Income", amount: 2000m, recoveryTopUp: 250m));
+
+        Assert.Equal(250m, result.Transaction!.StabilityRecoveryTopUpAmount);
+        var after = await FundAsync(context, clock);
+        Assert.Equal((before.CurrentBalance, 0m), (after.CurrentBalance, after.OutstandingObligation));
+    }
+
+    /// <summary>5,000 in the fund, 1,000 taken out, and a salary of 2,000 whose ordinary share is 300.</summary>
+    private static void SeedFundWithSalary(AppDbContext context, DateTime salaryOn, DateTime withdrawalOn)
+    {
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 10000m);
+        var rows = new[]
+        {
+            (NewTransaction("seed", ledgerCategory: "Stability", amount: 5000m), new DateTime(2026, 4, 1)),
+            (NewTransaction("salary", ledgerCategory: "Income", amount: 2000m), salaryOn),
+            (NewTransaction("salary-split-Stability", ledgerCategory: "Transfer:Income->Stability", amount: 300m), salaryOn),
+            (NewTransaction("withdrawal", ledgerCategory: "Transfer:Stability->Essentials", amount: 1000m), withdrawalOn),
+        };
+        foreach (var (row, on) in rows)
+        {
+            row.Date = row.PostedAt = DateTime.SpecifyKind(on, DateTimeKind.Utc);
+            row.StabilityReloadIntent = row.Id == "withdrawal" ? StabilityReloadIntent.Required : row.StabilityReloadIntent;
+            context.Transactions.Add(row);
+        }
+    }
+
+    private static Task<Services.Stability.StabilityState> FundAsync(AppDbContext context, FinancialClock clock) =>
+        new Services.Stability.StabilityRecoveryService(context, new CycleBalanceService(context), clock)
+            .GetStabilityStateAsync(context.FinancialSettings.Local.Single());
+
     [Fact]
     public async Task UpdateTransactionAsync_PreservesAnUnchangedHistoricalIncomeSplit()
     {

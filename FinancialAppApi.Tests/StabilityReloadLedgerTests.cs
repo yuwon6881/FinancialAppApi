@@ -80,15 +80,15 @@ public class StabilityReloadLedgerTests
     }
 
     [Fact]
-    public void Describe_AccountBalanceCorrectionMovesMoneyWithoutPutBackLifecycle()
+    public void Describe_AccountBalanceCorrectionPutsMoneyBackButIsNeverAWithdrawal()
     {
-        var movement = StabilityReloadLedger.Describe(
-            Transaction("balance-correction", "Stability", 125m, isAccountBalanceAdjustment: true));
+        var up = StabilityReloadLedger.Describe(
+            Transaction("balance-correction", "Stability", 125m, isAccountBalanceAdjustment: true))!.Value;
+        var down = StabilityReloadLedger.Describe(
+            Transaction("balance-correction", "Stability", -125m, isAccountBalanceAdjustment: true))!.Value;
 
-        Assert.NotNull(movement);
-        Assert.Equal(125m, movement.Value.Change);
-        Assert.Equal(0m, movement.Value.Repayment);
-        Assert.False(movement.Value.Marked);
+        Assert.Equal((125m, 125m, true, false), (up.Change, up.Repayment, up.Correction, up.Marked));
+        Assert.Equal((-125m, 0m, true, false), (down.Change, down.Repayment, down.Correction, down.Marked));
     }
 
     [Fact]

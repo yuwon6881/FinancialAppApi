@@ -102,9 +102,9 @@ public sealed class StabilityReloadStatusServiceTests
 
     // Seeding the replay from a cached cycle boundary must reach the same verdict as replaying from
     // the beginning of time. The drawdown here opens several cycles before the repayment that
-    // partly discharges it, so a seeded replay only agrees if the carried FIFO queue (STAB-10) is
+    // partly discharges it, so a seeded replay only agrees if the carried withdrawals (STAB-10) are
     // reconstructed correctly across the boundary -- if the identities were lost, "second" would
-    // absorb the repayment instead of "first".
+    // absorb what belongs to "first".
     [Fact]
     public async Task GetStatusMapAsync_SeededFromTheCycleCacheMatchesTheFullReplay()
     {
@@ -112,7 +112,8 @@ public sealed class StabilityReloadStatusServiceTests
         SeedSetting(context, target: 0m);
         Add(context, "first", new DateTime(2026, 2, 3), -100m, StabilityReloadIntent.Required);
         Add(context, "second", new DateTime(2026, 3, 9), -80m, StabilityReloadIntent.Required);
-        Add(context, "repayment", new DateTime(2026, 8, 4), 50m, StabilityReloadIntent.Unanswered,
+        // First's share for the cycle and nothing more: 100 over three cycles, to the cent above.
+        Add(context, "repayment", new DateTime(2026, 8, 4), 33.34m, StabilityReloadIntent.Unanswered,
             ledgerCategory: "Transfer:Growth->Stability");
         await context.SaveChangesAsync();
 
@@ -120,7 +121,7 @@ public sealed class StabilityReloadStatusServiceTests
 
         // Warm the per-cycle cache so the next call can seed from it rather than replay everything.
         // Asking only about "second" and the repayment starts the window in March, which leaves
-        // February's "first" outside it -- reachable only through the cached FIFO queue.
+        // February's "first" outside it -- reachable only through what the cache carried.
         await new CycleBalanceService(context).EnsureComputedThroughAsync(2026, 12, cycleDay: 1);
         var seeded = await new StabilityReloadStatusService(context).GetStatusMapAsync(
             CancellationToken.None,

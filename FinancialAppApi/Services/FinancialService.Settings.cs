@@ -137,13 +137,21 @@ public partial class FinancialService
 
     // Records which cycle the user has acknowledged an end-of-cycle summary for. Kept as a
     // tiny dedicated writer (like dark-mode/hide-sensitive) so acknowledging a summary never
-    // races or overwrites a full settings edit. A null/blank key clears the marker.
+    // races or overwrites a full settings edit. A null/blank key clears the marker. The marker only
+    // moves forward: a device that was offline can deliver last cycle's acknowledgement after this
+    // cycle's, and going back would show an already closed summary again.
     public async Task UpdateSummarySeenAsync(
         string? cycleKey,
         CancellationToken cancellationToken = default)
     {
         var setting = await GetOrCreateSettingAsync(cancellationToken);
-        setting.LastSummaryCycleSeen = string.IsNullOrWhiteSpace(cycleKey) ? null : cycleKey.Trim();
+        var seen = string.IsNullOrWhiteSpace(cycleKey) ? null : cycleKey.Trim();
+        if (seen != null && string.CompareOrdinal(setting.LastSummaryCycleSeen, seen) > 0)
+        {
+            return;
+        }
+
+        setting.LastSummaryCycleSeen = seen;
         await _context.SaveChangesAsync(cancellationToken);
     }
 

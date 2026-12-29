@@ -6,7 +6,7 @@ namespace FinancialAppApi.Services.Stability;
 
 /// <summary>
 /// Produces the per-withdrawal status used by Ledger rows. The status is derived from the same full
-/// FIFO replay as the dashboard, while plan revisions make target attainment durable across later
+/// replay as the dashboard, while plan revisions make target attainment durable across later
 /// target edits.
 /// </summary>
 public sealed class StabilityReloadStatusService
@@ -235,26 +235,17 @@ public sealed class StabilityReloadStatusService
                 cancellationToken);
         if (row is null) return null;
 
-        var obligations = StabilityReloadObligationCache.Deserialize(row.StabilityReloadObligations);
         // A positive aggregate without matching identities is a legacy/corrupt cache row. It can
         // still seed dashboard totals, but it cannot say which historical withdrawal remains open,
         // so per-row status must fall back to the authoritative full replay.
-        var obligationTotal = obligations?.Sum(obligation => obligation.RemainingAmount) ?? 0m;
-        if (obligationTotal != row.StabilityReloadOutstanding)
-        {
-            if (row.StabilityReloadOutstanding > 0m) return null;
-            obligations = null;
-        }
+        var opening = StabilityReloadObligationCache.OpeningState(
+            row.StabilityReloadOutstanding, row.StabilityReloadOldestDate, row.StabilityReloadObligations);
+        if (opening is { Outstanding: > 0m, Obligations: null }) return null;
 
         var range = CategoryAttributionService.GetCycleRange(year, monthIndex, cycleDay);
         return new ReplaySeed(
             TransactionDate.StartOfDate(DateOnly.FromDateTime(range.start)),
-            new ReloadState(
-                row.StabilityReloadOutstanding,
-                row.StabilityReloadOldestDate,
-                0m,
-                0m,
-                obligations),
+            opening,
             row.StabilityBalance);
     }
 

@@ -125,7 +125,7 @@
     },
     {
       "id": "overlapping-withdrawals-add-shares",
-      "why": "Each open withdrawal adds its own share to one payment; paying the oldest off drops its share.",
+      "why": "Each open withdrawal adds its own share to one payment and gets it back each cycle, so each finishes on its own term.",
       "input": {
         "currentCycleKey": "2026-06",
         "putBackThisCycle": 0,
@@ -155,8 +155,8 @@
         "isDeferred": false,
         "status": "due",
         "paymentNextCycle": 400,
-        "estimatedCyclesLeft": 5,
-        "estimatedClearCycleKey": "2026-10",
+        "estimatedCyclesLeft": 4,
+        "estimatedClearCycleKey": "2026-09",
         "shares": {
           "a": 200,
           "b": 200
@@ -174,16 +174,11 @@
           },
           {
             "cycleKey": "2026-08",
-            "payment": 200,
-            "owedAfter": 300
-          },
-          {
-            "cycleKey": "2026-09",
-            "payment": 200,
+            "payment": 400,
             "owedAfter": 100
           },
           {
-            "cycleKey": "2026-10",
+            "cycleKey": "2026-09",
             "payment": 100,
             "owedAfter": 0
           }
@@ -504,8 +499,8 @@
         "isDeferred": false,
         "status": "due",
         "paymentNextCycle": 400,
-        "estimatedCyclesLeft": 6,
-        "estimatedClearCycleKey": "2026-10",
+        "estimatedCyclesLeft": 5,
+        "estimatedClearCycleKey": "2026-09",
         "shares": {
           "a": 200,
           "b": 200
@@ -528,16 +523,11 @@
           },
           {
             "cycleKey": "2026-08",
-            "payment": 200,
-            "owedAfter": 400
-          },
-          {
-            "cycleKey": "2026-09",
-            "payment": 200,
+            "payment": 400,
             "owedAfter": 200
           },
           {
-            "cycleKey": "2026-10",
+            "cycleKey": "2026-09",
             "payment": 200,
             "owedAfter": 0
           }
@@ -630,6 +620,310 @@
           {
             "cycleKey": "2026-07",
             "payment": 100,
+            "owedAfter": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "target-ends-the-plan-early",
+      "why": "Reaching the target clears what is left, so a plan with 1200 owed and 500 of room ends with the payment that fills the fund instead of listing six.",
+      "input": {
+        "currentCycleKey": "2026-03",
+        "putBackThisCycle": 0,
+        "entries": [
+          {
+            "id": "a",
+            "originCycleKey": "2026-03",
+            "originalAmount": 1200,
+            "remainingAtStart": 1200,
+            "remaining": 1200,
+            "repaymentCycles": 6
+          }
+        ],
+        "roomToTarget": 500
+      },
+      "expected": {
+        "owed": 1200,
+        "paymentThisCycle": 0,
+        "dueThisCycle": 0,
+        "isDeferred": true,
+        "status": "deferred",
+        "paymentNextCycle": 200,
+        "estimatedCyclesLeft": 3,
+        "estimatedClearCycleKey": "2026-06",
+        "shares": {
+          "a": 200
+        },
+        "schedule": [
+          {
+            "cycleKey": "2026-04",
+            "payment": 200,
+            "owedAfter": 1000
+          },
+          {
+            "cycleKey": "2026-05",
+            "payment": 200,
+            "owedAfter": 800
+          },
+          {
+            "cycleKey": "2026-06",
+            "payment": 100,
+            "owedAfter": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "target-caps-this-cycle",
+      "why": "This cycle never asks for more than fills the fund: 50 is back, 100 fits, so the payment is 150 rather than the full 200 share.",
+      "input": {
+        "currentCycleKey": "2026-04",
+        "putBackThisCycle": 50,
+        "entries": [
+          {
+            "id": "a",
+            "originCycleKey": "2026-03",
+            "originalAmount": 1200,
+            "remainingAtStart": 1200,
+            "remaining": 1150,
+            "repaymentCycles": 6
+          }
+        ],
+        "roomToTarget": 100
+      },
+      "expected": {
+        "owed": 1150,
+        "paymentThisCycle": 150,
+        "dueThisCycle": 100,
+        "isDeferred": false,
+        "status": "due",
+        "paymentNextCycle": 0,
+        "estimatedCyclesLeft": 1,
+        "estimatedClearCycleKey": "2026-04",
+        "shares": {
+          "a": 200
+        },
+        "schedule": [
+          {
+            "cycleKey": "2026-04",
+            "payment": 100,
+            "owedAfter": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "target-clears-the-newer-withdrawal",
+      "why": "With two withdrawals open each gets its own share, and the target clears what is left of the newer one.",
+      "input": {
+        "currentCycleKey": "2026-05",
+        "putBackThisCycle": 0,
+        "entries": [
+          {
+            "id": "a",
+            "originCycleKey": "2026-04",
+            "originalAmount": 300,
+            "remainingAtStart": 300,
+            "remaining": 300,
+            "repaymentCycles": 3
+          },
+          {
+            "id": "b",
+            "originCycleKey": "2026-04",
+            "originalAmount": 600,
+            "remainingAtStart": 600,
+            "remaining": 600,
+            "repaymentCycles": 3
+          }
+        ],
+        "roomToTarget": 550
+      },
+      "expected": {
+        "owed": 900,
+        "paymentThisCycle": 300,
+        "dueThisCycle": 300,
+        "isDeferred": false,
+        "status": "due",
+        "paymentNextCycle": 250,
+        "estimatedCyclesLeft": 2,
+        "estimatedClearCycleKey": "2026-06",
+        "shares": {
+          "a": 100,
+          "b": 200
+        },
+        "schedule": [
+          {
+            "cycleKey": "2026-05",
+            "payment": 300,
+            "owedAfter": 600
+          },
+          {
+            "cycleKey": "2026-06",
+            "payment": 250,
+            "owedAfter": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "room-beyond-what-is-owed-changes-nothing",
+      "why": "A fund far below its target pays the withdrawal off in full, exactly as with no target.",
+      "input": {
+        "currentCycleKey": "2026-04",
+        "putBackThisCycle": 0,
+        "entries": [
+          {
+            "id": "a",
+            "originCycleKey": "2026-03",
+            "originalAmount": 300,
+            "remainingAtStart": 300,
+            "remaining": 300,
+            "repaymentCycles": 3
+          }
+        ],
+        "roomToTarget": 5000
+      },
+      "expected": {
+        "owed": 300,
+        "paymentThisCycle": 100,
+        "dueThisCycle": 100,
+        "isDeferred": false,
+        "status": "due",
+        "paymentNextCycle": 100,
+        "estimatedCyclesLeft": 3,
+        "estimatedClearCycleKey": "2026-06",
+        "shares": {
+          "a": 100
+        },
+        "schedule": [
+          {
+            "cycleKey": "2026-04",
+            "payment": 100,
+            "owedAfter": 200
+          },
+          {
+            "cycleKey": "2026-05",
+            "payment": 100,
+            "owedAfter": 100
+          },
+          {
+            "cycleKey": "2026-06",
+            "payment": 100,
+            "owedAfter": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "two-withdrawals-each-keep-their-own-plan",
+      "why": "300 and 600 over three cycles each are both back after three payments of 300, not four.",
+      "input": {
+        "currentCycleKey": "2026-08",
+        "putBackThisCycle": 0,
+        "entries": [
+          {
+            "id": "a",
+            "originCycleKey": "2026-07",
+            "originalAmount": 300,
+            "remainingAtStart": 300,
+            "remaining": 300,
+            "repaymentCycles": 3
+          },
+          {
+            "id": "b",
+            "originCycleKey": "2026-07",
+            "originalAmount": 600,
+            "remainingAtStart": 600,
+            "remaining": 600,
+            "repaymentCycles": 3
+          }
+        ]
+      },
+      "expected": {
+        "owed": 900,
+        "paymentThisCycle": 300,
+        "dueThisCycle": 300,
+        "isDeferred": false,
+        "status": "due",
+        "paymentNextCycle": 300,
+        "estimatedCyclesLeft": 3,
+        "estimatedClearCycleKey": "2026-10",
+        "shares": {
+          "a": 100,
+          "b": 200
+        },
+        "schedule": [
+          {
+            "cycleKey": "2026-08",
+            "payment": 300,
+            "owedAfter": 600
+          },
+          {
+            "cycleKey": "2026-09",
+            "payment": 300,
+            "owedAfter": 300
+          },
+          {
+            "cycleKey": "2026-10",
+            "payment": 300,
+            "owedAfter": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-share-already-in-is-not-asked-again",
+      "why": "What went back this cycle covered the older share, so the rest of the payment belongs to the newer one.",
+      "input": {
+        "currentCycleKey": "2026-08",
+        "putBackThisCycle": 150,
+        "entries": [
+          {
+            "id": "a",
+            "originCycleKey": "2026-07",
+            "originalAmount": 300,
+            "remainingAtStart": 300,
+            "remaining": 200,
+            "repaymentCycles": 3
+          },
+          {
+            "id": "b",
+            "originCycleKey": "2026-07",
+            "originalAmount": 600,
+            "remainingAtStart": 600,
+            "remaining": 550,
+            "repaymentCycles": 3
+          }
+        ]
+      },
+      "expected": {
+        "owed": 750,
+        "paymentThisCycle": 300,
+        "dueThisCycle": 150,
+        "isDeferred": false,
+        "status": "due",
+        "paymentNextCycle": 300,
+        "estimatedCyclesLeft": 3,
+        "estimatedClearCycleKey": "2026-10",
+        "shares": {
+          "a": 100,
+          "b": 200
+        },
+        "schedule": [
+          {
+            "cycleKey": "2026-08",
+            "payment": 150,
+            "owedAfter": 600
+          },
+          {
+            "cycleKey": "2026-09",
+            "payment": 300,
+            "owedAfter": 300
+          },
+          {
+            "cycleKey": "2026-10",
+            "payment": 300,
             "owedAfter": 0
           }
         ]

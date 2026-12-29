@@ -148,6 +148,64 @@ public sealed class RecurringSettlementAccountTests
         Assert.Equal("ledger_account_invalid", result.Code);
     }
 
+    [Theory]
+    [InlineData("Required", 6, "Required", 6)]
+    [InlineData("NotRequired", 6, "NotRequired", null)]
+    [InlineData(null, null, "Unanswered", null)]
+    public async Task BillPaidFromTheStabilityFund_KeepsItsPutBackAnswer(
+        string? intent, int? cycles, string storedIntent, int? storedCycles)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedAsync(context, billAccountId: "acc-fund");
+        await PayFromTheFundAsync(context);
+
+        var result = await CreateSettlement(context).SettleAsync(
+            "bill-1", DueDate, RecurringOccurrenceStatus.Paid, DueDate, clientKey: "settle", accountId: "acc-fund",
+            reload: new StabilityReloadAnswer(intent, cycles));
+
+        Assert.Equal(RecurringSettlementStatus.Success, result.Status);
+        Assert.Equal(storedIntent, result.Transaction!.StabilityReloadIntent);
+        Assert.Equal(storedCycles, result.Transaction.StabilityRepaymentCycles);
+    }
+
+    [Fact]
+    public async Task BillPaidFromTheStabilityFund_RefusesATermNoPlanCanHave()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedAsync(context, billAccountId: "acc-fund");
+        await PayFromTheFundAsync(context);
+
+        var result = await CreateSettlement(context).SettleAsync(
+            "bill-1", DueDate, RecurringOccurrenceStatus.Paid, DueDate, clientKey: "settle", accountId: "acc-fund",
+            reload: new StabilityReloadAnswer("Required", 25));
+
+        Assert.Equal(RecurringSettlementStatus.Invalid, result.Status);
+        Assert.Empty(context.Transactions);
+    }
+
+    [Fact]
+    public async Task SkippingABillPaidFromTheStabilityFund_LeavesNothingToPutBack()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedAsync(context, billAccountId: "acc-fund");
+        await PayFromTheFundAsync(context);
+
+        var result = await CreateSettlement(context).SettleAsync(
+            "bill-1", DueDate, RecurringOccurrenceStatus.Discarded, null, clientKey: "skip",
+            reload: new StabilityReloadAnswer("Required", 6));
+
+        Assert.Equal(RecurringSettlementStatus.Success, result.Status);
+        Assert.Null(result.Transaction!.StabilityRepaymentCycles);
+        Assert.Equal(0m, result.Transaction.Amount);
+    }
+
+    private static async Task PayFromTheFundAsync(AppDbContext context)
+    {
+        context.LedgerAccounts.Add(new LedgerAccount { Id = "acc-fund", UserId = "test-user", Name = "Fund", Bucket = "Stability", Kind = "Bank" });
+        (await context.RecurringPayments.SingleAsync()).LedgerCategory = "Stability";
+        await context.SaveChangesAsync();
+    }
+
     private static async Task<string?> OccurrenceAccountAsync(AppDbContext context) =>
         (await context.RecurringPaymentOccurrences.AsNoTracking()
             .FirstAsync(o => o.RecurringPaymentId == "bill-1" && o.OccurrenceDate == DueDate)).AccountId;

@@ -35,7 +35,10 @@ public sealed class StabilityIouParityTests
         var plan = StabilityIouPlanner.Compute(
             input.GetProperty("currentCycleKey").GetString()!,
             input.GetProperty("putBackThisCycle").GetDecimal(),
-            entries);
+            entries,
+            input.TryGetProperty("roomToTarget", out var room) && room.ValueKind != JsonValueKind.Null
+                ? room.GetDecimal()
+                : null);
         var expected = item.GetProperty("expected");
 
         Assert.Equal(expected.GetProperty("owed").GetDecimal(), plan.Owed);

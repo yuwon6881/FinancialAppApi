@@ -538,7 +538,7 @@
     },
     {
       "id": "same-day-carried-fifo-order",
-      "why": "The carried obligation list is already in authoritative posting order. Same-day withdrawals must not be re-sorted by transaction id at a cycle boundary, or the next reimbursement completes the wrong Ledger row and changes the reported open totals.",
+      "why": "The carried obligation list is already in authoritative posting order. Same-day withdrawals must not be re-sorted by transaction id at a cycle boundary, or what is left after each share is in goes to the wrong Ledger row.",
       "input": {
         "opening": {
           "outstanding": 180.0,
@@ -575,19 +575,19 @@
         "oldestOutstandingDate": "2026-08-08",
         "markedThisRun": 0.0,
         "repaidThisRun": 120.0,
-        "openMarkedTotal": 80.0,
-        "openRepaidTotal": 20.0,
+        "openMarkedTotal": 180.0,
+        "openRepaidTotal": 120.0,
         "obligations": [
           {
             "transactionId": "z-first",
             "originalAmount": 100.0,
-            "remainingAmount": 0.0,
+            "remainingAmount": 6.67,
             "date": "2026-08-08"
           },
           {
             "transactionId": "a-second",
             "originalAmount": 80.0,
-            "remainingAmount": 60.0,
+            "remainingAmount": 53.33,
             "date": "2026-08-08"
           }
         ]
@@ -687,6 +687,844 @@
             "originalAmount": 450.89,
             "remainingAmount": 0.0,
             "date": "2026-08-05"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ordinary-share-before-the-withdrawal-does-not-repay-it",
+      "why": "A salary share recorded before the withdrawal was not put back for it, so all of it is still owed.",
+      "input": {
+        "opening": {
+          "outstanding": 0.0,
+          "oldestOutstandingDate": null,
+          "obligations": []
+        },
+        "openingBalance": 1000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-salary",
+            "date": "2026-08-28",
+            "postedAt": "2026-08-28T08:00:00.000Z",
+            "change": 500.0,
+            "repayment": 500.0,
+            "marked": false,
+            "topUp": 0.0
+          },
+          {
+            "id": "tx-out",
+            "date": "2026-08-28",
+            "postedAt": "2026-08-28T09:00:00.000Z",
+            "change": -1000.0,
+            "repayment": 0.0,
+            "marked": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 1000.0,
+        "oldestOutstandingDate": "2026-08-28",
+        "markedThisRun": 1000.0,
+        "repaidThisRun": 0.0,
+        "openMarkedTotal": 1000.0,
+        "openRepaidTotal": 0.0,
+        "obligations": [
+          {
+            "transactionId": "tx-out",
+            "originalAmount": 1000.0,
+            "remainingAmount": 1000.0,
+            "date": "2026-08-28"
+          }
+        ]
+      }
+    },
+    {
+      "id": "top-up-added-to-an-earlier-salary-repays-a-later-withdrawal",
+      "why": "Editing a salary keeps its posting time, so a top-up chosen for a withdrawal recorded after it must still repay it. Only the top-up does, not the ordinary share.",
+      "input": {
+        "opening": {
+          "outstanding": 0.0,
+          "oldestOutstandingDate": null,
+          "obligations": []
+        },
+        "openingBalance": 1000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-salary",
+            "date": "2026-08-28",
+            "postedAt": "2026-08-28T08:00:00.000Z",
+            "change": 800.0,
+            "repayment": 800.0,
+            "marked": false,
+            "topUp": 300.0
+          },
+          {
+            "id": "tx-out",
+            "date": "2026-08-28",
+            "postedAt": "2026-08-28T09:00:00.000Z",
+            "change": -1000.0,
+            "repayment": 0.0,
+            "marked": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 700.0,
+        "oldestOutstandingDate": "2026-08-28",
+        "markedThisRun": 1000.0,
+        "repaidThisRun": 300.0,
+        "openMarkedTotal": 1000.0,
+        "openRepaidTotal": 300.0,
+        "obligations": [
+          {
+            "transactionId": "tx-out",
+            "originalAmount": 1000.0,
+            "remainingAmount": 700.0,
+            "date": "2026-08-28"
+          }
+        ]
+      }
+    },
+    {
+      "id": "top-up-that-reached-the-target-still-repays-a-later-withdrawal",
+      "why": "The salary and its top-up fill the fund before the withdrawal is recorded. Attainment settles what was owed then, and the top-up still counts against what left afterwards.",
+      "input": {
+        "opening": {
+          "outstanding": 0.0,
+          "oldestOutstandingDate": null,
+          "obligations": []
+        },
+        "openingBalance": 9000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-salary",
+            "date": "2026-08-28",
+            "postedAt": "2026-08-28T08:00:00.000Z",
+            "change": 1500.0,
+            "repayment": 1500.0,
+            "marked": false,
+            "topUp": 500.0
+          },
+          {
+            "id": "tx-out",
+            "date": "2026-08-28",
+            "postedAt": "2026-08-28T09:00:00.000Z",
+            "change": -3000.0,
+            "repayment": 0.0,
+            "marked": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 2500.0,
+        "oldestOutstandingDate": "2026-08-28",
+        "markedThisRun": 3000.0,
+        "repaidThisRun": 500.0,
+        "openMarkedTotal": 3000.0,
+        "openRepaidTotal": 500.0,
+        "obligations": [
+          {
+            "transactionId": "tx-out",
+            "originalAmount": 3000.0,
+            "remainingAmount": 2500.0,
+            "date": "2026-08-28"
+          }
+        ]
+      }
+    },
+    {
+      "id": "top-up-repays-older-money-first-then-the-rest-carries-on",
+      "why": "The ordinary share and part of the top-up finish the carried withdrawal; only what is left of the top-up reaches the later one, and it is never counted twice.",
+      "input": {
+        "opening": {
+          "outstanding": 100.0,
+          "oldestOutstandingDate": "2026-07-10",
+          "obligations": [
+            {
+              "transactionId": "tx-old",
+              "originalAmount": 500.0,
+              "remainingAmount": 100.0,
+              "date": "2026-07-10"
+            }
+          ]
+        },
+        "openingBalance": 1000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-salary",
+            "date": "2026-08-28",
+            "postedAt": "2026-08-28T08:00:00.000Z",
+            "change": 250.0,
+            "repayment": 250.0,
+            "marked": false,
+            "topUp": 200.0
+          },
+          {
+            "id": "tx-out",
+            "date": "2026-08-28",
+            "postedAt": "2026-08-28T09:00:00.000Z",
+            "change": -400.0,
+            "repayment": 0.0,
+            "marked": true
+          },
+          {
+            "id": "tx-second",
+            "date": "2026-08-30",
+            "postedAt": "2026-08-30T09:00:00.000Z",
+            "change": -100.0,
+            "repayment": 0.0,
+            "marked": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 350.0,
+        "oldestOutstandingDate": "2026-08-28",
+        "markedThisRun": 500.0,
+        "repaidThisRun": 250.0,
+        "openMarkedTotal": 500.0,
+        "openRepaidTotal": 150.0,
+        "obligations": [
+          {
+            "transactionId": "tx-old",
+            "originalAmount": 500.0,
+            "remainingAmount": 0.0,
+            "date": "2026-07-10"
+          },
+          {
+            "transactionId": "tx-out",
+            "originalAmount": 400.0,
+            "remainingAmount": 250.0,
+            "date": "2026-08-28"
+          },
+          {
+            "transactionId": "tx-second",
+            "originalAmount": 100.0,
+            "remainingAmount": 100.0,
+            "date": "2026-08-30"
+          }
+        ]
+      }
+    },
+    {
+      "id": "two-withdrawals-each-keep-their-own-plan",
+      "why": "Each open withdrawal gets its own share of the payment, so 300 and 600 over three cycles each are both a third back, instead of the older one taking all of it.",
+      "input": {
+        "opening": {
+          "outstanding": 900.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            },
+            {
+              "transactionId": "tx-roof",
+              "originalAmount": 600.0,
+              "remainingAmount": 600.0,
+              "date": "2026-08-02",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-back",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": 300.0,
+            "repayment": 300.0,
+            "marked": false
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 600.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 300.0,
+        "openMarkedTotal": 900.0,
+        "openRepaidTotal": 300.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 300.0,
+            "remainingAmount": 200.0,
+            "date": "2026-07-20"
+          },
+          {
+            "transactionId": "tx-roof",
+            "originalAmount": 600.0,
+            "remainingAmount": 400.0,
+            "date": "2026-08-02"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-short-payment-covers-the-oldest-share-first",
+      "why": "Less than the whole payment goes to the oldest share first, then to the next one.",
+      "input": {
+        "opening": {
+          "outstanding": 900.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            },
+            {
+              "transactionId": "tx-roof",
+              "originalAmount": 600.0,
+              "remainingAmount": 600.0,
+              "date": "2026-08-02",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-back",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": 150.0,
+            "repayment": 150.0,
+            "marked": false
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 750.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 150.0,
+        "openMarkedTotal": 900.0,
+        "openRepaidTotal": 150.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 300.0,
+            "remainingAmount": 200.0,
+            "date": "2026-07-20"
+          },
+          {
+            "transactionId": "tx-roof",
+            "originalAmount": 600.0,
+            "remainingAmount": 550.0,
+            "date": "2026-08-02"
+          }
+        ]
+      }
+    },
+    {
+      "id": "more-than-the-payment-goes-to-the-oldest",
+      "why": "Once every share for the cycle is in, anything extra shortens the oldest plan, whether it came in one go or two.",
+      "input": {
+        "opening": {
+          "outstanding": 900.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            },
+            {
+              "transactionId": "tx-roof",
+              "originalAmount": 600.0,
+              "remainingAmount": 600.0,
+              "date": "2026-08-02",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-back",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": 250.0,
+            "repayment": 250.0,
+            "marked": false
+          },
+          {
+            "id": "tx-more",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": 150.0,
+            "repayment": 150.0,
+            "marked": false
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 500.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 400.0,
+        "openMarkedTotal": 900.0,
+        "openRepaidTotal": 400.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 300.0,
+            "remainingAmount": 100.0,
+            "date": "2026-07-20"
+          },
+          {
+            "transactionId": "tx-roof",
+            "originalAmount": 600.0,
+            "remainingAmount": 400.0,
+            "date": "2026-08-02"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-withdrawal-from-this-cycle-waits-behind-the-shares",
+      "why": "A withdrawal taken this cycle asks for nothing yet, so it is only paid once the older ones have their share and are paid off.",
+      "input": {
+        "opening": {
+          "outstanding": 300.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-out",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": -200.0,
+            "repayment": 0.0,
+            "marked": true
+          },
+          {
+            "id": "tx-back",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": 350.0,
+            "repayment": 350.0,
+            "marked": false
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 150.0,
+        "oldestOutstandingDate": "2026-09-01",
+        "markedThisRun": 200.0,
+        "repaidThisRun": 350.0,
+        "openMarkedTotal": 200.0,
+        "openRepaidTotal": 50.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 300.0,
+            "remainingAmount": 0.0,
+            "date": "2026-07-20"
+          },
+          {
+            "transactionId": "tx-out",
+            "originalAmount": 200.0,
+            "remainingAmount": 150.0,
+            "date": "2026-09-01"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-correction-upwards-puts-money-back",
+      "why": "Raising the balance by a correction counts as putting money back, like any other money going in.",
+      "input": {
+        "opening": {
+          "outstanding": 0.0,
+          "oldestOutstandingDate": null,
+          "obligations": []
+        },
+        "openingBalance": 9000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-out",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": -3000.0,
+            "repayment": 0.0,
+            "marked": true
+          },
+          {
+            "id": "tx-fix",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": 900.0,
+            "repayment": 900.0,
+            "marked": false,
+            "correction": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 2100.0,
+        "oldestOutstandingDate": "2026-09-01",
+        "markedThisRun": 3000.0,
+        "repaidThisRun": 900.0,
+        "openMarkedTotal": 3000.0,
+        "openRepaidTotal": 900.0,
+        "corrections": 900.0,
+        "obligations": [
+          {
+            "transactionId": "tx-out",
+            "originalAmount": 3000.0,
+            "remainingAmount": 2100.0,
+            "date": "2026-09-01"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-mistyped-balance-put-right-leaves-nothing-behind",
+      "why": "A balance typed too high seems to reach the target and clear everything. Correcting it in the same cycle owes the money again as if the mistake had never been made.",
+      "input": {
+        "opening": {
+          "outstanding": 300.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-typo",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": 45000.0,
+            "repayment": 45000.0,
+            "marked": false,
+            "correction": true
+          },
+          {
+            "id": "tx-fix",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": -45000.0,
+            "repayment": 0.0,
+            "marked": false,
+            "correction": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 300.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 0.0,
+        "openMarkedTotal": 300.0,
+        "openRepaidTotal": 0.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 300.0,
+            "remainingAmount": 300.0,
+            "date": "2026-07-20"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-balance-typed-too-low-is-not-paid-back-by-its-fix",
+      "why": "A correction upwards that only undoes an earlier one downwards puts nothing back.",
+      "input": {
+        "opening": {
+          "outstanding": 300.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-typo",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": -4500.0,
+            "repayment": 0.0,
+            "marked": false,
+            "correction": true
+          },
+          {
+            "id": "tx-fix",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": 4500.0,
+            "repayment": 4500.0,
+            "marked": false,
+            "correction": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 300.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 0.0,
+        "openMarkedTotal": 300.0,
+        "openRepaidTotal": 0.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 300.0,
+            "remainingAmount": 300.0,
+            "date": "2026-07-20"
+          }
+        ]
+      }
+    },
+    {
+      "id": "moving-money-between-two-fund-accounts-changes-nothing",
+      "why": "Updating two accounts of the fund at once records one correction each way; only what is left after they cancel out counts.",
+      "input": {
+        "opening": {
+          "outstanding": 300.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-a",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": -500.0,
+            "repayment": 0.0,
+            "marked": false,
+            "correction": true
+          },
+          {
+            "id": "tx-b",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": 560.0,
+            "repayment": 560.0,
+            "marked": false,
+            "correction": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 240.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 60.0,
+        "openMarkedTotal": 300.0,
+        "openRepaidTotal": 60.0,
+        "corrections": 60.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 300.0,
+            "remainingAmount": 240.0,
+            "date": "2026-07-20"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-later-correction-downwards-owes-the-money-again",
+      "why": "What corrections put back in earlier cycles is owed again once a later one takes it off, but no more than they put back.",
+      "input": {
+        "opening": {
+          "outstanding": 500.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 1000.0,
+              "remainingAmount": 500.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 10
+            }
+          ],
+          "corrections": 200.0
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-fix",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": -350.0,
+            "repayment": 0.0,
+            "marked": false,
+            "correction": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 700.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 0.0,
+        "openMarkedTotal": 1000.0,
+        "openRepaidTotal": 300.0,
+        "corrections": -150.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 1000.0,
+            "remainingAmount": 700.0,
+            "date": "2026-07-20"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-correction-first-makes-up-for-earlier-drops",
+      "why": "While money is owed, a correction upwards first makes up for what earlier ones took off, so a balance that goes up and down puts nothing back.",
+      "input": {
+        "opening": {
+          "outstanding": 500.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 1000.0,
+              "remainingAmount": 500.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 10
+            }
+          ],
+          "corrections": -120.0
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-fix",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": 200.0,
+            "repayment": 200.0,
+            "marked": false,
+            "correction": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 420.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 80.0,
+        "openMarkedTotal": 1000.0,
+        "openRepaidTotal": 580.0,
+        "corrections": 80.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 1000.0,
+            "remainingAmount": 420.0,
+            "date": "2026-07-20"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-correction-downwards-alone-is-not-owed",
+      "why": "Money a correction takes off was never taken out, so nobody owes it.",
+      "input": {
+        "opening": {
+          "outstanding": 300.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-fix",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T08:00:00.000Z",
+            "change": -80.0,
+            "repayment": 0.0,
+            "marked": false,
+            "correction": true
+          }
+        ]
+      },
+      "expected": {
+        "outstanding": 300.0,
+        "oldestOutstandingDate": "2026-07-20",
+        "markedThisRun": 0.0,
+        "repaidThisRun": 0.0,
+        "openMarkedTotal": 300.0,
+        "openRepaidTotal": 0.0,
+        "corrections": -80.0,
+        "obligations": [
+          {
+            "transactionId": "tx-car",
+            "originalAmount": 300.0,
+            "remainingAmount": 300.0,
+            "date": "2026-07-20"
           }
         ]
       }

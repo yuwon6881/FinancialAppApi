@@ -74,7 +74,8 @@ public sealed class LoansController : ControllerBase
             dto.ClientKey,
             dto.PreviewFingerprint,
             dto.PostedAt,
-            HttpContext.RequestAborted);
+            HttpContext.RequestAborted,
+            new StabilityReloadAnswer(dto.StabilityReloadIntent, dto.StabilityRepaymentCycles));
 
         return result.Status switch
         {
@@ -111,7 +112,8 @@ public sealed class LoansController : ControllerBase
             dto.AccountId,
             dto.ClientKey,
             dto.PostedAt,
-            HttpContext.RequestAborted);
+            HttpContext.RequestAborted,
+            new StabilityReloadAnswer(dto.StabilityReloadIntent, dto.StabilityRepaymentCycles));
 
         return result.Status switch
         {
@@ -382,6 +384,8 @@ public sealed class AdvanceCyclesRepaymentDto
     public string? ClientKey { get; set; }
     public string? PreviewFingerprint { get; set; }
     public DateTime? PostedAt { get; set; }
+    public string? StabilityReloadIntent { get; set; }
+    public int? StabilityRepaymentCycles { get; set; }
 }
 
 public sealed class FullSettlementRepaymentDto
@@ -390,4 +394,6 @@ public sealed class FullSettlementRepaymentDto
     public string? AccountId { get; set; }
     public string? ClientKey { get; set; }
     public DateTime? PostedAt { get; set; }
+    public string? StabilityReloadIntent { get; set; }
+    public int? StabilityRepaymentCycles { get; set; }
 }

@@ -13,7 +13,9 @@ public partial class TransactionPersistenceService
         FinancialSetting? Setting,
         Stability.StabilityState? State,
         Stability.StabilityPlanSnapshot? Plan,
-        bool PreserveHistoricalRecovery = false);
+        bool PreserveHistoricalRecovery = false,
+        // The top-up the salary already holds in this cycle: money the fund has, not a new request.
+        decimal HeldTopUp = 0m);
 
     private static bool IsIncomeLedgerCategory(string? ledgerCategory) =>
         string.Equals(ledgerCategory, "Income", StringComparison.OrdinalIgnoreCase)
@@ -35,6 +37,7 @@ public partial class TransactionPersistenceService
         DateTime postedAt,
         string transactionId,
         bool preserveHistoricalRecovery,
+        decimal heldTopUp,
         CancellationToken cancellationToken)
     {
         if (!IsIncomeLedgerCategory(ledgerCategory)) return new IncomeSplitContext(null, null, null);
@@ -51,7 +54,7 @@ public partial class TransactionPersistenceService
         // The target is part of the plan too, so it comes from the same posting time as the shares
         // and the redirect rather than from the day the salary is dated.
         return new IncomeSplitContext(
-            setting, state with { Target = plan.TargetStabilityFund }, plan, preserveHistoricalRecovery);
+            setting, state with { Target = plan.TargetStabilityFund }, plan, preserveHistoricalRecovery, heldTopUp);
     }
 
     private static string ResolveIncomeSplitSpec(Transaction transaction, IncomeSplitContext context)
@@ -92,7 +95,7 @@ public partial class TransactionPersistenceService
                     stabilityOverflowRedirect: Stability.StabilityPlanRevisionService.RedirectAt(setting!, context.Plan),
                     requestedTopUp: requestedTopUp).ToSpecString();
             }
-            var maximumTopUp = MaximumRecoveryTopUp(transaction.Amount, setting!, state!, context.Plan);
+            var maximumTopUp = MaximumRecoveryTopUp(transaction, setting!, state!, context);
             var appliedTopUp = Math.Min(requestedTopUp, maximumTopUp);
             // New salaries always record the explicit answer, including zero. Leaving ordinary
             // salary as legacy-null lets a later allocation change reinterpret it as repayment.
@@ -130,7 +133,7 @@ public partial class TransactionPersistenceService
         var baselineStability = shares!.Stability;
         var proposedTopUp = transaction.StabilityRecoveryTopUpAmount
             ?? Math.Max(0m, transaction.Amount * (proposed.Stability - baselineStability));
-        var applied = Math.Min(proposedTopUp, MaximumRecoveryTopUp(transaction.Amount, setting, state, context.Plan));
+        var applied = Math.Min(proposedTopUp, MaximumRecoveryTopUp(transaction, setting, state, context));
         transaction.StabilityRecoveryTopUpAmount = applied;
         return Stability.IncomeSplitPlanner.Resolve(
             transaction.Amount,
@@ -145,26 +148,31 @@ public partial class TransactionPersistenceService
     }
 
     private static decimal MaximumRecoveryTopUp(
-        decimal incomeAmount,
+        Transaction salary,
         FinancialSetting setting,
         Stability.StabilityState state,
-        Stability.StabilityPlanSnapshot? plan = null)
+        IncomeSplitContext context)
     {
-        if (incomeAmount <= 0m) return 0m;
-        var shares = PlanShares(setting, plan);
-        var normalStability = incomeAmount * shares.Stability;
+        if (salary.Amount <= 0m) return 0m;
+        var shares = PlanShares(setting, context.Plan);
+        var normalStability = salary.Amount * shares.Stability;
         var targetRoomAfterNormal = state.Target > 0m
             ? Math.Max(0m, state.Target - state.CurrentBalance - normalStability)
             : decimal.MaxValue;
         var otherShare = shares.Essentials + shares.Growth + shares.Rewards;
-        // The salary's own Stability share already puts money back, so the top-up only covers what
-        // is still owed after it. Bucket rows are whole cents, so the share counts for no more than
-        // its whole cents here.
+        // Bucket rows are whole cents, so the share counts for no more than its whole cents here.
         var postedStability = Math.Floor(normalStability * 100m) / 100m;
-        var capacity = Math.Min(
-            Math.Max(0m, state.OutstandingObligation - postedStability),
-            Math.Min(targetRoomAfterNormal, incomeAmount * otherShare));
-        return Math.Floor(Math.Max(0m, capacity) * 100m) / 100m;
+        return Stability.StabilityReloadLedger.LargestTopUp(
+            state.Position,
+            new Stability.ReloadMovement(
+                TransactionDate.ToDateOnly(salary.Date),
+                postedStability,
+                postedStability,
+                Marked: false,
+                salary.Id,
+                DateTime.SpecifyKind(salary.PostedAt, DateTimeKind.Utc)),
+            ceiling: Math.Min(targetRoomAfterNormal, salary.Amount * otherShare),
+            held: context.HeldTopUp);
     }
 
     private static Stability.IncomeSplitSpec PlanShares(

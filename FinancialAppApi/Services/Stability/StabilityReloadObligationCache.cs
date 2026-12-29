@@ -4,15 +4,13 @@ using System.Text.Json.Serialization;
 namespace FinancialAppApi.Services.Stability;
 
 /// <summary>
-/// Serializes open obligations and unexpired schedules paid in full for the <c>CycleBalance</c> cache.
+/// Serializes what a cycle hands on to the next one for the <c>CycleBalance</c> cache: the open
+/// obligations, and the balance corrections made while they were owed.
 /// <para>
 /// The cached aggregate (outstanding plus oldest date) cannot say which drawdown a carried
 /// obligation came from, so a replay seeded from it alone falls back to one anonymous queue entry
 /// and can no longer tell a partly-repaid drawdown from one already put back in full. Carrying the
 /// identities is what lets every reported total count only what is still owed.
-/// </para>
-/// <para>
-/// Paid schedules can still offset other installments until their own term ends.
 /// </para>
 /// </summary>
 public static class StabilityReloadObligationCache
@@ -30,8 +28,15 @@ public static class StabilityReloadObligationCache
         string? Date,
         int? RepaymentCycles);
 
+    private sealed record CachedCarry(List<CachedObligation>? Obligations, decimal Corrections);
+
+    /// <summary>What a cached row says: null identities mean none are available.</summary>
+    public sealed record Carry(IReadOnlyList<ReloadObligation>? Obligations, decimal Corrections);
+
+    private static readonly Carry Nothing = new(null, 0m);
+
     /// <summary>Returns null when no withdrawal still owes money.</summary>
-    public static string? Serialize(IReadOnlyList<ReloadObligation>? obligations)
+    public static string? Serialize(IReadOnlyList<ReloadObligation>? obligations, decimal corrections = 0m)
     {
         var open = (obligations ?? [])
             .Where(obligation => obligation.RemainingAmount > 0m)
@@ -42,27 +47,27 @@ public static class StabilityReloadObligationCache
                 obligation.Date?.ToString("yyyy-MM-dd"),
                 obligation.RepaymentCycles))
             .ToList();
-        return open.Count == 0 ? null : JsonSerializer.Serialize(open, Options);
+        return open.Count == 0 ? null : JsonSerializer.Serialize(new CachedCarry(open, corrections), Options);
     }
 
     /// <summary>
-    /// Returns null for absent or unreadable cached state, which the caller must treat as "no
+    /// Has null obligations for absent or unreadable cached state, which the caller must treat as "no
     /// identities available" and fall back to the aggregate. Failing closed to null rather than to
     /// an empty list matters: an empty list would claim nothing is owed.
     /// </summary>
-    public static IReadOnlyList<ReloadObligation>? Deserialize(string? cached)
+    public static Carry Deserialize(string? cached)
     {
-        if (string.IsNullOrWhiteSpace(cached)) return null;
-        List<CachedObligation>? parsed;
+        if (string.IsNullOrWhiteSpace(cached)) return Nothing;
+        CachedCarry? carry;
         try
         {
-            parsed = JsonSerializer.Deserialize<List<CachedObligation>>(cached, Options);
+            carry = JsonSerializer.Deserialize<CachedCarry>(cached, Options);
         }
         catch (JsonException)
         {
-            return null;
+            return Nothing;
         }
-        if (parsed == null || parsed.Count == 0) return null;
+        if (carry?.Obligations is not { Count: > 0 } parsed) return Nothing;
 
         if (parsed.Any(obligation => string.IsNullOrEmpty(obligation.TransactionId)
                 || obligation.OriginalAmount < obligation.RemainingAmount
@@ -71,7 +76,7 @@ public static class StabilityReloadObligationCache
             || parsed.Select(obligation => obligation.TransactionId)
                 .Distinct(StringComparer.Ordinal).Count() != parsed.Count)
         {
-            return null;
+            return Nothing;
         }
 
         // Older rows also carried withdrawals already settled; they have nothing left to repay.
@@ -83,7 +88,7 @@ public static class StabilityReloadObligationCache
                 DateOnly.TryParse(obligation.Date, out var date) ? date : null,
                 obligation.RepaymentCycles))
             .ToList();
-        return open.Count == 0 ? null : open;
+        return open.Count == 0 ? Nothing : new Carry(open, carry.Corrections);
     }
 
     /// <summary>
@@ -95,7 +100,7 @@ public static class StabilityReloadObligationCache
         DateOnly? oldestDate,
         string? cachedObligations)
     {
-        var obligations = Deserialize(cachedObligations);
+        var (obligations, corrections) = Deserialize(cachedObligations);
         // The numeric column remains the authoritative cache contract. If an interrupted/manual
         // write left JSON that does not account for exactly that amount, discard the attribution
         // detail and replay the aggregate as one anonymous entry. Letting the detail win can create
@@ -103,7 +108,8 @@ public static class StabilityReloadObligationCache
         if (obligations is not null && obligations.Sum(item => item.RemainingAmount) != outstanding)
         {
             obligations = null;
+            corrections = 0m;
         }
-        return new ReloadState(outstanding, oldestDate, 0m, 0m, obligations);
+        return new ReloadState(outstanding, oldestDate, 0m, 0m, obligations, Corrections: corrections);
     }
 }

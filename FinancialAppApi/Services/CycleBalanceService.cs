@@ -200,15 +200,7 @@ public class CycleBalanceService
                     stabilityOpening,
                     StabilityPlanRevisionService.PointsForCycle(planRevisions, cycleStart, cycleEnd, _clock),
                     StabilityReloadLedger.DescribeAll(cycleTxs));
-                var carriedObligations = (reloaded.Obligations ?? [])
-                    .Where(obligation => StabilityRecoveryService.CarriesIntoNextCycle(obligation))
-                    .ToList();
-                reloadState = new ReloadState(
-                    reloaded.Outstanding,
-                    reloaded.OldestOutstandingDate,
-                    0m,
-                    0m,
-                    carriedObligations);
+                reloadState = StabilityReloadLedger.CarryForward(reloaded);
 
                 // One pass for all four buckets rather than four passes over the same slice, and the
                 // per-account placement of each leg is taken from the same pass.
@@ -234,7 +226,7 @@ public class CycleBalanceService
                     StabilityBalance = stability,
                     StabilityReloadOutstanding = reloaded.Outstanding,
                     StabilityReloadOldestDate = reloaded.OldestOutstandingDate,
-                    StabilityReloadObligations = StabilityReloadObligationCache.Serialize(carriedObligations),
+                    StabilityReloadObligations = StabilityReloadObligationCache.Serialize(reloadState.Obligations, reloadState.Corrections),
                     RewardsBalance = rewards,
                     AccountBalances = LedgerAccountBalanceCache.Serialize(accountBalances)
                 };

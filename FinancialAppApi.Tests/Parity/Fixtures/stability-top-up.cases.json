@@ -1,0 +1,315 @@
+{
+  "domain": "stability-top-up",
+  "version": 1,
+  "cases": [
+    {
+      "id": "covers-what-the-share-leaves-owed",
+      "why": "A new salary is the last thing recorded, so its own share comes off what is owed and the top-up covers the rest.",
+      "input": {
+        "opening": {
+          "outstanding": 1000.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 1000.0,
+              "remainingAmount": 1000.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 10
+            }
+          ]
+        },
+        "openingBalance": 4000.0,
+        "target": 10000.0,
+        "movements": [],
+        "salary": {
+          "id": "tx-salary",
+          "date": "2026-09-01",
+          "postedAt": "2026-09-01T08:00:00.000Z",
+          "share": 300.0
+        },
+        "ceiling": 1700.0,
+        "held": 0.0
+      },
+      "expected": {
+        "largestTopUp": 700.0
+      }
+    },
+    {
+      "id": "the-ceiling-holds",
+      "why": "Never more than the salary and the target leave room for.",
+      "input": {
+        "opening": {
+          "outstanding": 1000.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 1000.0,
+              "remainingAmount": 1000.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 10
+            }
+          ]
+        },
+        "openingBalance": 4000.0,
+        "target": 10000.0,
+        "movements": [],
+        "salary": {
+          "id": "tx-salary",
+          "date": "2026-09-01",
+          "postedAt": "2026-09-01T08:00:00.000Z",
+          "share": 300.0
+        },
+        "ceiling": 500.0,
+        "held": 0.0
+      },
+      "expected": {
+        "largestTopUp": 500.0
+      }
+    },
+    {
+      "id": "a-share-repays-nothing-taken-out-after-it",
+      "why": "A withdrawal recorded after the salary is untouched by its ordinary share, so the top-up has all of it to cover.",
+      "input": {
+        "opening": {
+          "outstanding": 0.0,
+          "oldestOutstandingDate": null,
+          "obligations": []
+        },
+        "openingBalance": 5000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-out",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": -1000.0,
+            "repayment": 0.0,
+            "marked": true
+          }
+        ],
+        "salary": {
+          "id": "tx-salary",
+          "date": "2026-09-01",
+          "postedAt": "2026-09-01T08:00:00.000Z",
+          "share": 300.0
+        },
+        "ceiling": 1700.0,
+        "held": 0.0
+      },
+      "expected": {
+        "largestTopUp": 1000.0
+      }
+    },
+    {
+      "id": "a-saved-top-up-is-kept",
+      "why": "Money put in later covered the debt, so nothing more is needed; saving the salary again must not take its own top-up back out.",
+      "input": {
+        "opening": {
+          "outstanding": 300.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 1000.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 10
+            }
+          ]
+        },
+        "openingBalance": 4000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-in",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": 400.0,
+            "repayment": 400.0,
+            "marked": false
+          }
+        ],
+        "salary": {
+          "id": "tx-salary",
+          "date": "2026-09-01",
+          "postedAt": "2026-09-01T08:00:00.000Z",
+          "share": 0.0
+        },
+        "ceiling": 1700.0,
+        "held": 300.0
+      },
+      "expected": {
+        "largestTopUp": 300.0
+      }
+    },
+    {
+      "id": "raising-a-saved-top-up",
+      "why": "A saved top-up may grow by what still takes its own amount off what is owed.",
+      "input": {
+        "opening": {
+          "outstanding": 1000.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 1000.0,
+              "remainingAmount": 1000.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 10
+            }
+          ]
+        },
+        "openingBalance": 4000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-in",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": 100.0,
+            "repayment": 100.0,
+            "marked": false
+          }
+        ],
+        "salary": {
+          "id": "tx-salary",
+          "date": "2026-09-01",
+          "postedAt": "2026-09-01T08:00:00.000Z",
+          "share": 200.0
+        },
+        "ceiling": 1700.0,
+        "held": 250.0
+      },
+      "expected": {
+        "largestTopUp": 700.0
+      }
+    },
+    {
+      "id": "a-top-up-that-replaces-a-later-put-back-lowers-nothing",
+      "why": "The later put-back already covered the older money. A top-up would only take its place and leave as much owed, so none is offered.",
+      "input": {
+        "opening": {
+          "outstanding": 100.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 100.0,
+              "remainingAmount": 100.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 4000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-in",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": 100.0,
+            "repayment": 100.0,
+            "marked": false
+          },
+          {
+            "id": "tx-out",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T10:00:00.000Z",
+            "change": -100.0,
+            "repayment": 0.0,
+            "marked": true
+          }
+        ],
+        "salary": {
+          "id": "tx-salary",
+          "date": "2026-09-01",
+          "postedAt": "2026-09-01T08:00:00.000Z",
+          "share": 0.0
+        },
+        "ceiling": 1700.0,
+        "held": 0.0
+      },
+      "expected": {
+        "largestTopUp": 0.0
+      }
+    },
+    {
+      "id": "only-the-part-that-lowers-what-is-owed",
+      "why": "200 of the older money is still open after the later put-back, so 200 is the most that comes off in full.",
+      "input": {
+        "opening": {
+          "outstanding": 300.0,
+          "oldestOutstandingDate": "2026-07-20",
+          "obligations": [
+            {
+              "transactionId": "tx-car",
+              "originalAmount": 300.0,
+              "remainingAmount": 300.0,
+              "date": "2026-07-20",
+              "repaymentCycles": 3
+            }
+          ]
+        },
+        "openingBalance": 4000.0,
+        "target": 10000.0,
+        "movements": [
+          {
+            "id": "tx-in",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T09:00:00.000Z",
+            "change": 100.0,
+            "repayment": 100.0,
+            "marked": false
+          },
+          {
+            "id": "tx-out",
+            "date": "2026-09-01",
+            "postedAt": "2026-09-01T10:00:00.000Z",
+            "change": -100.0,
+            "repayment": 0.0,
+            "marked": true
+          }
+        ],
+        "salary": {
+          "id": "tx-salary",
+          "date": "2026-09-01",
+          "postedAt": "2026-09-01T08:00:00.000Z",
+          "share": 0.0
+        },
+        "ceiling": 1700.0,
+        "held": 0.0
+      },
+      "expected": {
+        "largestTopUp": 200.0
+      }
+    },
+    {
+      "id": "nothing-owed-nothing-offered",
+      "why": "With nothing owed there is nothing to top up.",
+      "input": {
+        "opening": {
+          "outstanding": 0.0,
+          "oldestOutstandingDate": null,
+          "obligations": []
+        },
+        "openingBalance": 4000.0,
+        "target": 10000.0,
+        "movements": [],
+        "salary": {
+          "id": "tx-salary",
+          "date": "2026-09-01",
+          "postedAt": "2026-09-01T08:00:00.000Z",
+          "share": 300.0
+        },
+        "ceiling": 1700.0,
+        "held": 0.0
+      },
+      "expected": {
+        "largestTopUp": 0.0
+      }
+    }
+  ]
+}

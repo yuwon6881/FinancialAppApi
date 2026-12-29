@@ -141,7 +141,8 @@ public sealed partial class LoanRepaymentService
         string? clientKey,
         string? previewFingerprint = null,
         DateTime? postedAt = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        StabilityReloadAnswer? reload = null)
     {
         if (cycles is < 1 or > MaxAdvanceCycles)
         {
@@ -151,7 +152,7 @@ public sealed partial class LoanRepaymentService
         await using var paymentLease = await AcquireLoanPaymentLockAsync(loanId, cancellationToken);
 
         var outcome = await InTransactionAsync(
-            () => AdvanceCyclesCoreAsync(loanId, cycles, accountId, clientKey, previewFingerprint, postedAt, cancellationToken),
+            () => AdvanceCyclesCoreAsync(loanId, cycles, accountId, clientKey, previewFingerprint, postedAt, reload, cancellationToken),
             cancellationToken);
         if (outcome.Status != LoanRepaymentStatus.Success) return outcome;
         return outcome with { LoanView = await _loanService.GetLoanAsync(loanId, cancellationToken) };
@@ -164,6 +165,7 @@ public sealed partial class LoanRepaymentService
         string? clientKey,
         string? previewFingerprint,
         DateTime? postedAt,
+        StabilityReloadAnswer? reload,
         CancellationToken cancellationToken)
     {
         var loan = await _context.Loans.FirstOrDefaultAsync(l => l.Id == loanId, cancellationToken);
@@ -254,7 +256,9 @@ public sealed partial class LoanRepaymentService
                 payment.Id,
                 null,
                 dateStr,
+                StabilityReloadIntent: reload?.Intent,
                 AccountId: requestedAccountId,
+                StabilityRepaymentCycles: reload?.RepaymentCycles,
                 OccurrenceAuthorizedByLoan: true), cancellationToken);
 
             if (mutation.Status is not (TransactionMutationStatus.Created or TransactionMutationStatus.Existing))

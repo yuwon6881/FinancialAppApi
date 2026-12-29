@@ -121,15 +121,14 @@ public class DomainToolsTests
         var withdrawals = plan.GetProperty("withdrawals").EnumerateArray().ToList();
         Assert.Equal(["2026-08", "2026-09"], withdrawals.Select(item => item.GetProperty("tookOutInCycle").GetString()));
         Assert.Equal([100m, 33.34m], withdrawals.Select(item => item.GetProperty("perCycle").GetDecimal()));
-        // Oldest first: the payment finishes August's withdrawal before September's, and a paid-off
-        // withdrawal's share drops out.
-        Assert.Equal([100m, 133.34m, 100m, 33.34m, 33.32m], PutBacks(plan.GetProperty("upcoming")));
+        // Each withdrawal gets its own share back, and a paid-off one's share drops out.
+        Assert.Equal([100m, 133.34m, 133.34m, 33.32m], PutBacks(plan.GetProperty("upcoming")));
         Assert.Equal("2026-09-25", plan.GetProperty("upcoming")[0].GetProperty("cycle").GetProperty("from").GetString());
 
         var whatIf = data.GetProperty("whatIf");
         Assert.True(whatIf.GetProperty("createsObligation").GetBoolean());
         Assert.Equal(100m, whatIf.GetProperty("dueThisCycle").GetDecimal());
-        Assert.Equal([100m, 200.01m, 100.01m, 66.67m, 66.67m, 66.64m], PutBacks(whatIf.GetProperty("upcoming")));
+        Assert.Equal([100m, 200.01m, 200.01m, 99.98m], PutBacks(whatIf.GetProperty("upcoming")));
         Assert.Equal(66.67m, whatIf.GetProperty("upcoming")[1].GetProperty("changeFromCurrentPlan").GetDecimal());
 
         var hidden = Parse(await RunAsync(NewExecutor(tool), NewContext(sensitive: true), "get_budget_plan", """{"extraWithdrawal":200}""")).GetProperty("data");

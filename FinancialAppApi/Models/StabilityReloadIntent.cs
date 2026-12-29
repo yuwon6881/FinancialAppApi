@@ -16,3 +16,7 @@ public static class StabilityReloadIntent
         _ => Unanswered
     };
 }
+
+// The answer given with a payment that is not entered through the transaction form: a bill, or a
+// loan repayment, paid from the Stability bucket. No answer leaves the row Unanswered.
+public sealed record StabilityReloadAnswer(string? Intent, int? RepaymentCycles);

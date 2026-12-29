@@ -330,7 +330,8 @@ public class RecurringPaymentsController : ControllerBase
             dto.TransactionId,
             dto.PostedAt,
             dto.AccountId,
-            requestedAmount, dto.ConfirmVariable);
+            requestedAmount, dto.ConfirmVariable,
+            new StabilityReloadAnswer(dto.StabilityReloadIntent, dto.StabilityRepaymentCycles));
         return result.Status switch
         {
             RecurringSettlementStatus.NotFound => NotFound(),
@@ -484,6 +485,8 @@ public class RecurringOccurrenceSettlementDto
     public string? TransactionId { get; set; }
     public DateTime? PostedAt { get; set; }
     public string? AccountId { get; set; }
+    public string? StabilityReloadIntent { get; set; }
+    public int? StabilityRepaymentCycles { get; set; }
 }
 
 public class RecurringPaymentDto

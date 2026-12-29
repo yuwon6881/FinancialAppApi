@@ -34,7 +34,7 @@ public sealed class GetRecurringTool : IAiTool
 
     public AiToolSensitivity Sensitivity => AiToolSensitivity.MasksAmounts;
 
-    public IReadOnlySet<string> AmountProperties { get; } = new HashSet<string>(StringComparer.Ordinal) { "monthly" };
+    public IReadOnlySet<string> AmountProperties { get; } = new HashSet<string>(StringComparer.Ordinal) { "monthly", "monthlyAverage" };
 
     public string ProgressLabel(AiToolArgs args) => "Checking your recurring payments";
 
@@ -89,7 +89,7 @@ public sealed class GetRecurringTool : IAiTool
                 .Take(5)
                 .Select(row => new { id = row.Id, name = row.Name, nextDueDate = row.NextDueDate, amount = Math.Abs(row.Amount), frequency = row.Frequency })
                 .ToList(),
-            costSummary = AiAssistantService.BuildRecurringCostSummary(rows)
+            costSummary = AiAssistantService.BuildRecurringCostSummary(rows, context.Today)
         });
     }
 }

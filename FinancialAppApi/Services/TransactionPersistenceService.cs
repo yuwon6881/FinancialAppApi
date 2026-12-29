@@ -261,7 +261,7 @@ public partial class TransactionPersistenceService
 
         var splitContext = await LoadIncomeSplitContextAsync(
             transaction.LedgerCategory, TransactionDate.ToDateOnly(transaction.Date), transaction.PostedAt, transaction.Id,
-            preserveHistoricalRecovery: false, cancellationToken: cancellationToken);
+            preserveHistoricalRecovery: false, heldTopUp: 0m, cancellationToken: cancellationToken);
         var splitSpec = ResolveIncomeSplitSpec(transaction, splitContext);
         var splitAccountValidation = await ValidateIncomeSplitAccountIdsAsync(
             transaction.LedgerCategory,
@@ -520,7 +520,13 @@ public partial class TransactionPersistenceService
 
         var splitContext = await LoadIncomeSplitContextAsync(
             ledgerValidation.LedgerCategory, putDate, transaction.PostedAt, transaction.Id,
-            preserveHistoricalRecovery, cancellationToken: cancellationToken);
+            preserveHistoricalRecovery,
+            heldTopUp: settingForCycle != null
+                && CategoryAttributionService.GetCycleYearAndMonthIndexForDate(putDate, settingForCycle.CycleDay)
+                    == originalTransactionCycle
+                    ? originalRecoveryTopUp ?? 0m
+                    : 0m,
+            cancellationToken: cancellationToken);
         var splitAccountValidation = await ValidateIncomeSplitAccountIdsAsync(
             ledgerValidation.LedgerCategory,
             request.SplitAccountIds,

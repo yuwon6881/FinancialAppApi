@@ -78,7 +78,9 @@ public sealed record StabilityRecoveryDto(
     IReadOnlyList<StabilityPlanPointDto> PlanPoints,
     // What the fund reaching its target dropped from the IOU during this cycle, so the app can say
     // it ended because the fund is full. Zero when nothing was owed at attainment.
-    string ClearedAtTargetThisCycle);
+    string ClearedAtTargetThisCycle,
+    // The net balance corrections the cycle opened with; see ReloadState.Corrections.
+    string OpeningCorrections);
 
 /// <summary>One Stability target and when it took effect (ISO-8601 UTC).</summary>
 public sealed record StabilityPlanPointDto(string EffectiveAt, string Target);
@@ -89,7 +91,9 @@ public sealed record StabilityState(
     decimal Target,
     decimal OutstandingObligation,
     int Year,
-    int MonthIndex);
+    int MonthIndex,
+    // What the figures above were replayed from, for asking what one more movement would change.
+    ReloadPosition Position);
 
 /// <summary>The IOU in one cycle, in plain decimals for server-side readers.</summary>
 public sealed record StabilityRecoverySchedule(
@@ -233,7 +237,12 @@ public partial class StabilityRecoveryService
 
         var currentCycleKey = StabilityIouPlanner.CycleKey(year, monthIndex);
         var entries = BuildIouEntries(openingReload, replay, setting.CycleDay);
-        var plan = StabilityIouPlanner.Compute(currentCycleKey, replay.RepaidThisRun, entries);
+        var target = StabilityPlanRevisionService.At(planRevisions, cycleEndInclusiveUtc).TargetStabilityFund;
+        var plan = StabilityIouPlanner.Compute(
+            currentCycleKey,
+            replay.RepaidThisRun,
+            entries,
+            StabilityIouPlanner.RoomToTarget(target, currentStability));
         var descriptions = await LoadDescriptionsAsync(entries, activeCycleTxs, cancellationToken);
         var entryDates = (replay.Obligations ?? [])
             .Where(obligation => obligation.Date.HasValue)
@@ -251,8 +260,7 @@ public partial class StabilityRecoveryService
         return new StabilityRecoveryDto(
             replay.Outstanding > 0m,
             ObfuscationHelper.Obfuscate(replay.OpenMarkedTotal),
-            ObfuscationHelper.Obfuscate(
-                StabilityPlanRevisionService.At(planRevisions, cycleEndInclusiveUtc).TargetStabilityFund),
+            ObfuscationHelper.Obfuscate(target),
             ObfuscationHelper.Obfuscate(currentStability),
             ObfuscationHelper.Obfuscate(replay.Outstanding),
             ObfuscationHelper.Obfuscate(openingReload.Outstanding),
@@ -298,7 +306,8 @@ public partial class StabilityRecoveryService
                         .ToString("yyyy-MM-ddTHH:mm:ss.fffZ",System.Globalization.CultureInfo.InvariantCulture),
                     ObfuscationHelper.Obfuscate(point.TargetStabilityFund)))
                 .ToList(),
-            ObfuscationHelper.Obfuscate(replay.ClearedAtTarget));
+            ObfuscationHelper.Obfuscate(replay.ClearedAtTarget),
+            ObfuscationHelper.Obfuscate(openingReload.Corrections));
     }
 
     // Descriptions for the withdrawal list. Older withdrawals are outside this cycle's rows, so the

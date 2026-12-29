@@ -5,7 +5,7 @@ namespace FinancialAppApi.Services.Stability;
 /// <summary>
 /// One marked withdrawal as the IOU sees it. <c>RemainingAtStart</c> is what it still owed when the
 /// cycle opened (its original amount when it was taken out during the cycle); <c>Remaining</c> is
-/// what it owes now. Entries arrive in replay (oldest-first) order.
+/// what it owes now. Entries arrive in replay order, the oldest first.
 /// </summary>
 public sealed record StabilityIouEntry(
     string Id,
@@ -51,9 +51,14 @@ public static class StabilityIouStatus
 /// <para>
 /// Each withdrawal adds a share (its amount over its term, rounded up to the cent) to the payment
 /// from the cycle after it left. A missed payment is not carried: it only leaves more owed. The
-/// estimate assumes exactly the payment goes back each cycle, oldest withdrawal first, with a share
-/// dropping off once its withdrawal is paid off. Mirrored in <c>lib/stabilityIou.ts</c> and pinned
-/// by <c>parity/stability-iou.cases.json</c>.
+/// estimate assumes exactly the payment goes back each cycle. Each withdrawal gets its own share of
+/// it, so two open at once each finish on their own term, and a share drops off once its withdrawal
+/// is paid off. Mirrored in <c>lib/stabilityIou.ts</c> and pinned by
+/// <c>parity/stability-iou.cases.json</c>.
+/// </para>
+/// <para>
+/// Reaching the target clears whatever is still owed, so the plan never asks for more than the room
+/// left under it: the payment that fills the fund is the last one.
 /// </para>
 /// </summary>
 public static class StabilityIouPlanner
@@ -61,7 +66,8 @@ public static class StabilityIouPlanner
     public static StabilityIouPlan Compute(
         string currentCycleKey,
         decimal putBackThisCycle,
-        IReadOnlyList<StabilityIouEntry> entries)
+        IReadOnlyList<StabilityIouEntry> entries,
+        decimal? roomToTarget = null)
     {
         var plans = entries.Select(entry =>
         {
@@ -86,7 +92,10 @@ public static class StabilityIouPlanner
             return new StabilityIouPlan(0m, 0m, putBack, 0m, false, StabilityIouStatus.Clear, 0m, 0, null, plans, []);
         }
 
-        var payment = Math.Min(rawPayment, putBack + owed);
+        // A fund at its target owes nothing, so room only ever limits the plan while there is some.
+        var room = roomToTarget is { } left && Cents(left) > 0m ? Cents(left) : (decimal?)null;
+        var payable = Math.Min(owed, room ?? owed);
+        var payment = Math.Min(rawPayment, putBack + payable);
         var due = Math.Max(0m, payment - putBack);
         var isDeferred = rawPayment <= 0m;
         var status = isDeferred
@@ -95,23 +104,33 @@ public static class StabilityIouPlanner
 
         var remaining = plans.Select(entry => entry.Remaining).ToArray();
         var schedule = new List<StabilityIouCycle>();
+
+        void Schedule(string key, decimal amount, decimal[] asked)
+        {
+            Pay(remaining, asked, amount);
+            payable -= amount;
+            // The payment that fills the fund clears whatever is left.
+            if (payable <= 0m) Array.Clear(remaining);
+            schedule.Add(new StabilityIouCycle(key, amount, remaining.Sum()));
+        }
+
         if (due > 0m)
         {
-            Pay(remaining, due);
-            schedule.Add(new StabilityIouCycle(currentCycleKey, due, remaining.Sum()));
+            // What is left of each share once this cycle's put-backs have gone against it.
+            Schedule(currentCycleKey, due, entries.Zip(plans, (entry, plan) =>
+            {
+                if (string.CompareOrdinal(entry.OriginCycleKey, currentCycleKey) >= 0) return 0m;
+                var start = Math.Max(0m, Cents(entry.RemainingAtStart));
+                return Math.Max(0m, Math.Min(start, plan.Share) - Math.Max(0m, start - plan.Remaining));
+            }).ToArray());
         }
 
         var cycleKey = NextCycleKey(currentCycleKey);
         var maxCycles = FinancialConstants.MaxStabilityRepaymentCycles * Math.Max(1, plans.Count) + 2;
         while (remaining.Sum() > 0m && schedule.Count < maxCycles)
         {
-            var cyclePayment = 0m;
-            for (var index = 0; index < plans.Count; index++)
-            {
-                cyclePayment += Math.Min(remaining[index], plans[index].Share);
-            }
-            Pay(remaining, cyclePayment);
-            schedule.Add(new StabilityIouCycle(cycleKey, cyclePayment, remaining.Sum()));
+            var asked = plans.Select((entry, index) => Math.Min(remaining[index], entry.Share)).ToArray();
+            Schedule(cycleKey, Math.Min(asked.Sum(), payable), asked);
             cycleKey = NextCycleKey(cycleKey);
         }
 
@@ -129,6 +148,10 @@ public static class StabilityIouPlanner
             plans,
             schedule);
     }
+
+    /// <summary>What still fits under the target, or null when the fund has no target.</summary>
+    public static decimal? RoomToTarget(decimal target, decimal balance) =>
+        target > 0m ? Math.Max(0m, target - balance) : null;
 
     public static int Term(int? repaymentCycles) => Math.Clamp(
         repaymentCycles ?? FinancialConstants.DefaultStabilityRepaymentCycles,
@@ -148,12 +171,16 @@ public static class StabilityIouPlanner
         return month == 12 ? CycleKey(year + 1, 1) : CycleKey(year, month + 1);
     }
 
-    private static void Pay(decimal[] remaining, decimal amount)
+    /// <summary>Each withdrawal gets what it asked for, and anything beyond that goes to the oldest.</summary>
+    private static void Pay(decimal[] remaining, decimal[] asked, decimal amount)
     {
         var left = amount;
-        for (var index = 0; index < remaining.Length && left > 0m; index++)
+        for (var index = 0; index < remaining.Length; index++) Apply(index, asked[index]);
+        for (var index = 0; index < remaining.Length; index++) Apply(index, remaining[index]);
+
+        void Apply(int index, decimal most)
         {
-            var applied = Math.Min(remaining[index], left);
+            var applied = Math.Min(left, Math.Min(remaining[index], most));
             remaining[index] -= applied;
             left -= applied;
         }

@@ -22,55 +22,9 @@ public sealed class StabilityReloadParityTests
         var why = item.GetProperty("why").GetString()!;
         var input = item.GetProperty("input");
 
-        var openingJson = input.GetProperty("opening");
-        var openingObligations = openingJson.GetProperty("obligations").EnumerateArray().Select(o => new ReloadObligation(
-            o.GetProperty("transactionId").GetString()!,
-            o.GetProperty("originalAmount").GetDecimal(),
-            o.GetProperty("remainingAmount").GetDecimal(),
-            o.TryGetProperty("date", out var d) && d.ValueKind != JsonValueKind.Null ? DateOnly.Parse(d.GetString()!) : null
-        )).ToList();
-
-        DateOnly? oldestDate = openingJson.GetProperty("oldestOutstandingDate").ValueKind == JsonValueKind.Null
-            ? null
-            : DateOnly.Parse(openingJson.GetProperty("oldestOutstandingDate").GetString()!);
-
-        var opening = new ReloadState(
-            Outstanding: openingJson.GetProperty("outstanding").GetDecimal(),
-            OldestOutstandingDate: oldestDate,
-            MarkedThisRun: 0m,
-            RepaidThisRun: 0m,
-            Obligations: openingObligations);
-
         var openingBalance = input.GetProperty("openingBalance").GetDecimal();
-        var target = input.GetProperty("target").GetDecimal();
-
-        var movements = input.GetProperty("movements").EnumerateArray().Select(m => new ReloadMovement(
-            DateOnly.Parse(m.GetProperty("date").GetString()!),
-            m.GetProperty("change").GetDecimal(),
-            m.GetProperty("repayment").GetDecimal(),
-            m.GetProperty("marked").GetBoolean(),
-            m.TryGetProperty("id", out var mid) ? mid.GetString() : null,
-            m.TryGetProperty("postedAt", out var posted) && posted.ValueKind != JsonValueKind.Null
-                ? DateTime.Parse(
-                    posted.GetString()!,
-                    null,
-                    System.Globalization.DateTimeStyles.AdjustToUniversal
-                        | System.Globalization.DateTimeStyles.AssumeUniversal)
-                : null
-        )).ToList();
-
-        // A case may carry an effective-dated plan timeline instead of one flat target.
-        var planPoints = input.TryGetProperty("planPoints", out var pointsJson)
-            ? pointsJson.EnumerateArray().Select(p => new ReloadPlanPoint(
-                DateTime.Parse(
-                    p.GetProperty("effectiveAt").GetString()!,
-                    null,
-                    System.Globalization.DateTimeStyles.AdjustToUniversal
-                        | System.Globalization.DateTimeStyles.AssumeUniversal),
-                p.GetProperty("target").GetDecimal())).ToList()
-            : [new ReloadPlanPoint(DateTime.MinValue, target)];
-
-        var result = StabilityReloadLedger.Replay(opening, openingBalance, planPoints, movements);
+        var result = StabilityReloadLedger.Replay(
+            Opening(input.GetProperty("opening")), openingBalance, PlanPoints(input), Movements(input));
 
         var expected = item.GetProperty("expected");
         Assert.Equal(expected.GetProperty("outstanding").GetDecimal(), result.Outstanding);
@@ -84,6 +38,10 @@ public sealed class StabilityReloadParityTests
         Assert.Equal(
             expected.TryGetProperty("clearedAtTarget", out var cleared) ? cleared.GetDecimal() : 0m,
             result.ClearedAtTarget);
+
+        Assert.Equal(
+            expected.TryGetProperty("corrections", out var corrections) ? corrections.GetDecimal() : 0m,
+            result.Corrections);
 
         var expOldest = expected.GetProperty("oldestOutstandingDate").ValueKind == JsonValueKind.Null
             ? (DateOnly?)null
@@ -108,6 +66,46 @@ public sealed class StabilityReloadParityTests
         Assert.False(string.IsNullOrWhiteSpace(id));
         Assert.False(string.IsNullOrWhiteSpace(why));
     }
+
+    internal static ReloadState Opening(JsonElement json) => new(
+        Outstanding: json.GetProperty("outstanding").GetDecimal(),
+        OldestOutstandingDate: json.GetProperty("oldestOutstandingDate").ValueKind == JsonValueKind.Null
+            ? null
+            : DateOnly.Parse(json.GetProperty("oldestOutstandingDate").GetString()!),
+        MarkedThisRun: 0m,
+        RepaidThisRun: 0m,
+        Obligations: json.GetProperty("obligations").EnumerateArray().Select(o => new ReloadObligation(
+            o.GetProperty("transactionId").GetString()!,
+            o.GetProperty("originalAmount").GetDecimal(),
+            o.GetProperty("remainingAmount").GetDecimal(),
+            o.TryGetProperty("date", out var date) && date.ValueKind != JsonValueKind.Null
+                ? DateOnly.Parse(date.GetString()!)
+                : null,
+            o.TryGetProperty("repaymentCycles", out var cycles) ? cycles.GetInt32() : null)).ToList(),
+        Corrections: json.TryGetProperty("corrections", out var corrections) ? corrections.GetDecimal() : 0m);
+
+    internal static List<ReloadMovement> Movements(JsonElement input) =>
+        input.GetProperty("movements").EnumerateArray().Select(m => new ReloadMovement(
+            DateOnly.Parse(m.GetProperty("date").GetString()!),
+            m.GetProperty("change").GetDecimal(),
+            m.GetProperty("repayment").GetDecimal(),
+            m.GetProperty("marked").GetBoolean(),
+            m.TryGetProperty("id", out var id) ? id.GetString() : null,
+            m.TryGetProperty("postedAt", out var posted) && posted.ValueKind != JsonValueKind.Null ? Utc(posted) : null,
+            TopUp: m.TryGetProperty("topUp", out var topUp) ? topUp.GetDecimal() : 0m,
+            Correction: m.TryGetProperty("correction", out var correction) && correction.GetBoolean())).ToList();
+
+    // A case may carry an effective-dated plan timeline instead of one flat target.
+    internal static List<ReloadPlanPoint> PlanPoints(JsonElement input) =>
+        input.TryGetProperty("planPoints", out var points)
+            ? points.EnumerateArray().Select(point => new ReloadPlanPoint(
+                Utc(point.GetProperty("effectiveAt")), point.GetProperty("target").GetDecimal())).ToList()
+            : [new ReloadPlanPoint(DateTime.MinValue, input.GetProperty("target").GetDecimal())];
+
+    internal static DateTime Utc(JsonElement value) => DateTime.Parse(
+        value.GetString()!,
+        null,
+        System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
 
     private static string FixturePath => Path.Combine(
         AppContext.BaseDirectory, "Parity", "Fixtures", "stability-reload.cases.json");

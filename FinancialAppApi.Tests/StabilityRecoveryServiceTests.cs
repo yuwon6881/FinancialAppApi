@@ -784,6 +784,31 @@ public class StabilityRecoveryServiceTests
         Assert.Equal(950m, state.CurrentBalance);
     }
 
+    // What the salary repaid in its old cycle is owed again without it, a withdrawal it settled
+    // included, and a put-back made since then moves on to what is owed instead.
+    [Fact]
+    public async Task GetStabilityStateAsync_OwesAgainWhatASalaryMovedOutOfAnEarlierCycleRepaid()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 10000m);
+        Add(context, "base", new DateTime(2026, 4, 4), "Stability", 5000m);
+        Add(context, "vet", new DateTime(2026, 5, 4), "Stability", -200m).StabilityRepaymentCycles = 1;
+        Add(context, "roof", new DateTime(2026, 5, 5), "Stability", -1000m).StabilityRepaymentCycles = 10;
+        Add(context, "salary", new DateTime(2026, 6, 4), "Income", 2000m);
+        Add(context, "salary-split-Stability", new DateTime(2026, 6, 4), "Transfer:Income->Stability", 300m, "Transfer");
+        Add(context, "back", new DateTime(2026, 7, 4), "Transfer:Growth->Stability", 150m, "Transfer");
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+
+        var recorded = await service.GetStabilityStateAsync(setting, new DateOnly(2026, 8, 2));
+        var without = await service.GetStabilityStateAsync(setting, new DateOnly(2026, 8, 2), "salary");
+
+        Assert.Equal((4250m, 750m), (recorded.CurrentBalance, recorded.OutstandingObligation));
+        Assert.Equal((3950m, 1050m), (without.CurrentBalance, without.OutstandingObligation));
+        Assert.Equal(["vet", "roof"], without.Position.Opening.Obligations!.Select(item => item.TransactionId));
+        Assert.Equal([50m, 1000m], without.Position.Opening.Obligations!.Select(item => item.RemainingAmount));
+    }
+
     [Fact]
     public async Task BuildAsync_SendsTheCyclesTargetTimelineForTheClientReplay()
     {
@@ -941,6 +966,60 @@ public class StabilityRecoveryServiceTests
         Assert.Equal(200m, schedule.ClearedAtTargetThisCycle);
         Assert.Equal(0m, Money(recovery.OutstandingShortfall));
         Assert.Equal(0m, schedule.Outstanding);
+    }
+
+    // The fund is 500 short while 1200 is owed: the third payment fills it, which clears the rest.
+    [Fact]
+    public async Task ThePlanEndsWithThePaymentThatFillsTheFund()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 1000m);
+        Add(context, "opening", new DateTime(2026, 5, 4), "Stability", 1000m);
+        // The fund was over its target before, so less is missing than was taken out.
+        var surplus = Add(context, "surplus", new DateTime(2026, 7, 2), "Stability", 700m);
+        var withdrawal = Add(context, "withdrawal", new DateTime(2026, 7, 4), "Stability", -1200m);
+        withdrawal.StabilityRepaymentCycles = 6;
+        await context.SaveChangesAsync();
+
+        var recovery = await Build(context, setting, 2026, 7, opening: 1000m, current: 500m, surplus, withdrawal);
+        var schedule = await NewService(context)
+            .GetRecoveryScheduleAsync(setting, new DateOnly(2026, 7, 10));
+
+        Assert.Equal(1200m, Money(recovery.OutstandingShortfall));
+        Assert.Equal(200m, Money(recovery.PaymentNextCycle));
+        Assert.Equal(3, recovery.EstimatedCyclesLeft);
+        Assert.Equal("2026-10", recovery.EstimatedClearCycleKey);
+        Assert.Equal([200m, 200m, 100m], schedule.Plan.Schedule.Select(cycle => cycle.Payment));
+        Assert.Equal(0m, schedule.Plan.Schedule[^1].OwedAfter);
+    }
+
+    // Taken out in June, corrected in July and again in August: what the first correction put back
+    // has to survive the cycle boundary for the second one to take it away.
+    [Fact]
+    public async Task ACorrectionIsTakenBackByALaterOneInAnotherCycle()
+    {
+        await using var context = NewContext();
+        var setting = SeedSetting(context, target: 10000m);
+        Add(context, "opening", new DateTime(2026, 5, 4), "Stability", 5000m);
+        Add(context, "withdrawal", new DateTime(2026, 6, 4), "Stability", -1200m).StabilityRepaymentCycles = 12;
+        Add(context, "up", new DateTime(2026, 7, 5), "Stability", 700m).IsAccountBalanceAdjustment = true;
+        Add(context, "down", new DateTime(2026, 8, 5), "Stability", -900m).IsAccountBalanceAdjustment = true;
+        Add(context, "up-again", new DateTime(2026, 9, 5), "Stability", 250m).IsAccountBalanceAdjustment = true;
+        await context.SaveChangesAsync();
+
+        async Task<decimal> Owed(int month) => (await NewService(context)
+            .GetStabilityStateAsync(setting, new DateOnly(2026, month, 20))).OutstandingObligation;
+
+        Assert.Equal(1200m, await Owed(6));
+        Assert.Equal(500m, await Owed(7));
+        Assert.Equal(1200m, await Owed(8));
+        // 200 of it only makes up for what August took beyond July's 700.
+        Assert.Equal(1150m, await Owed(9));
+
+        var dashboard = await Build(context, setting, 2026, 8, opening: 4500m, current: 3600m,
+            context.Transactions.Local.Single(transaction => transaction.Id == "down"));
+        Assert.Equal(700m, Money(dashboard.OpeningCorrections));
+        Assert.Equal(1200m, Money(dashboard.OutstandingShortfall));
     }
 
     [Fact]

@@ -1,5 +1,7 @@
 using System.Globalization;
 using FinancialAppApi.Database;
+using FinancialAppApi.Models;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FinancialAppApi.Services;
 
@@ -107,12 +109,53 @@ public partial class AiAssistantService
         _ => amount // Monthly (and any unknown cadence) counts once per month
     };
 
-    // Active recurring charges normalized to a common monthly basis and summed, plus the annual
-    // figure and a per-ledger monthly breakdown, so cadence differences (weekly vs annually) are
-    // reconciled by the server instead of left to the model to get right.
-    internal static object BuildRecurringCostSummary(IReadOnlyList<AiRecurringRow> recurring)
+    private static readonly RecurringOccurrenceService BillingDates =
+        new(NullLogger<RecurringOccurrenceService>.Instance);
+
+    // What one bill takes over the next 12 months, by the rule behind the app's Bill averages
+    // (`buildRecurringYearProjection`): real due dates rather than a monthly rate times twelve, and
+    // for a bill that ends within the year only the payments still to make.
+    private static decimal YearAhead(AiRecurringRow row, DateOnly today)
     {
-        var active = recurring.Where(r => r.Active).ToList();
+        var amount = Math.Abs(row.Amount);
+        if (string.Equals(row.Frequency, "Weekly", StringComparison.OrdinalIgnoreCase))
+            return MonthlyEquivalent(amount, row.Frequency) * 12m;
+
+        var schedule = new RecurringPayment
+        {
+            StartDate = row.StartDate, EndDate = row.EndDate, DueDate = row.DueDate, Frequency = row.Frequency
+        };
+        // The day before the anniversary is the last one in the window, 29 February included.
+        var windowEnd = new DateOnly(today.Year + 1, today.Month, 1).AddDays(today.Day - 1);
+        var due = BillingDates.GetNextOccurrenceOnOrAfter(schedule, today);
+        if (DateOnly.TryParseExact(row.EndDate, "yyyy-MM-dd", out var billEnd) && billEnd < windowEnd)
+        {
+            due = due is { } first && DateOnly.TryParseExact(row.NextDueDate, "yyyy-MM-dd", out var nextUnpaid)
+                ? nextUnpaid > first ? nextUnpaid : first
+                : null;
+        }
+
+        var limit = string.Equals(row.Frequency, "Annually", StringComparison.OrdinalIgnoreCase) ? 1 : 12;
+        var count = 0;
+        while (due is { } date && date < windowEnd && count < limit)
+        {
+            count++;
+            due = BillingDates.GetNextOccurrenceOnOrAfter(schedule, date.AddDays(1));
+        }
+        return amount * count;
+    }
+
+    // Active recurring charges normalized to a common monthly basis and summed, plus what they take
+    // over the next year and a per-ledger monthly breakdown, so cadence differences (weekly vs
+    // annually) and end dates are reconciled by the server instead of left to the model to get right.
+    internal static object BuildRecurringCostSummary(IReadOnlyList<AiRecurringRow> recurring, DateOnly today)
+    {
+        // A bill past its end date can still be switched on, but it no longer bills.
+        var active = recurring
+            .Where(r => r.Active
+                && !(DateOnly.TryParseExact(r.EndDate, "yyyy-MM-dd", out var end) && end < today))
+            .ToList();
+        var annualTotal = active.Sum(r => YearAhead(r, today));
         var monthlyTotal = active.Sum(r => MonthlyEquivalent(Math.Abs(r.Amount), r.Frequency));
         var perLedger = active
             .GroupBy(r => r.LedgerCategory)
@@ -125,10 +168,13 @@ public partial class AiAssistantService
             .ToList();
         return new
         {
-            note = "Active recurring charges normalized to a monthly basis (weekly x52/12, annually /12).",
+            note = "monthlyTotal is the current monthly rate of active charges (weekly x52/12, annually /12). " +
+                "annualTotal is what is due over the next 12 months, so a bill that ends sooner counts only its remaining " +
+                "payments, and monthlyAverage is that divided by 12: the app's Yearly total and Monthly average.",
             activeCount = active.Count,
             monthlyTotal = Math.Round(monthlyTotal, 2),
-            annualTotal = Math.Round(monthlyTotal * 12m, 2),
+            annualTotal = Math.Round(annualTotal, 2),
+            monthlyAverage = Math.Round(annualTotal / 12m, 2),
             perLedgerMonthly = perLedger
         };
     }

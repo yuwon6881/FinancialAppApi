@@ -27,7 +27,8 @@ public partial class StabilityRecoveryService
             cycle.Target,
             cycle.Replay.Outstanding,
             cycle.Year,
-            cycle.MonthIndex);
+            cycle.MonthIndex,
+            cycle.Position);
     }
 
     /// <summary>
@@ -42,8 +43,12 @@ public partial class StabilityRecoveryService
     {
         var cycle = await ReplayCycleAsync(setting, date, null, requireObligationDetail: true, cancellationToken);
         var cycleKey = StabilityIouPlanner.CycleKey(cycle.Year, cycle.MonthIndex);
-        var entries = BuildIouEntries(cycle.Opening, cycle.Replay, setting.CycleDay);
-        var plan = StabilityIouPlanner.Compute(cycleKey, cycle.Replay.RepaidThisRun, entries);
+        var entries = BuildIouEntries(cycle.Position.Opening, cycle.Replay, setting.CycleDay);
+        var plan = StabilityIouPlanner.Compute(
+            cycleKey,
+            cycle.Replay.RepaidThisRun,
+            entries,
+            StabilityIouPlanner.RoomToTarget(cycle.Target, cycle.CurrentBalance));
         return new StabilityRecoverySchedule(
             cycleKey, cycle.CurrentBalance, cycle.Target, cycle.Replay.Outstanding, entries, plan, cycle.Replay.ClearedAtTarget);
     }
@@ -82,10 +87,8 @@ public partial class StabilityRecoveryService
             .ToList();
     }
 
-    /// <summary>Only withdrawals that still owe money carry into the next cycle's snapshot.</summary>
-    internal static bool CarriesIntoNextCycle(ReloadObligation obligation) => obligation.RemainingAmount > 0m;
-
-    private sealed record CycleReplay(int Year, int MonthIndex, decimal CurrentBalance, decimal Target, ReloadState Opening, ReloadState Replay);
+    private sealed record CycleReplay(
+        int Year, int MonthIndex, decimal CurrentBalance, decimal Target, ReloadPosition Position, ReloadState Replay);
 
     // The fund's balance and reload queue through the cycle containing `date`, replayed from the
     // previous cycle's snapshot. `excludeTransactionId` drops that transaction and its generated
@@ -111,19 +114,27 @@ public partial class StabilityRecoveryService
         var startDate = TransactionDate.StartOfDate(DateOnly.FromDateTime(start));
         var endExclusive = TransactionDate.ExclusiveEndOfDate(DateOnly.FromDateTime(end));
 
+        var openingReload = await LoadOpeningReloadAsync(
+            year, monthIndex, setting.CycleDay, cancellationToken, rebuildIncompleteDetail: requireObligationDetail);
+
         if (!string.IsNullOrEmpty(excludeTransactionId))
         {
             // A salary being moved into this cycle from an earlier one is still inside the opening
             // balance at its old date. Measuring against the fund "without itself" has to take it
-            // out of the opening too, or its old share eats its own target headroom.
+            // out of the opening too, or its old share eats its own target headroom, and what it
+            // repaid back then would be taken off what is owed a second time.
             var childPrefix = $"{excludeTransactionId}-split-";
-            var earlier = await _context.Transactions
+            var firstDate = await _context.Transactions
                 .AsNoTracking()
                 .Where(transaction => transaction.Date < startDate
                     && (transaction.Id == excludeTransactionId || transaction.Id.StartsWith(childPrefix)))
-                .ToListAsync(cancellationToken);
-            openingStability -= earlier.Sum(transaction =>
-                CategoryAttributionService.GetCategoryAmount(transaction, Stability));
+                .MinAsync(transaction => (DateTime?)transaction.Date, cancellationToken);
+            if (firstDate is { } movedFrom)
+            {
+                (openingStability, openingReload) = await ReplayOpeningWithoutAsync(
+                    setting, TransactionDate.ToDateOnly(movedFrom), (year, monthIndex), excludeTransactionId,
+                    planRevisions, requireObligationDetail, cancellationToken);
+            }
         }
 
         var query = _context.Transactions
@@ -141,13 +152,13 @@ public partial class StabilityRecoveryService
         var net = cycleTxs.Sum(transaction => CategoryAttributionService.GetCategoryAmount(transaction, Stability));
 
         var currentBalance = openingStability + net;
-        var openingReload = await LoadOpeningReloadAsync(
-            year, monthIndex, setting.CycleDay, cancellationToken, rebuildIncompleteDetail: requireObligationDetail);
-        var replay = StabilityReloadLedger.Replay(
+        var position = new ReloadPosition(
             openingReload,
             openingStability,
-            StabilityPlanRevisionService.PointsForCycle(planRevisions, start, end, _financialClock),
+            StabilityPlanRevisionService.PointsForCycle(planRevisions, start, end, _financialClock).ToList(),
             StabilityReloadLedger.DescribeAll(cycleTxs));
+        var replay = StabilityReloadLedger.Replay(
+            position.Opening, position.OpeningBalance, position.PlanPoints, position.Movements);
 
         return new CycleReplay(
             year,
@@ -156,8 +167,57 @@ public partial class StabilityRecoveryService
             StabilityPlanRevisionService.At(
                 planRevisions,
                 _financialClock.UtcAtStartOfDay(date.AddDays(1)).AddTicks(-1)).TargetStabilityFund,
-            openingReload,
+            position,
             replay);
+    }
+
+    /// <summary>
+    /// The fund and what is owed at the start of <paramref name="through"/>, had one transaction from
+    /// an earlier cycle never been recorded. Every cycle since then is replayed: without it a
+    /// withdrawal it settled is owed again, and each later put-back moves on to the next one.
+    /// </summary>
+    private async Task<(decimal Balance, ReloadState Reload)> ReplayOpeningWithoutAsync(
+        FinancialSetting setting,
+        DateOnly from,
+        (int Year, int MonthIndex) through,
+        string excludeTransactionId,
+        IReadOnlyList<StabilityPlanSnapshot> planRevisions,
+        bool requireObligationDetail,
+        CancellationToken cancellationToken)
+    {
+        var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(from, setting.CycleDay);
+        var (_, _, balance, _) = await _cycleBalanceService.GetOpeningBalanceAsync(
+            year, monthIndex, setting.CycleDay, cancellationToken);
+        var reload = await LoadOpeningReloadAsync(
+            year, monthIndex, setting.CycleDay, cancellationToken, rebuildIncompleteDetail: requireObligationDetail);
+
+        var (firstStart, _, _) = CategoryAttributionService.GetCycleRange(year, monthIndex, setting.CycleDay);
+        var (endStart, _, _) = CategoryAttributionService.GetCycleRange(through.Year, through.MonthIndex, setting.CycleDay);
+        var firstDate = TransactionDate.StartOfDate(DateOnly.FromDateTime(firstStart));
+        var endExclusive = TransactionDate.StartOfDate(DateOnly.FromDateTime(endStart));
+        var childPrefix = $"{excludeTransactionId}-split-";
+        var byCycle = (await _context.Transactions
+                .AsNoTracking()
+                .Where(transaction => transaction.Date >= firstDate && transaction.Date < endExclusive
+                    && transaction.Id != excludeTransactionId && !transaction.Id.StartsWith(childPrefix))
+                .ToListAsync(cancellationToken))
+            .ToLookup(transaction => CategoryAttributionService.GetCycleYearAndMonthIndexForDate(
+                TransactionDate.ToDateOnly(transaction.Date), setting.CycleDay));
+
+        while ((year, monthIndex) != through)
+        {
+            var (start, end, _) = CategoryAttributionService.GetCycleRange(year, monthIndex, setting.CycleDay);
+            var rows = byCycle[(year, monthIndex)].ToList();
+            reload = StabilityReloadLedger.CarryForward(StabilityReloadLedger.Replay(
+                reload,
+                balance,
+                StabilityPlanRevisionService.PointsForCycle(planRevisions, start, end, _financialClock),
+                StabilityReloadLedger.DescribeAll(rows)));
+            balance += rows.Sum(transaction => CategoryAttributionService.GetCategoryAmount(transaction, Stability));
+            (year, monthIndex) = monthIndex == 12 ? (year + 1, 1) : (year, monthIndex + 1);
+        }
+
+        return (balance, reload);
     }
 
     public Task<StabilityState> GetStabilityStateAsync(

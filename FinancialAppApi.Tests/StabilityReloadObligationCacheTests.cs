@@ -10,17 +10,17 @@ namespace FinancialAppApi.Tests;
 public class StabilityReloadObligationCacheTests
 {
     [Fact]
-    public void RoundTrip_PreservesFifoOrderIdentityAmountsAndDate()
+    public void RoundTrip_PreservesPostingOrderIdentityAmountsAndDate()
     {
         var serialized = StabilityReloadObligationCache.Serialize(
         [
             // Both are on the same ledger date, but z-first was posted first. Sorting by id here
-            // would reverse FIFO and make the next cycle settle the wrong transaction.
+            // would swap them and make the next cycle settle the wrong transaction.
             new ReloadObligation("z-first", 100m, 40.55m, new DateOnly(2026, 7, 1)),
             new ReloadObligation("a-second", 80m, 80m, new DateOnly(2026, 7, 1))
         ]);
 
-        var restored = StabilityReloadObligationCache.Deserialize(serialized)!;
+        var restored = StabilityReloadObligationCache.Deserialize(serialized).Obligations!;
 
         Assert.Equal(["z-first", "a-second"], restored.Select(item => item.TransactionId));
         Assert.Equal((100m, 40.55m), (restored[0].OriginalAmount, restored[0].RemainingAmount));
@@ -35,7 +35,7 @@ public class StabilityReloadObligationCacheTests
             new ReloadObligation("settled", 100m, 0m, new DateOnly(2026, 7, 1)),
             new ReloadObligation("owing", 80m, 80m, new DateOnly(2026, 7, 2))
         ]);
-        Assert.Equal(["owing"], StabilityReloadObligationCache.Deserialize(mixed)!
+        Assert.Equal(["owing"], StabilityReloadObligationCache.Deserialize(mixed).Obligations!
             .Select(item => item.TransactionId));
 
         Assert.Null(StabilityReloadObligationCache.Serialize(
@@ -44,14 +44,14 @@ public class StabilityReloadObligationCacheTests
     }
 
     [Fact]
-    public void Deserialize_DropsSettledObligationsAnOlderRowStillCarries()
+    public void Deserialize_DropsSettledObligations()
     {
-        const string mixed = """[{"transactionId":"settled","originalAmount":100,"remainingAmount":0,"date":"2026-07-01"},{"transactionId":"owing","originalAmount":80,"remainingAmount":80,"date":"2026-07-02"}]""";
-        const string settledOnly = """[{"transactionId":"settled","originalAmount":100,"remainingAmount":0,"date":"2026-07-01"}]""";
+        const string mixed = """{"obligations":[{"transactionId":"settled","originalAmount":100,"remainingAmount":0,"date":"2026-07-01"},{"transactionId":"owing","originalAmount":80,"remainingAmount":80,"date":"2026-07-02"}]}""";
+        const string settledOnly = """{"obligations":[{"transactionId":"settled","originalAmount":100,"remainingAmount":0,"date":"2026-07-01"}]}""";
 
-        Assert.Equal(["owing"], StabilityReloadObligationCache.Deserialize(mixed)!.Select(item => item.TransactionId));
+        Assert.Equal(["owing"], StabilityReloadObligationCache.Deserialize(mixed).Obligations!.Select(item => item.TransactionId));
         // Nothing left owing is "no identities", never an empty list claiming nothing is owed.
-        Assert.Null(StabilityReloadObligationCache.Deserialize(settledOnly));
+        Assert.Null(StabilityReloadObligationCache.Deserialize(settledOnly).Obligations);
     }
 
     /// <summary>
@@ -63,9 +63,12 @@ public class StabilityReloadObligationCacheTests
     [InlineData("   ")]
     [InlineData("not json")]
     [InlineData("[]")]
+    [InlineData("{}")]
+    // The shape before corrections were carried: a server still on it may write one during a deploy.
+    [InlineData("""[{"transactionId":"owing","originalAmount":80,"remainingAmount":80,"date":"2026-07-02"}]""")]
     public void Deserialize_FailsClosedToNull(string? cached)
     {
-        Assert.Null(StabilityReloadObligationCache.Deserialize(cached));
+        Assert.Null(StabilityReloadObligationCache.Deserialize(cached).Obligations);
     }
 
     [Fact]
@@ -126,10 +129,24 @@ public class StabilityReloadObligationCacheTests
             [new ReloadMovement(new DateOnly(2026, 7, 5), 120m, 120m, false, "repayment")]);
         var byId = replay.Obligations!.ToDictionary(item => item.TransactionId);
 
-        Assert.Equal(0m, byId["z-first"].RemainingAmount);
-        Assert.Equal(60m, byId["a-second"].RemainingAmount);
-        Assert.Equal(80m, replay.OpenMarkedTotal);
-        Assert.Equal(20m, replay.OpenRepaidTotal);
+        // Each gets its share for the cycle (33.34 and 26.67), and the other 59.99 goes to the one
+        // posted first.
+        Assert.Equal(6.67m, byId["z-first"].RemainingAmount);
+        Assert.Equal(53.33m, byId["a-second"].RemainingAmount);
+        Assert.Equal(180m, replay.OpenMarkedTotal);
+        Assert.Equal(120m, replay.OpenRepaidTotal);
+    }
+
+    [Fact]
+    public void OpeningState_CarriesCorrectionsOnlyWithTheWithdrawalsTheyCountAgainst()
+    {
+        var cached = StabilityReloadObligationCache.Serialize(
+            [new ReloadObligation("owing", 300m, 180m, new DateOnly(2026, 6, 1))], corrections: 45.5m);
+
+        Assert.Equal(45.5m, StabilityReloadObligationCache.OpeningState(180m, new DateOnly(2026, 6, 1), cached).Corrections);
+        // Detail that does not add up to the amount owed is discarded whole.
+        Assert.Equal(0m, StabilityReloadObligationCache.OpeningState(200m, new DateOnly(2026, 6, 1), cached).Corrections);
+        Assert.Null(StabilityReloadObligationCache.Serialize([], corrections: 45.5m));
     }
 
     /// <summary>
