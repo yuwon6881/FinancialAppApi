@@ -91,6 +91,16 @@ public class StabilityReloadLedgerTests
         Assert.Equal((-125m, 0m, true, false), (down.Change, down.Repayment, down.Correction, down.Marked));
     }
 
+    // Interest on a commitment funded from Stability is set aside for that commitment as it lands.
+    [Fact]
+    public void Describe_CommitmentInterestRaisesTheFundButRepaysNothing()
+    {
+        var interest = StabilityReloadLedger.Describe(
+            Transaction("goal-interest-7-op-1", "Stability", 12.5m, isAccountBalanceAdjustment: true))!.Value;
+
+        Assert.Equal((12.5m, 0m, false, false), (interest.Change, interest.Repayment, interest.Correction, interest.Marked));
+    }
+
     [Fact]
     public void Replay_ReachingTheTargetClearsTheQueue()
     {

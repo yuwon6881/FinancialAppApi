@@ -451,7 +451,11 @@ public static class StabilityReloadLedger
         // Every inflow puts money back: the salary share, an accepted top-up, a transfer in and a
         // balance correction upwards all count. Whole cents, like the client replay, so the figure
         // round-trips through the numeric(18,2) cycle cache.
-        var repayment = change > 0m ? Math.Round(change, 2, MidpointRounding.AwayFromZero) : 0m;
+        // Except interest a commitment earns: it lands in the fund already set aside for that
+        // commitment, so it is not free money to settle a withdrawal with. Counting it both raised the
+        // commitment and paid down what the fund is owed.
+        var commitmentInterest = SavingsGoals.SavingsGoalService.IsInterestTransaction(transaction);
+        var repayment = change > 0m && !commitmentInterest ? Math.Round(change, 2, MidpointRounding.AwayFromZero) : 0m;
         var marked = !transaction.IsAccountBalanceAdjustment && change < 0m
             && !string.Equals(
                 StabilityReloadIntent.Normalize(transaction.StabilityReloadIntent),
@@ -466,7 +470,7 @@ public static class StabilityReloadLedger
             Normalize(transaction.PostedAt),
             transaction.StabilityRepaymentCycles,
             Math.Clamp(transaction.StabilityRecoveryTopUpAmount ?? 0m, 0m, repayment),
-            transaction.IsAccountBalanceAdjustment);
+            transaction.IsAccountBalanceAdjustment && !commitmentInterest);
     }
 
     private static bool IsIncome(Transaction transaction) =>
