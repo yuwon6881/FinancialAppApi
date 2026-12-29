@@ -5,21 +5,24 @@ namespace FinancialAppApi.Services;
 
 public partial class TransactionPersistenceService
 {
+    // Commitments can be funded from any of the four buckets, so a write that takes money out of
+    // any of them waits for commitment funding and completion. Checking only Essentials and Rewards
+    // left a Growth or Stability spend free to land between a completion's coverage check and its
+    // save, so both could use the same money.
     private static bool ReducesCommitmentBacking(Transaction transaction) =>
-        CategoryAttributionService.GetCategoryAmount(transaction, "Essentials") < 0m
-        || CategoryAttributionService.GetCategoryAmount(transaction, "Rewards") < 0m;
+        SavingsGoalFundingBucket.Values.Any(bucket =>
+            CategoryAttributionService.GetCategoryAmount(transaction, bucket) < 0m);
 
     private static bool ReducesCommitmentBacking(Transaction current, Transaction proposed) =>
         IsIncomeLedgerCategory(current.LedgerCategory)
-        || CategoryAttributionService.GetCategoryAmount(proposed, "Essentials")
-            < CategoryAttributionService.GetCategoryAmount(current, "Essentials")
-        || CategoryAttributionService.GetCategoryAmount(proposed, "Rewards")
-            < CategoryAttributionService.GetCategoryAmount(current, "Rewards");
+        || SavingsGoalFundingBucket.Values.Any(bucket =>
+            CategoryAttributionService.GetCategoryAmount(proposed, bucket)
+                < CategoryAttributionService.GetCategoryAmount(current, bucket));
 
     private static bool RemovingReducesCommitmentBacking(Transaction transaction) =>
         IsIncomeLedgerCategory(transaction.LedgerCategory)
-        || CategoryAttributionService.GetCategoryAmount(transaction, "Essentials") > 0m
-        || CategoryAttributionService.GetCategoryAmount(transaction, "Rewards") > 0m;
+        || SavingsGoalFundingBucket.Values.Any(bucket =>
+            CategoryAttributionService.GetCategoryAmount(transaction, bucket) > 0m);
 
     // Legacy claims may only retain the reverse link from the reward.
     private static bool MayRestoreWishlistClaim(Transaction transaction) =>
