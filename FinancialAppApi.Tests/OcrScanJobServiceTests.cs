@@ -19,16 +19,38 @@ public class OcrScanJobServiceTests
         var result = await service.CreateScanJobAsync(
             TestHelpers.DefaultUserId,
             "alice",
-            NewFormFile("receipt.heic", "application/octet-stream", HeicBytes()));
+            NewFormFile("receipt.bin", "application/octet-stream", WebpBytes()));
 
         Assert.Equal(CreateScanJobStatus.Created, result.Status);
         var job = await context.ReceiptScanJobs.SingleAsync();
         Assert.Equal("alice", job.Username);
         Assert.Equal("queued", job.Status);
-        Assert.Equal("image/heic", job.MimeType);
+        Assert.Equal("image/webp", job.MimeType);
         Assert.Equal("receipt", job.ScanType);
-        Assert.EndsWith(".heic", job.StorageObjectPath, StringComparison.Ordinal);
-        Assert.Equal(HeicBytes(), imageStore.Objects[job.StorageObjectPath!]);
+        Assert.EndsWith(".webp", job.StorageObjectPath, StringComparison.Ordinal);
+        Assert.Equal(WebpBytes(), imageStore.Objects[job.StorageObjectPath!]);
+    }
+
+    [Theory]
+    [InlineData("receipt")]
+    [InlineData("receipt-split")]
+    [InlineData("investment")]
+    public async Task CreateScanJobAsync_RefusesHeicBeforeStoringIt(string scanType)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var imageStore = new FakeReceiptImageStore();
+        var service = NewService(context, imageStore);
+
+        var result = await service.CreateScanJobAsync(
+            TestHelpers.DefaultUserId,
+            "alice",
+            NewFormFile("receipt.heic", "image/heic", HeicBytes()),
+            scanType: scanType);
+
+        Assert.Equal(CreateScanJobStatus.UnsupportedImageType, result.Status);
+        Assert.Contains("HEIC", result.Message, StringComparison.Ordinal);
+        Assert.Empty(imageStore.Objects);
+        Assert.Empty(await context.ReceiptScanJobs.ToListAsync());
     }
 
     [Fact]
@@ -40,7 +62,7 @@ public class OcrScanJobServiceTests
         var result = await service.CreateScanJobAsync(
             TestHelpers.DefaultUserId,
             "alice",
-            NewFormFile("activity.heic", "application/octet-stream", HeicBytes()),
+            NewFormFile("activity.jpg", "application/octet-stream", JpegBytes()),
             scanType: "investment");
 
         Assert.Equal(CreateScanJobStatus.Created, result.Status);
@@ -318,6 +340,9 @@ public class OcrScanJobServiceTests
     }
 
     private static byte[] JpegBytes() => [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4];
+
+    private static byte[] WebpBytes() =>
+        [(byte)'R', (byte)'I', (byte)'F', (byte)'F', 4, 0, 0, 0, (byte)'W', (byte)'E', (byte)'B', (byte)'P'];
 
     private static byte[] HeicBytes() =>
         [0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'h', (byte)'e', (byte)'i', (byte)'c'];

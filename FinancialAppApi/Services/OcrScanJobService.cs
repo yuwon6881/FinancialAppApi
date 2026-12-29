@@ -33,6 +33,10 @@ public sealed record ScanJobResponse(
 
 public class OcrScanJobService
 {
+    /// <summary>The image formats the AI reader accepts. HEIC and HEIF are not among them.</summary>
+    internal static readonly IReadOnlySet<string> ScanReadableMimeTypes =
+        new HashSet<string>(StringComparer.Ordinal) { "image/jpeg", "image/png", "image/webp" };
+
     private readonly AppDbContext _context;
     private readonly ReceiptScanRetentionPolicy _retentionPolicy;
     private readonly IReceiptImageStore _imageStore;
@@ -90,7 +94,17 @@ public class OcrScanJobService
         {
             return new CreateScanJobResult(
                 CreateScanJobStatus.UnsupportedImageType,
-                Message: "Unsupported receipt image. Please use JPEG, PNG, WebP, HEIC, or HEIF.");
+                Message: "Unsupported receipt image. Please use JPEG, PNG, or WebP.");
+        }
+
+        // The vault keeps HEIC as it is, but the AI reader only takes JPEG, PNG and WebP. Accepting
+        // one here stored it, queued it, and then failed minutes later with a provider error that
+        // said "try again", which could never work for the same file.
+        if (!ScanReadableMimeTypes.Contains(mimeType))
+        {
+            return new CreateScanJobResult(
+                CreateScanJobStatus.UnsupportedImageType,
+                Message: "This photo is saved as HEIC, which the scanner can't read. Take it with the app's camera, or save it as a JPEG and upload that.");
         }
 
         var now = DateTime.UtcNow;

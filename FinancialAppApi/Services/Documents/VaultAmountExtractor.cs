@@ -43,6 +43,12 @@ public class VaultAmountExtractor
         if (!_aiClient.IsConfigured)
             return new(null, "MYR", null, "Unavailable", "AI amount extraction is not configured.");
 
+        // The vault keeps HEIC photos, but the AI reader cannot open them; asking it only came back
+        // as a provider error that told the person to try again.
+        if (mimeType.StartsWith("image/", StringComparison.Ordinal) &&
+            !OcrScanJobService.ScanReadableMimeTypes.Contains(mimeType))
+            return new(null, "MYR", null, "NotFound", "The amount can't be read from a HEIC photo. Add it manually if needed.");
+
         var base64 = Convert.ToBase64String(data);
         var part = mimeType.StartsWith("image/", StringComparison.Ordinal)
             ? AiPart.FromImage(mimeType, base64)
