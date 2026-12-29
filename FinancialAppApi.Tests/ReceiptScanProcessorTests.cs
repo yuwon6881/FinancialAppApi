@@ -595,6 +595,70 @@ public class ReceiptScanProcessorTests
         Assert.Contains(warnings, warning => warning.Contains("spread over every line"));
     }
 
+    // A misread year or a reference number read as the total used to fill the form as it was.
+    [Fact]
+    public async Task ProcessAsync_ReceiptScanDropsAFutureDateAndAnAmountNoColumnHolds()
+    {
+        var result = await ScanAsync("receipt", """
+            {"description":"Lunch","amount":123456789012345,"date":"2099-01-01","category":"Food","ledgerCategory":"Essentials","confidence":0.9}
+            """);
+
+        Assert.Equal("Lunch", result.GetProperty("description").GetString());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("amount").ValueKind);
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("date").ValueKind);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_SplitScanKeepsOnlyFiguresAReceiptCanHold()
+    {
+        var result = await ScanAsync("receipt-split", """
+            {
+              "description": "Dinner", "date": "2099-01-01", "currency": "MYR", "subtotal": 20, "total": 99999999999999,
+              "category": "Food", "ledgerCategory": "Essentials",
+              "items": [{"name":"Plates","quantity":5000,"unitPrice":2,"lineTotal":null,"confidence":0.9}],
+              "charges": [{"label":"Tax","kind":"tax","operation":"add","basis":"subtotal","amount":null,"ratePercent":600,"sequence":0,"eligibleItemIndexes":[],"confidence":0.9}],
+              "fieldConfidence": {"description":1,"date":1,"currency":1,"subtotal":1,"total":1},
+              "truncated": false, "warnings": [], "confidence": 0.9
+            }
+            """);
+
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("date").ValueKind);
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("total").ValueKind);
+        Assert.Equal(999m, result.GetProperty("items")[0].GetProperty("quantity").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("charges")[0].GetProperty("ratePercent").ValueKind);
+    }
+
+    private static async Task<JsonElement> ScanAsync(string scanType, string modelJson)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "alice", PasswordHash = "hash" });
+        context.TransactionCategories.Add(new TransactionCategory { Id = "food", UserId = "test-user", Name = "Food" });
+        var imageStore = new FakeReceiptImageStore();
+        imageStore.Objects.Add("receipts/scan-1.jpg", "receipt-image"u8.ToArray());
+        context.ReceiptScanJobs.Add(new ReceiptScanJob
+        {
+            Id = "scan-1", UserId = "test-user", Username = "alice", Status = "queued", ScanType = scanType,
+            StorageObjectPath = "receipts/scan-1.jpg", MimeType = "image/jpeg",
+        });
+        await context.SaveChangesAsync();
+        var handler = new DelegateHandler(_ => SuccessResponse(modelJson));
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var processor = new ReceiptScanProcessor(
+            new AiClient(
+                new HttpClient(handler),
+                TestHelpers.NewConfiguration(("OpenAiApiKey", "key"), ("OpenAiModel", "test-model")),
+                NullLogger<AiClient>.Instance),
+            context,
+            imageStore,
+            new TransactionCategoryService(context, cache),
+            NullLogger<ReceiptScanProcessor>.Instance);
+
+        Assert.Equal(ReceiptScanProcessStatus.Processed, await processor.ProcessAsync("scan-1"));
+        var job = context.ReceiptScanJobs.Single();
+        Assert.True(job.Status == "completed", job.ErrorMessage);
+        return JsonDocument.Parse(job.ResultJson!).RootElement.Clone();
+    }
+
     private static HttpResponseMessage SuccessResponse(string text) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(

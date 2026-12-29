@@ -15,6 +15,8 @@ public partial class ReceiptScanProcessor
     // than silently dropped, because the review sheet spreads charges over the kept lines.
     private const int MaxSplitItems = 80;
     private const int MaxSplitCharges = 20;
+    // A grouped line of more than this is a misread number, not a stack of plates.
+    private const decimal MaxSplitQuantity = 999;
 
     // Output budgets. Reasoning counts against the same cap as the answer, so a tight cap cut off a
     // hard-to-read receipt partway and failed it with "try again". A split line costs about 40
@@ -119,15 +121,12 @@ Rules:
         if (root.TryGetProperty("amount", out var amtProp) && amtProp.ValueKind == JsonValueKind.Number &&
             amtProp.TryGetDecimal(out var readAmount))
         {
-            amount = Math.Abs(readAmount);
+            amount = PlausibleMoney(Math.Abs(readAmount));
         }
 
-        string? date = null;
-        if (root.TryGetProperty("date", out var dateProp) && dateProp.ValueKind == JsonValueKind.String &&
-            DateOnly.TryParseExact(dateProp.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
-        {
-            date = parsedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        }
+        var date = root.TryGetProperty("date", out var dateProp) && dateProp.ValueKind == JsonValueKind.String
+            ? PlausibleScanDate(dateProp.GetString())
+            : null;
         var rawCategory = root.TryGetProperty("category", out var catProp) ? catProp.GetString() : null;
         string category = categories.FirstOrDefault(c => string.Equals(c, rawCategory, StringComparison.OrdinalIgnoreCase))
             ?? categories.FirstOrDefault(c => string.Equals(c, "Other", StringComparison.OrdinalIgnoreCase))
@@ -191,12 +190,7 @@ Rules:
 
         var description = (result.Description ?? string.Empty).Trim();
         if (description.Length > 120) description = description[..120].Trim();
-        string? date = null;
-        if (DateOnly.TryParseExact(result.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var parsedDate))
-        {
-            date = parsedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        }
+        var date = PlausibleScanDate(result.Date);
         var category = categories.FirstOrDefault(c =>
                 string.Equals(c, result.Category, StringComparison.OrdinalIgnoreCase))
             ?? categories.FirstOrDefault(c => string.Equals(c, "Other", StringComparison.OrdinalIgnoreCase))
@@ -210,9 +204,9 @@ Rules:
             .Take(MaxSplitItems)
             .Select(item => new ReceiptSplitItem(
                 string.IsNullOrWhiteSpace(item.Name) ? "Unclear item" : item.Name.Trim()[..Math.Min(item.Name.Trim().Length, 120)],
-                item.Quantity > 0 ? Math.Max(1, decimal.Truncate(item.Quantity)) : 1,
-                item.UnitPrice is >= 0 ? item.UnitPrice : null,
-                item.LineTotal is >= 0 ? item.LineTotal : null,
+                item.Quantity > 0 ? Math.Clamp(decimal.Truncate(item.Quantity), 1, MaxSplitQuantity) : 1,
+                PlausibleMoney(item.UnitPrice),
+                PlausibleMoney(item.LineTotal),
                 Math.Clamp(item.Confidence, 0, 1)))
             .ToList();
         // A charge that named specific items but whose whole scope fell outside the kept items
@@ -234,8 +228,9 @@ Rules:
                     charge.Operation is "add" or "subtract" or "included"
                         ? charge.Operation : charge.Kind == "discount" ? "subtract" : "add",
                     charge.Basis == "runningTotal" ? "runningTotal" : "subtotal",
-                    charge.Amount is >= 0 ? charge.Amount : null,
-                    charge.RatePercent is >= 0 ? charge.RatePercent : null,
+                    PlausibleMoney(charge.Amount),
+                    // No tax, charge or discount on a receipt runs past the whole bill.
+                    charge.RatePercent is >= 0 and <= 100 ? charge.RatePercent : null,
                     charge.Sequence >= 0 ? charge.Sequence : index,
                     eligible,
                     Math.Clamp(charge.Confidence, 0, 1));
@@ -270,8 +265,8 @@ Rules:
             Description = description,
             Date = date,
             Currency = string.IsNullOrWhiteSpace(result.Currency) ? null : result.Currency.Trim()[..Math.Min(result.Currency.Trim().Length, 12)],
-            Subtotal = result.Subtotal is >= 0 ? result.Subtotal : null,
-            Total = result.Total is >= 0 ? result.Total : null,
+            Subtotal = PlausibleMoney(result.Subtotal),
+            Total = PlausibleMoney(result.Total),
             Category = category,
             LedgerCategory = ledgerCategory,
             Items = items,
@@ -463,6 +458,24 @@ Rules:
 
         return ScanOutcome.Ok(result);
     }
+
+    /// <summary>
+    /// A figure the app could save. A misread reference or card number can come back as a number
+    /// no amount column holds, and filling the form with it only failed later, at Save.
+    /// </summary>
+    private static decimal? PlausibleMoney(decimal? value) =>
+        value is >= 0 and <= FinancialConstants.MaxMoneyAmount ? value : null;
+
+    /// <summary>
+    /// A printed date that has already happened. A misread year (2062 for 2026) used to fill the
+    /// form with a future date that nothing on screen called out. A day ahead is allowed for time
+    /// zones, the same as an investment scan.
+    /// </summary>
+    private static string? PlausibleScanDate(string? value) =>
+        DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) &&
+        parsed <= DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1))
+            ? parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : null;
 
     private sealed record ScanOutcome(object? Result, string? ErrorMessage)
     {
