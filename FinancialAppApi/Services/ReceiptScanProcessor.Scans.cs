@@ -110,7 +110,7 @@ Rules:
         }
         catch (AiClientException ex)
         {
-            return ScanOutcome.Failed(ex.Message);
+            return ScanOutcome.Failed(ex.Message, ex.IsTransient);
         }
 
         using var resultDoc = JsonDocument.Parse(text);
@@ -183,7 +183,7 @@ Rules:
         }
         catch (AiClientException ex)
         {
-            return ScanOutcome.Failed(ex.Message);
+            return ScanOutcome.Failed(ex.Message, ex.IsTransient);
         }
 
         var result = JsonSerializer.Deserialize<ReceiptSplitScanResult>(text, new JsonSerializerOptions
@@ -354,7 +354,7 @@ Rules:
         }
         catch (AiClientException ex)
         {
-            return ScanOutcome.Failed(ex.Message);
+            return ScanOutcome.Failed(ex.Message, ex.IsTransient);
         }
 
         using var resultDoc = JsonDocument.Parse(text);
@@ -495,9 +495,13 @@ Rules:
         return CurrencyCatalog.Contains(code) ? code : null;
     }
 
-    private sealed record ScanOutcome(object? Result, string? ErrorMessage)
+    /// <summary>What one scan came to: the parsed result, or why it failed.</summary>
+    /// <param name="Result">The parsed scan, when it worked.</param>
+    /// <param name="ErrorMessage">Why it failed, in words the app shows.</param>
+    /// <param name="Transient">The AI provider was busy or out of reach, so the same image can be read later.</param>
+    private sealed record ScanOutcome(object? Result, string? ErrorMessage, bool Transient = false)
     {
         public static ScanOutcome Ok(object result) => new(result, null);
-        public static ScanOutcome Failed(string message) => new(null, message);
+        public static ScanOutcome Failed(string message, bool transient = false) => new(null, message, transient);
     }
 }

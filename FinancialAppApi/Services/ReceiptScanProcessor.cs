@@ -90,6 +90,13 @@ public enum ReceiptScanProcessStatus
 public partial class ReceiptScanProcessor
 {
     public static readonly TimeSpan ProcessingLease = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// How long a scan keeps waiting out a busy or unreachable AI provider before it fails. The
+    /// image is gone from the phone once the upload is accepted, so failing on the first blip asked
+    /// the person to take the photo again for a fault that was never theirs.
+    /// </summary>
+    public static readonly TimeSpan TransientRetryWindow = TimeSpan.FromMinutes(5);
     private readonly AiClient _aiClient;
     private readonly AppDbContext _context;
     private readonly IReceiptImageStore _imageStore;
@@ -208,6 +215,18 @@ public partial class ReceiptScanProcessor
                 "receipt-split" => await ScanReceiptSplitImageAsync(encodedImage, job.MimeType, cancellationToken),
                 _ => await ScanReceiptImageAsync(encodedImage, job.MimeType, cancellationToken)
             };
+            if (outcome.ErrorMessage != null && outcome.Transient &&
+                DateTime.UtcNow - job.CreatedAt < TransientRetryWindow)
+            {
+                // Handed back with its image kept: Cloud Tasks retries on the 503 this status
+                // becomes, and the in-process recovery loop picks queued jobs up again.
+                _logger.LogWarning("Receipt scan job {JobId} met a busy AI provider and will be retried: {Message}", jobId, outcome.ErrorMessage);
+                job.Status = "queued";
+                job.UpdatedAt = DateTime.UtcNow;
+                await _context.SaveChangesAsync(cancellationToken);
+                return ReceiptScanProcessStatus.InProgress;
+            }
+
             if (outcome.ErrorMessage != null)
             {
                 _logger.LogWarning("Receipt scan job {JobId} failed with user-facing error: {Message}", jobId, outcome.ErrorMessage);

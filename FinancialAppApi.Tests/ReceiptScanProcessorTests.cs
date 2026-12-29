@@ -595,6 +595,44 @@ public class ReceiptScanProcessorTests
         Assert.Contains(warnings, warning => warning.Contains("spread over every line"));
     }
 
+    // A busy provider is not the photo's fault, and the phone no longer has the photo once the
+    // upload is accepted: the job keeps its image and goes back in the queue for a while.
+    [Fact]
+    public async Task ProcessAsync_WhenTheProviderIsBusyKeepsTheImageAndRequeues()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.AppUsers.Add(new AppUser { Id = "test-user", Username = "alice", PasswordHash = "hash" });
+        context.TransactionCategories.Add(new TransactionCategory { Id = "food", UserId = "test-user", Name = "Food" });
+        var imageStore = new FakeReceiptImageStore();
+        imageStore.Objects.Add("receipts/scan-1.jpg", "receipt-image"u8.ToArray());
+        context.ReceiptScanJobs.Add(new ReceiptScanJob
+        {
+            Id = "scan-1", UserId = "test-user", Username = "alice", Status = "queued",
+            StorageObjectPath = "receipts/scan-1.jpg", MimeType = "image/jpeg", CreatedAt = DateTime.UtcNow,
+        });
+        await context.SaveChangesAsync();
+        var handler = new DelegateHandler(_ => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        {
+            Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+        });
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var processor = new ReceiptScanProcessor(
+            new AiClient(
+                new HttpClient(handler),
+                TestHelpers.NewConfiguration(("OpenAiApiKey", "key"), ("OpenAiModel", "test-model")),
+                NullLogger<AiClient>.Instance),
+            context,
+            imageStore,
+            new TransactionCategoryService(context, cache),
+            NullLogger<ReceiptScanProcessor>.Instance);
+
+        Assert.Equal(ReceiptScanProcessStatus.InProgress, await processor.ProcessAsync("scan-1"));
+
+        var job = context.ReceiptScanJobs.Single();
+        Assert.Equal("queued", job.Status);
+        Assert.Single(imageStore.Objects);
+    }
+
     // A misread year or a reference number read as the total used to fill the form as it was.
     [Fact]
     public async Task ProcessAsync_ReceiptScanDropsAFutureDateAndAnAmountNoColumnHolds()

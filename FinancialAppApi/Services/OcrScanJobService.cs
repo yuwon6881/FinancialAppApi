@@ -33,6 +33,12 @@ public sealed record ScanJobResponse(
 
 public class OcrScanJobService
 {
+    /// <summary>
+    /// Past this, a scan is not coming back: a read is capped at 100 seconds, a busy provider is
+    /// waited out for five minutes, and the queue holds at most five scans per person.
+    /// </summary>
+    internal static readonly TimeSpan StalledScanAge = TimeSpan.FromMinutes(10);
+
     /// <summary>The image formats the AI reader accepts. HEIC and HEIF are not among them.</summary>
     internal static readonly IReadOnlySet<string> ScanReadableMimeTypes =
         new HashSet<string>(StringComparer.Ordinal) { "image/jpeg", "image/png", "image/webp" };
@@ -173,6 +179,11 @@ public class OcrScanJobService
             return null;
         }
 
+        if (job.Status is "queued" or "processing" && job.CreatedAt < DateTime.UtcNow - StalledScanAge)
+        {
+            job = await StopStalledScanAsync(job.Id, cancellationToken) ?? job;
+        }
+
         object? result = null;
         if (!string.IsNullOrWhiteSpace(job.ResultJson))
         {
@@ -187,6 +198,26 @@ public class OcrScanJobService
             job.CreatedAt,
             job.UpdatedAt,
             job.CompletedAt);
+    }
+
+    /// <summary>
+    /// Fails a scan that has had far longer than any read can take. A job whose worker never ran,
+    /// or whose retries ran out, stayed queued until retention deleted it a day later: the app kept
+    /// showing "Scanning…" the whole time and then dropped the scan without a word.
+    /// </summary>
+    private async Task<ReceiptScanJob?> StopStalledScanAsync(string jobId, CancellationToken cancellationToken)
+    {
+        var tracked = await _context.ReceiptScanJobs.FirstOrDefaultAsync(j => j.Id == jobId, cancellationToken);
+        if (tracked == null || tracked.Status is not ("queued" or "processing")) return tracked;
+
+        var now = DateTime.UtcNow;
+        tracked.Status = "failed";
+        tracked.ErrorMessage = "This scan took too long and was stopped. Please scan it again.";
+        tracked.CompletedAt = now;
+        tracked.UpdatedAt = now;
+        await _context.SaveChangesAsync(cancellationToken);
+        await TryDeleteTerminalImageAsync(tracked);
+        return tracked;
     }
 
     public async Task<bool> DeleteScanJobAsync(

@@ -82,7 +82,7 @@ public partial class AiClient
         }
         catch (AiProviderUnavailableException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new AiClientException("AI service is temporarily unavailable. Please try again.");
+            throw new AiClientException("AI service is temporarily unavailable. Please try again.", isTransient: true);
         }
         catch (OperationCanceledException exception) when (
             !cancellationToken.IsCancellationRequested && exception is not TaskCanceledException)
@@ -251,7 +251,7 @@ public partial class AiClient
         catch (HttpRequestException ex)
         {
             _logger.LogWarning(ex, "AI provider request failed for {Feature} using {Model}.", feature, model);
-            throw new AiClientException("AI service is unreachable. Please try again.");
+            throw new AiClientException("AI service is unreachable. Please try again.", isTransient: true);
         }
 
         if (response.IsSuccessStatusCode) return response;
@@ -281,7 +281,7 @@ public partial class AiClient
                     feature,
                     model,
                     errorBody);
-                throw new AiClientException("AI service rate limit reached. Please wait a moment and try again.");
+                throw new AiClientException("AI service rate limit reached. Please wait a moment and try again.", isTransient: true);
             }
 
             _logger.LogWarning(
@@ -406,5 +406,14 @@ public partial class AiClient
 
 public sealed class AiClientException : Exception
 {
-    public AiClientException(string message) : base(message) { }
+    public AiClientException(string message, bool isTransient = false) : base(message)
+    {
+        IsTransient = isTransient;
+    }
+
+    /// <summary>
+    /// The provider was busy, rate limited or out of reach: nothing about the request was wrong, so
+    /// the same request can succeed a little later. Background work can wait and try again.
+    /// </summary>
+    public bool IsTransient { get; }
 }

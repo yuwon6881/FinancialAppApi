@@ -302,6 +302,47 @@ public class OcrScanJobServiceTests
         Assert.NotNull(job.CompletedAt);
     }
 
+    [Theory]
+    [InlineData("queued")]
+    [InlineData("processing")]
+    public async Task GetScanJobAsync_StopsAScanThatNeverFinished(string status)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var imageStore = new FakeReceiptImageStore();
+        var job = NewJob("stalled", "alice");
+        job.Status = status;
+        job.CreatedAt = DateTime.UtcNow.AddMinutes(-11);
+        imageStore.Objects.Add(job.StorageObjectPath!, JpegBytes());
+        context.ReceiptScanJobs.Add(job);
+        await context.SaveChangesAsync();
+        var service = NewService(context, imageStore);
+
+        var response = await service.GetScanJobAsync(TestHelpers.DefaultUserId, "stalled");
+
+        Assert.NotNull(response);
+        Assert.Equal("failed", response.Status);
+        Assert.Contains("took too long", response.ErrorMessage, StringComparison.Ordinal);
+        Assert.Empty(imageStore.Objects);
+    }
+
+    [Fact]
+    public async Task GetScanJobAsync_LeavesARecentScanRunning()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var imageStore = new FakeReceiptImageStore();
+        var job = NewJob("recent", "alice");
+        job.CreatedAt = DateTime.UtcNow.AddMinutes(-2);
+        imageStore.Objects.Add(job.StorageObjectPath!, JpegBytes());
+        context.ReceiptScanJobs.Add(job);
+        await context.SaveChangesAsync();
+        var service = NewService(context, imageStore);
+
+        var response = await service.GetScanJobAsync(TestHelpers.DefaultUserId, "recent");
+
+        Assert.Equal("queued", response!.Status);
+        Assert.Single(imageStore.Objects);
+    }
+
     private static OcrScanJobService NewService(
         Database.AppDbContext context,
         IReceiptImageStore imageStore,
