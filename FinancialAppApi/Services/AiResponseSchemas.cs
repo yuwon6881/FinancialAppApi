@@ -97,12 +97,13 @@ internal static class AiResponseSchemas
         {
             ["description"] = Str("Merchant name or short purchase description."),
             ["amount"] = NullableNumber("Final non-negative total paid."),
+            ["currency"] = NullableString("ISO 4217 code of the currency the total is printed in, such as MYR or SGD; null if not shown."),
             ["date"] = NullableString("Visible receipt date in YYYY-MM-DD format; null if unclear."),
             ["category"] = Str(enums: categories),
             ["ledgerCategory"] = Str(enums: ["Essentials", "Growth", "Stability", "Rewards"]),
             ["confidence"] = Num("Overall extraction confidence from 0 to 1.", 0, 1)
         },
-        ["description", "amount", "date", "category", "ledgerCategory", "confidence"]);
+        ["description", "amount", "currency", "date", "category", "ledgerCategory", "confidence"]);
 
     public static object ReceiptSplit(IReadOnlyList<string> categories) => Obj(
         new Dictionary<string, object>

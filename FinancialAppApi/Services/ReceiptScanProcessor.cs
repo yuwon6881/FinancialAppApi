@@ -12,7 +12,10 @@ public record ReceiptScanResult(
     string Category,
     string LedgerCategory,
     string TxType,
-    double Confidence);
+    double Confidence,
+    // The ISO code the total is printed in, or null when the receipt does not show one. The ledger
+    // records ringgit, so a foreign total must not land in the amount as if it were.
+    string? Currency = null);
 
 public sealed record ReceiptSplitItem(
     string Name,

@@ -628,6 +628,41 @@ public class ReceiptScanProcessorTests
         Assert.Equal(JsonValueKind.Null, result.GetProperty("charges")[0].GetProperty("ratePercent").ValueKind);
     }
 
+    // The ledger records ringgit: a foreign total must reach the form marked as foreign, and "RM"
+    // must not read as a foreign code.
+    [Theory]
+    [InlineData("\"SGD\"", "SGD")]
+    [InlineData("\"rm\"", "MYR")]
+    [InlineData("\"S$\"", "SGD")]
+    [InlineData("\"$\"", null)]
+    [InlineData("\"XYZ\"", null)]
+    [InlineData("null", null)]
+    public async Task ProcessAsync_ReceiptScanReportsTheCurrencyTheTotalIsPrintedIn(string modelCurrency, string? expected)
+    {
+        var result = await ScanAsync("receipt", $$"""
+            {"description":"Lunch","amount":12.5,"currency":{{modelCurrency}},"date":null,"category":"Food","ledgerCategory":"Essentials","confidence":0.9}
+            """);
+
+        Assert.Equal(expected, result.GetProperty("currency").GetString());
+    }
+
+    [Fact]
+    public async Task ProcessAsync_SplitScanReadsRmAsRinggit()
+    {
+        var result = await ScanAsync("receipt-split", """
+            {
+              "description": "Dinner", "date": null, "currency": "RM", "subtotal": 10, "total": 10,
+              "category": "Food", "ledgerCategory": "Essentials",
+              "items": [{"name":"Rice","quantity":1,"unitPrice":10,"lineTotal":10,"confidence":0.9}],
+              "charges": [],
+              "fieldConfidence": {"description":1,"date":1,"currency":1,"subtotal":1,"total":1},
+              "truncated": false, "warnings": [], "confidence": 0.9
+            }
+            """);
+
+        Assert.Equal("MYR", result.GetProperty("currency").GetString());
+    }
+
     private static async Task<JsonElement> ScanAsync(string scanType, string modelJson)
     {
         await using var context = TestHelpers.NewInMemoryContext();

@@ -36,6 +36,7 @@ public partial class ReceiptScanProcessor
 Rules:
 - description: use the merchant/store name if visible; otherwise describe the purchase type
 - amount: extract the final TOTAL amount (after tax/tip if applicable); return as a plain, non-negative number
+- currency: the ISO 4217 code of the currency the total is printed in, from the code or symbol shown (RM means MYR, S$ means SGD); null when the receipt shows none or the symbol could be several currencies
 - date: only return a date if you can clearly read it on the receipt; otherwise null
 - category: pick the single most fitting category from the available list. Do not invent a category.
 - ledgerCategory: pick the single most fitting ledger category (Essentials is typically for food/transport/bills, Rewards for entertainment/shopping, Growth for investments/education, Stability for savings/insurance). A receipt is always spending, so never return Income.
@@ -142,7 +143,11 @@ Rules:
             return ScanOutcome.Failed("Could not read a merchant or total from the receipt. Please try a clearer photo.");
         }
 
-        return ScanOutcome.Ok(new ReceiptScanResult(description, amount, date, category, ledgerCategory, "outflow", confidence));
+        var currency = root.TryGetProperty("currency", out var currencyProp) && currencyProp.ValueKind == JsonValueKind.String
+            ? NormalizeScanCurrency(currencyProp.GetString())
+            : null;
+
+        return ScanOutcome.Ok(new ReceiptScanResult(description, amount, date, category, ledgerCategory, "outflow", confidence, currency));
     }
 
     private async Task<ScanOutcome> ScanReceiptSplitImageAsync(
@@ -264,7 +269,7 @@ Rules:
         {
             Description = description,
             Date = date,
-            Currency = string.IsNullOrWhiteSpace(result.Currency) ? null : result.Currency.Trim()[..Math.Min(result.Currency.Trim().Length, 12)],
+            Currency = NormalizeScanCurrency(result.Currency),
             Subtotal = PlausibleMoney(result.Subtotal),
             Total = PlausibleMoney(result.Total),
             Category = category,
@@ -476,6 +481,19 @@ Rules:
         parsed <= DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1))
             ? parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
             : null;
+
+    /// <summary>
+    /// The printed currency as an ISO code the app knows, or null. Ringgit is usually printed "RM",
+    /// and a sheet that compared that to MYR warned about a foreign receipt that was not foreign.
+    /// A bare "$" could be several currencies, so it is left unread rather than guessed.
+    /// </summary>
+    private static string? NormalizeScanCurrency(string? value)
+    {
+        var code = value?.Trim().ToUpperInvariant();
+        if (code is "RM" or "MYR" or "RINGGIT") return "MYR";
+        if (code is "S$" or "SG$") return "SGD";
+        return CurrencyCatalog.Contains(code) ? code : null;
+    }
 
     private sealed record ScanOutcome(object? Result, string? ErrorMessage)
     {
