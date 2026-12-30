@@ -184,7 +184,10 @@ public class RecurringPaymentService
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<CreateRecurringPaymentResult> CreateRecurringPaymentAsync(RecurringPayment payment, CancellationToken cancellationToken = default)
+    public async Task<CreateRecurringPaymentResult> CreateRecurringPaymentAsync(
+        RecurringPayment payment,
+        CancellationToken cancellationToken = default,
+        DateOnly? madeOn = null)
     {
         // Idempotency: the offline outbox sends a client-generated id ("rec-...") and may replay
         // the same create on retry (e.g. the write committed but the response was lost during a
@@ -220,7 +223,8 @@ public class RecurringPaymentService
             var requestedStart = DateOnly.TryParseExact(payment.StartDate, "yyyy-MM-dd", out var start)
                 ? start
                 : _clock.Today;
-            payment.OccurrenceTrackingStartDate = requestedStart > _clock.Today ? requestedStart : _clock.Today;
+            var added = _occurrences.ChangeDay(madeOn);
+            payment.OccurrenceTrackingStartDate = requestedStart > added ? requestedStart : added;
         }
         payment.AccountId = payment.AccountId.Trim();
         _context.RecurringPayments.Add(payment);
@@ -240,7 +244,11 @@ public class RecurringPaymentService
         return new CreateRecurringPaymentResult(CreateRecurringPaymentStatus.Created, payment);
     }
 
-    public async Task<ToggleRecurringPaymentResult> ToggleActiveAsync(string id, bool? active = null, CancellationToken cancellationToken = default)
+    public async Task<ToggleRecurringPaymentResult> ToggleActiveAsync(
+        string id,
+        bool? active = null,
+        CancellationToken cancellationToken = default,
+        DateOnly? madeOn = null)
     {
         await using var lease = await _paymentLock.AcquireAsync(id, cancellationToken);
         var payment = await _context.RecurringPayments.FindAsync([id], cancellationToken);
@@ -280,12 +288,13 @@ public class RecurringPaymentService
         }
         if (payment.Active != desired)
         {
-            await _occurrences.PreserveThroughTodayAndResetFutureAsync(
+            var changed = await _occurrences.PreserveThroughTodayAndResetFutureAsync(
                 payment,
                 preserveThroughToday: !desired,
-                cancellationToken);
+                cancellationToken,
+                madeOn);
             payment.Active = desired;
-            if (desired) payment.OccurrenceTrackingStartDate = _clock.Today;
+            if (desired) payment.OccurrenceTrackingStartDate = changed;
             await _context.SaveChangesAsync(cancellationToken);
         }
 
@@ -298,7 +307,8 @@ public class RecurringPaymentService
         string id,
         RecurringPayment updated,
         CancellationToken cancellationToken = default,
-        RecurringPayment? seen = null)
+        RecurringPayment? seen = null,
+        DateOnly? madeOn = null)
     {
         await using var lease = await _paymentLock.AcquireAsync(id, cancellationToken);
         var existing = await _context.RecurringPayments.FindAsync([id], cancellationToken);
@@ -374,9 +384,10 @@ public class RecurringPaymentService
         }
 
         var wasActive = existing.Active;
-        await _occurrences.PreserveThroughTodayAndResetFutureAsync(
-            existing, preserveThroughToday: wasActive, cancellationToken: cancellationToken);
-        if (!wasActive && updated.Active) existing.OccurrenceTrackingStartDate = _clock.Today;
+        // A loan's bill follows the loan's own schedule, which the day of an edit doesn't move.
+        var changed = await _occurrences.PreserveThroughTodayAndResetFutureAsync(
+            existing, preserveThroughToday: wasActive, cancellationToken, linkedLoan is null ? madeOn : null);
+        if (!wasActive && updated.Active) existing.OccurrenceTrackingStartDate = changed;
 
         existing.Name = updated.Name;
         existing.AmountMode = updated.AmountMode;
@@ -416,7 +427,8 @@ public class RecurringPaymentService
 
     public async Task<DeleteRecurringPaymentResult> DeleteRecurringPaymentAsync(
         string id,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateOnly? madeOn = null)
     {
         await using var lease = await _paymentLock.AcquireAsync(id, cancellationToken);
         var payment = await _context.RecurringPayments.FindAsync([id], cancellationToken);
@@ -449,7 +461,8 @@ public class RecurringPaymentService
                 Message: "Finish or delete the partial payments before deleting this recurring bill.");
         }
 
-        await _occurrences.PreserveThroughTodayAndResetFutureAsync(payment, cancellationToken: cancellationToken);
+        await _occurrences.PreserveThroughTodayAndResetFutureAsync(
+            payment, cancellationToken: cancellationToken, madeOn: madeOn);
         _context.RecurringPayments.Remove(payment);
         try
         {

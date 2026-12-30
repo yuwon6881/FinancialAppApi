@@ -37,6 +37,8 @@ public class WishlistController : ControllerBase
     public async Task<ActionResult<WishlistItemDto>> PostWishlistItem(WishlistItemMutationDto dto)
     {
         var item = ToWishlistItem(dto);
+        // A new reward's number is the database's to give. One sent along could belong to another row.
+        item.Id = 0;
         var result = await _wishlistService.CreateWishlistItemAsync(item, HttpContext.RequestAborted);
         if (result.Status == WishlistMutationStatus.NameRequired ||
             result.Status == WishlistMutationStatus.PriceInvalid)

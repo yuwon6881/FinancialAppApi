@@ -37,6 +37,33 @@ public class WishlistIntegrationTests(FinancialApiFactory factory)
         Assert.Contains(list.EnumerateArray(), i => i.GetProperty("id").GetInt32() == id);
     }
 
+    [Theory]
+    [InlineData("/api/wishlist", "price")]
+    [InlineData("/api/savings-goals", "targetAmount")]
+    public async Task ANumberSentWithANewOne_IsNotTheNumberItGets(string path, string amount)
+    {
+        var client = await CreateSignedInClientAsync();
+        var body = new Dictionary<string, object>
+        {
+            ["id"] = 4_242_424,
+            ["name"] = "Camera",
+            [amount] = ObfuscationHelper.Obfuscate(250m),
+            ["earmarkedAmount"] = ObfuscationHelper.Obfuscate(0m),
+            ["targetDate"] = "2027-06-01",
+            ["fundingBucket"] = "Rewards",
+            ["priority"] = "Medium",
+        };
+
+        var first = await client.PostAsJsonAsync(path, body);
+        var second = await client.PostAsJsonAsync(path, body);
+
+        // Taken as given, the second would have run into the first, whoever that one belongs to.
+        Assert.Equal((HttpStatusCode.Created, HttpStatusCode.Created), (first.StatusCode, second.StatusCode));
+        var saved = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.DoesNotContain(saved.EnumerateArray(), row => row.GetProperty("id").GetInt32() == 4_242_424);
+        Assert.Equal(2, saved.GetArrayLength());
+    }
+
     [Fact]
     public async Task PostWishlistItem_WithEmptyName_Returns400()
     {
