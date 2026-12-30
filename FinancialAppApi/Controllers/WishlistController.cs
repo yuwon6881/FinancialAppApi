@@ -1,6 +1,7 @@
 using System.Text.Json;
 using FinancialAppApi.Database;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using FinancialAppApi.Models;
 using FinancialAppApi.Filters;
 using FinancialAppApi.Services;
@@ -53,10 +54,14 @@ public class WishlistController : ControllerBase
     // PUT: api/wishlist/{id}
     [HttpPut("{id}")]
     [RefreshSlices(RefreshSliceNames.Wishlist)]
-    public async Task<IActionResult> PutWishlistItem(int id, WishlistItemMutationDto dto)
+    public async Task<IActionResult> PutWishlistItem(int id, UpdateWishlistItemDto dto)
     {
-        var updatedItem = ToWishlistItem(dto);
-        var result = await _wishlistService.UpdateWishlistItemAsync(id, updatedItem, HttpContext.RequestAborted);
+        var result = await _wishlistService.UpdateWishlistItemAsync(
+            id,
+            ToWishlistItem(dto),
+            HttpContext.RequestAborted,
+            dto.Seen is null ? null : ToWishlistItem(dto.Seen),
+            dto.FocusReturnsTo);
         return result.Status switch
         {
             WishlistMutationStatus.IdMismatch => BadRequest(new { message = result.Message }),
@@ -69,15 +74,19 @@ public class WishlistController : ControllerBase
 
     // DELETE: api/wishlist/{id}
     [HttpDelete("{id}")]
-    public async Task<IActionResult> DeleteWishlistItem(int id)
+    public async Task<IActionResult> DeleteWishlistItem(int id, [FromQuery] bool onlyIfOpen = false)
     {
-        var result = await _wishlistService.DeleteWishlistItemAsync(id, HttpContext.RequestAborted);
-        if (result == WishlistMutationStatus.NotFound)
+        var result = await _wishlistService.DeleteWishlistItemAsync(id, HttpContext.RequestAborted, onlyIfOpen);
+        if (result.Status == WishlistMutationStatus.AlreadyPurchased)
+        {
+            return Conflict(new { message = result.Message });
+        }
+        if (result.Status == WishlistMutationStatus.NotFound)
         {
             return NotFound();
         }
 
-        return NoContent();
+        return Ok(MapToDto(result.Item!));
     }
 
     // POST: api/wishlist/{id}/purchase
@@ -134,7 +143,7 @@ public class WishlistController : ControllerBase
         return new WishlistItem
         {
             Id = dto.Id,
-            Name = dto.Name,
+            Name = dto.Name?.Trim() ?? string.Empty,
             Price = Math.Round(ReadWireAmount(dto.Price), 2, MidpointRounding.AwayFromZero),
             Priority = dto.Priority,
             IsPurchased = dto.IsPurchased,
@@ -201,6 +210,16 @@ public class WishlistItemMutationDto
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public bool IsActive { get; set; }
     public string? ClientKey { get; set; }
+}
+
+public sealed class UpdateWishlistItemDto : WishlistItemMutationDto
+{
+    // The reward as the device had it when the edit was made. What the edit left as it was then is
+    // no part of it, so a change made on another device meanwhile stays.
+    [ValidateNever]
+    public WishlistItemMutationDto? Seen { get; set; }
+    /// <summary>Undo only: the reward that was in focus before this one was given it.</summary>
+    public int? FocusReturnsTo { get; set; }
 }
 
 public class WishlistItemDto

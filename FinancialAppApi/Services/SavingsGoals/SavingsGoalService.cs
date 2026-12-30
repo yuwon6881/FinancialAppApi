@@ -291,10 +291,16 @@ public partial class SavingsGoalService
         return new SavingsGoalResult(SavingsGoalMutationStatus.Success, snapshot);
     }
 
+    /// <summary>
+    /// Saves an edit. What it left as it was in <paramref name="seen"/>, the commitment as the device
+    /// had it, is taken from the commitment as it is now: one edited on a phone that had not heard of
+    /// its completion used to put the deadline back to the round already done.
+    /// </summary>
     public async Task<SavingsGoalResult> UpdateGoalAsync(
         int id,
         SavingsGoal updated,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        SavingsGoal? seen = null)
     {
         if (id != updated.Id)
         {
@@ -314,6 +320,16 @@ public partial class SavingsGoalService
         // An edit that names no bucket keeps the commitment where it is; it must not fall back to
         // Rewards and move an Essentials, Growth or Stability earmark without being asked.
         if (string.IsNullOrWhiteSpace(updated.FundingBucket)) updated.FundingBucket = goal.FundingBucket;
+        if (seen != null)
+        {
+            EditMerge.KeepChangesMadeElsewhere(updated, seen, goal,
+                [nameof(SavingsGoal.Name)],
+                [nameof(SavingsGoal.TargetAmount)],
+                [nameof(SavingsGoal.TargetDate)],
+                [nameof(SavingsGoal.Priority)],
+                [nameof(SavingsGoal.FundingBucket)],
+                [nameof(SavingsGoal.IsRecurring), nameof(SavingsGoal.RecurrenceMonths)]);
+        }
         var validation = Validate(updated);
         if (validation != null) return validation;
 
@@ -355,9 +371,11 @@ public partial class SavingsGoalService
         goal.IsRecurring = updated.IsRecurring;
         goal.RecurrenceMonths = updated.RecurrenceMonths;
         goal.RecurrenceDayOfMonth = updated.IsRecurring
-            ? targetDateChanged
-                ? updated.TargetDate.Day
-                : NormalizeRecurrenceDay(updated.RecurrenceDayOfMonth ?? goal.RecurrenceDayOfMonth, updated.TargetDate.Day)
+            // A new deadline sets a new day, unless an Undo names the one it had before: 28 February
+            // cannot show that it stood for the 31st.
+            ? RestoredRecurrenceDay(
+                targetDateChanged ? updated.RecurrenceDayOfMonth : goal.RecurrenceDayOfMonth ?? updated.RecurrenceDayOfMonth,
+                updated.TargetDate)
             : null;
         InvalidateCompletionUndo(goal);
 
@@ -378,11 +396,11 @@ public partial class SavingsGoalService
     /// Deleting a goal releases its earmark: the money was never moved anywhere, so it simply stops
     /// being claimed and reappears as free-to-spend.
     /// </summary>
-    public async Task<SavingsGoalMutationStatus> DeleteGoalAsync(int id, CancellationToken cancellationToken = default)
+    public async Task<SavingsGoalResult> DeleteGoalAsync(int id, CancellationToken cancellationToken = default)
     {
         await using var poolLock = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);
         var goal = await _context.SavingsGoals.FindAsync([id], cancellationToken);
-        if (goal == null) return SavingsGoalMutationStatus.NotFound;
+        if (goal == null) return new SavingsGoalResult(SavingsGoalMutationStatus.NotFound);
 
         _context.SavingsGoals.Remove(goal);
         try
@@ -391,10 +409,10 @@ public partial class SavingsGoalService
         }
         catch (DbUpdateConcurrencyException)
         {
-            return SavingsGoalMutationStatus.Conflict;
+            return new SavingsGoalResult(SavingsGoalMutationStatus.Conflict);
         }
 
-        return SavingsGoalMutationStatus.Success;
+        return new SavingsGoalResult(SavingsGoalMutationStatus.Success, goal);
     }
 
     /// <summary>

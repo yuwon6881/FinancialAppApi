@@ -627,7 +627,7 @@ public class SavingsGoalServiceTests
         await context.SaveChangesAsync();
         var service = NewService(context);
 
-        Assert.Equal(SavingsGoalMutationStatus.Success, await service.DeleteGoalAsync(goal.Id));
+        Assert.Equal(SavingsGoalMutationStatus.Success, (await service.DeleteGoalAsync(goal.Id)).Status);
 
         var summary = await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Rewards);
         Assert.Equal(0m, summary.TotalEarmarked);
@@ -1456,6 +1456,85 @@ public class SavingsGoalServiceTests
         var loaded = await service.GetGoalsAsync();
         var completed = Assert.Single(loaded);
         Assert.Equal(2240m, completed.CompletedAmount);
+    }
+
+    [Fact]
+    public async Task UpdateGoalAsync_LeavesARoundCompletedOnAnotherDevice()
+    {
+        await using var context = NewContext(rewardsBalance: 1000m);
+        var goal = NewGoal("Insurance", 300m, new DateOnly(2026, 7, 10), earmarked: 300m);
+        goal.IsRecurring = true;
+        goal.RecurrenceMonths = 12;
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+        SavingsGoal AsLastSeen(string name)
+        {
+            var copy = NewGoal(name, 300m, new DateOnly(2026, 7, 10));
+            copy.Id = goal.Id;
+            copy.IsRecurring = true;
+            copy.RecurrenceMonths = 12;
+            return copy;
+        }
+        await service.CompleteGoalAsync(goal.Id, "acct-rewards");
+
+        await service.UpdateGoalAsync(goal.Id, AsLastSeen("Car insurance"), seen: AsLastSeen("Insurance"));
+
+        var saved = context.SavingsGoals.Single();
+        Assert.Equal("Car insurance", saved.Name);
+        Assert.Equal(new DateTime(2027, 7, 10), saved.TargetDate);
+    }
+
+    [Fact]
+    public async Task UpdateGoalAsync_UndoingANewDeadlinePutsBackTheDayItRepeatsOn()
+    {
+        await using var context = NewContext(rewardsBalance: 1000m);
+        var goal = NewGoal("Rent top-up", 300m, new DateOnly(2027, 2, 28));
+        goal.IsRecurring = true;
+        goal.RecurrenceMonths = 1;
+        goal.RecurrenceDayOfMonth = 31;
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+        SavingsGoal With(DateOnly date, int? repeatsOn)
+        {
+            var copy = NewGoal("Rent top-up", 300m, date);
+            copy.Id = goal.Id;
+            copy.IsRecurring = true;
+            copy.RecurrenceMonths = 1;
+            copy.RecurrenceDayOfMonth = repeatsOn;
+            return copy;
+        }
+
+        await service.UpdateGoalAsync(goal.Id, With(new DateOnly(2027, 3, 5), null));
+        Assert.Equal(5, context.SavingsGoals.Single().RecurrenceDayOfMonth);
+        await service.UpdateGoalAsync(goal.Id, With(new DateOnly(2027, 2, 28), 31), seen: With(new DateOnly(2027, 3, 5), null));
+
+        Assert.Equal(31, context.SavingsGoals.Single().RecurrenceDayOfMonth);
+    }
+
+    [Fact]
+    public async Task DeleteGoalAsync_AnswersWithWhatWasSetAside()
+    {
+        await using var context = NewContext(rewardsBalance: 1000m);
+        var goal = NewGoal("Laptop", 900m, new DateOnly(2026, 12, 1), earmarked: 250m);
+        context.SavingsGoals.Add(goal);
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context).DeleteGoalAsync(goal.Id);
+
+        Assert.Equal(250m, result.Goal!.EarmarkedAmount);
+        Assert.Empty(context.SavingsGoals);
+    }
+
+    [Fact]
+    public async Task CreateGoalAsync_RefusesANameTooLongToStore()
+    {
+        await using var context = NewContext(rewardsBalance: 1000m);
+
+        var result = await NewService(context).CreateGoalAsync(NewGoal(new string('x', 201), 100m, new DateOnly(2026, 12, 1)));
+
+        Assert.Equal(SavingsGoalMutationStatus.NameRequired, result.Status);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider

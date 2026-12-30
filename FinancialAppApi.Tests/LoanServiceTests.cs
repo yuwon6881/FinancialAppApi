@@ -1,6 +1,7 @@
 using FinancialAppApi.Services;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.Loans;
+using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Tests;
 
@@ -392,7 +393,7 @@ public sealed class LoanServiceTests
         context.LoanRepaymentActions.Add(NewFullSettlementAction());
         await context.SaveChangesAsync();
 
-        var status = await new LoanService(context).DeleteLoanAsync("loan-one");
+        var status = (await new LoanService(context).DeleteLoanAsync("loan-one")).Status;
 
         Assert.Equal(LoanMutationStatus.SettlementStanding, status);
         Assert.NotNull(await context.Loans.FindAsync("loan-one"));
@@ -417,10 +418,82 @@ public sealed class LoanServiceTests
         });
         await context.SaveChangesAsync();
 
-        var status = await new LoanService(context).DeleteLoanAsync("loan-one");
+        var status = (await new LoanService(context).DeleteLoanAsync("loan-one")).Status;
 
         Assert.Equal(LoanMutationStatus.Success, status);
         Assert.Empty(context.LoanRepaymentActions);
+    }
+
+    [Fact]
+    public async Task UpdateLoanAsync_LeavesWhatAnotherDeviceChangedMeanwhile()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.RecurringPayments.Add(NewPayment());
+        context.Loans.Add(NewLoan());
+        await context.SaveChangesAsync();
+        // The rate was refinanced on the web after the phone last looked.
+        var refinanced = NewLoan();
+        refinanced.AnnualRatePercent = 4.5m;
+        refinanced.TermPeriods = 24;
+        await new LoanService(context).UpdateLoanAsync("loan-one", refinanced);
+        var renamed = NewLoan();
+        renamed.Name = "Car loan";
+
+        var result = await new LoanService(context).UpdateLoanAsync("loan-one", renamed, seen: NewLoan());
+
+        Assert.Equal(LoanMutationStatus.Success, result.Status);
+        var saved = await context.Loans.AsNoTracking().SingleAsync();
+        Assert.Equal("Car loan", saved.Name);
+        Assert.Equal(4.5m, saved.AnnualRatePercent);
+        Assert.Equal(24, saved.TermPeriods);
+        Assert.Equal("2027-12-01", (await context.RecurringPayments.AsNoTracking().SingleAsync()).EndDate);
+    }
+
+    [Theory]
+    [InlineData(true, null, null)]
+    [InlineData(false, null, "2026-10-01")]
+    [InlineData(true, "2028-01-01", "2028-01-01")]
+    public async Task UndoingAnAddedLoan_TakesItsEndOffTheBill(bool undo, string? endSetSince, string? expectedEnd)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.RecurringPayments.Add(NewPayment());
+        await context.SaveChangesAsync();
+        var service = new LoanService(context);
+        Assert.Equal(LoanMutationStatus.Success, (await service.CreateLoanAsync(NewLoan())).Status);
+        var bill = await context.RecurringPayments.SingleAsync();
+        Assert.Equal("2026-10-01", bill.EndDate);
+        if (endSetSince is not null) bill.EndDate = endSetSince;
+        await context.SaveChangesAsync();
+
+        var result = await service.DeleteLoanAsync("loan-one", reopenBill: undo);
+
+        Assert.Equal("Test loan", result.View!.Loan.Name);
+        Assert.Equal(expectedEnd, (await context.RecurringPayments.AsNoTracking().SingleAsync()).EndDate);
+    }
+
+    [Fact]
+    public async Task UndoingAMoveToAnotherBill_TakesTheLoansEndOffThatBill()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var first = NewPayment();
+        first.EndDate = "2026-10-01";
+        var second = NewPayment();
+        second.Id = "bill-other";
+        context.RecurringPayments.AddRange(first, second);
+        context.Loans.Add(NewLoan());
+        await context.SaveChangesAsync();
+        var moved = NewLoan();
+        moved.RecurringPaymentId = "bill-other";
+        var service = new LoanService(context);
+        await service.UpdateLoanAsync("loan-one", moved);
+        Assert.Equal("2026-10-01", (await context.RecurringPayments.AsNoTracking().SingleAsync(bill => bill.Id == "bill-other")).EndDate);
+        var seen = NewLoan();
+        seen.RecurringPaymentId = "bill-other";
+
+        await service.UpdateLoanAsync("loan-one", NewLoan(), seen: seen, reopenBill: true);
+
+        Assert.Null((await context.RecurringPayments.AsNoTracking().SingleAsync(bill => bill.Id == "bill-other")).EndDate);
+        Assert.Equal("2026-10-01", (await context.RecurringPayments.AsNoTracking().SingleAsync(bill => bill.Id == "bill-loan")).EndDate);
     }
 
     [Theory]

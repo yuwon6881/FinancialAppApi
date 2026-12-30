@@ -135,6 +135,10 @@ public sealed class LoanService
         }
         catch (DbUpdateException)
         {
+            // The same add sent twice, when its first answer was lost on the way back.
+            _context.ChangeTracker.Clear();
+            if (await GetLoanAsync(loan.Id, cancellationToken) is { } sentTwice)
+                return new LoanResult(LoanMutationStatus.Success, sentTwice);
             return new LoanResult(
                 LoanMutationStatus.Conflict,
                 Message: "This loan could not be saved because its bill is already linked to another loan.");
@@ -145,10 +149,18 @@ public sealed class LoanService
             await GetLoanAsync(loan.Id, cancellationToken));
     }
 
+    /// <summary>
+    /// Saves an edit. What it left as it was in <paramref name="seen"/>, the loan as the device had it,
+    /// is taken from the loan as it is now. Linking a loan gives an open-ended bill the loan's last
+    /// payment as its end, so an Undo that moves the loan off a bill passes <paramref name="reopenBill"/>
+    /// to take that end away again.
+    /// </summary>
     public async Task<LoanResult> UpdateLoanAsync(
         string id,
         Loan updated,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Loan? seen = null,
+        bool reopenBill = false)
     {
         if (!string.Equals(id, updated.Id, StringComparison.Ordinal))
             return new LoanResult(LoanMutationStatus.IdMismatch, Message: "ID mismatch.");
@@ -172,6 +184,17 @@ public sealed class LoanService
             return new LoanResult(LoanMutationStatus.Conflict, Message: "Undo the full settlement before editing this loan.");
         }
 
+        if (seen != null)
+        {
+            EditMerge.KeepChangesMadeElsewhere(updated, seen, loan,
+                [nameof(Loan.Name)],
+                [nameof(Loan.RecurringPaymentId)],
+                [nameof(Loan.OpeningPrincipal), nameof(Loan.TrackingStartDate)],
+                [nameof(Loan.AnnualRatePercent), nameof(Loan.RateBasis)],
+                [nameof(Loan.TermPeriods)],
+                [nameof(Loan.InterestMethod)]);
+        }
+
         var linkChanged = !string.Equals(updated.RecurringPaymentId, loan.RecurringPaymentId, StringComparison.Ordinal);
         var termChanged = updated.TermPeriods != loan.TermPeriods || updated.TrackingStartDate != loan.TrackingStartDate;
 
@@ -184,6 +207,8 @@ public sealed class LoanService
             cancellationToken,
             allowMissingExistingLink: !linkChanged);
         if (paymentStatus != null) return paymentStatus;
+
+        if (linkChanged && reopenBill) await ReopenBillAsync(loan, cancellationToken);
 
         loan.Name = updated.Name.Trim();
         loan.OpeningPrincipal = updated.OpeningPrincipal;
@@ -240,13 +265,21 @@ public sealed class LoanService
             await GetLoanAsync(id, cancellationToken));
     }
 
-    public async Task<LoanMutationStatus> DeleteLoanAsync(
+    /// <summary>
+    /// Deletes a loan and answers with it, so an Undo restores what was there. The bill keeps the end
+    /// the loan gave it, unless this is itself the Undo of adding the loan (<paramref name="reopenBill"/>).
+    /// </summary>
+    public async Task<LoanResult> DeleteLoanAsync(
         string id,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool reopenBill = false)
     {
+        var view = await GetLoanAsync(id, cancellationToken);
+        if (view == null) return new LoanResult(LoanMutationStatus.NotFound);
+        await using var lease = await _paymentLock.AcquireAsync(view.Loan.RecurringPaymentId, cancellationToken);
         var loan = await _context.Loans
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
-        if (loan == null) return LoanMutationStatus.NotFound;
+        if (loan == null) return new LoanResult(LoanMutationStatus.NotFound);
 
         var repaymentActions = await _context.LoanRepaymentActions
             .Where(action => action.LoanId == id)
@@ -258,8 +291,9 @@ public sealed class LoanService
         // user undoes the settlement first and then deletes.
         if (repaymentActions.Any(action => action.Kind == LoanRepaymentActionKind.FullSettlement))
         {
-            return LoanMutationStatus.SettlementStanding;
+            return new LoanResult(LoanMutationStatus.SettlementStanding);
         }
+        if (reopenBill) await ReopenBillAsync(loan, cancellationToken);
 
         // Advance-cycle rows are undo handles for a loan that is about to stop existing. Their ledger
         // transactions stay — they are real settlements of real occurrences — but the handles cannot
@@ -267,7 +301,18 @@ public sealed class LoanService
         _context.LoanRepaymentActions.RemoveRange(repaymentActions);
         _context.Loans.Remove(loan);
         await _context.SaveChangesAsync(cancellationToken);
-        return LoanMutationStatus.Success;
+        return new LoanResult(LoanMutationStatus.Success, view);
+    }
+
+    /// <summary>Takes the loan's end off its bill, unless the bill has been given another one since.</summary>
+    private async Task ReopenBillAsync(Loan loan, CancellationToken cancellationToken)
+    {
+        var bill = await _context.RecurringPayments
+            .FirstOrDefaultAsync(candidate => candidate.Id == loan.RecurringPaymentId, cancellationToken);
+        if (bill is null || !LoanTermSchedule.TryGetEndDate(loan, out var loanEnd)
+            || !string.Equals(bill.EndDate, loanEnd.ToString("yyyy-MM-dd"), StringComparison.Ordinal)) return;
+        await _occurrences.PreserveThroughTodayAndResetFutureAsync(bill, cancellationToken: cancellationToken);
+        bill.EndDate = null;
     }
 
     private async Task<List<LoanView>> BuildViewsAsync(
@@ -451,6 +496,8 @@ public sealed class LoanService
     {
         if (string.IsNullOrWhiteSpace(loan.Name))
             return Invalid("Name is required.");
+        if (loan.Name.Trim().Length > FinancialConstants.MaxNameLength)
+            return Invalid($"Use a name of up to {FinancialConstants.MaxNameLength} characters.");
         if (string.IsNullOrWhiteSpace(loan.RecurringPaymentId))
             return Invalid("Choose a recurring bill.");
         if (loan.OpeningPrincipal <= 0m)

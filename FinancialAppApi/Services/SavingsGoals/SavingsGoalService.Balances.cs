@@ -203,6 +203,10 @@ public partial class SavingsGoalService
         {
             return new SavingsGoalResult(SavingsGoalMutationStatus.NameRequired, Message: "Goal name is required.");
         }
+        if (goal.Name.Length > FinancialConstants.MaxNameLength)
+        {
+            return new SavingsGoalResult(SavingsGoalMutationStatus.NameRequired, Message: $"Use a name of up to {FinancialConstants.MaxNameLength} characters.");
+        }
         if (goal.TargetAmount <= 0m)
         {
             return new SavingsGoalResult(SavingsGoalMutationStatus.TargetInvalid, Message: "Goal target must be greater than zero.");

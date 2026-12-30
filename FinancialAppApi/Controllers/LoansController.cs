@@ -5,6 +5,7 @@ using FinancialAppApi.Filters;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.Loans;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using FinancialAppApi.Contracts;
 
 namespace FinancialAppApi.Controllers;
@@ -165,9 +166,14 @@ public sealed class LoansController : ControllerBase
 
     [HttpPut("{id}")]
     [RefreshSlices(RefreshSliceNames.Loans, RefreshSliceNames.Recurring)]
-    public async Task<IActionResult> PutLoan(string id, LoanMutationDto dto)
+    public async Task<IActionResult> PutLoan(string id, UpdateLoanDto dto)
     {
-        var result = await _loanService.UpdateLoanAsync(id, ToLoan(dto), HttpContext.RequestAborted);
+        var result = await _loanService.UpdateLoanAsync(
+            id,
+            ToLoan(dto),
+            HttpContext.RequestAborted,
+            dto.Seen is null ? null : ToLoan(dto.Seen),
+            dto.ReopenBill);
         return result.Status switch
         {
             LoanMutationStatus.NotFound => NotFound(),
@@ -180,17 +186,17 @@ public sealed class LoansController : ControllerBase
 
     [HttpDelete("{id}")]
     [RefreshSlices(RefreshSliceNames.Loans, RefreshSliceNames.Recurring)]
-    public async Task<IActionResult> DeleteLoan(string id)
+    public async Task<IActionResult> DeleteLoan(string id, [FromQuery] bool reopenBill = false)
     {
-        var status = await _loanService.DeleteLoanAsync(id, HttpContext.RequestAborted);
-        return status switch
+        var result = await _loanService.DeleteLoanAsync(id, HttpContext.RequestAborted, reopenBill);
+        return result.Status switch
         {
             LoanMutationStatus.NotFound => NotFound(),
             LoanMutationStatus.SettlementStanding => Conflict(new
             {
                 message = "This loan has been settled. Undo the settlement before deleting it, so its bill and occurrences are put back."
             }),
-            _ => NoContent()
+            _ => Ok(MapToDto(result.View!))
         };
     }
 
@@ -296,7 +302,7 @@ public sealed class LoansController : ControllerBase
     };
 }
 
-public sealed class LoanMutationDto
+public class LoanMutationDto
 {
     public string Id { get; set; } = string.Empty;
     public string? Name { get; set; }
@@ -307,6 +313,16 @@ public sealed class LoanMutationDto
     public string? RateBasis { get; set; }
     public int TermPeriods { get; set; }
     public string? InterestMethod { get; set; }
+}
+
+public sealed class UpdateLoanDto : LoanMutationDto
+{
+    // The loan as the device had it when the edit was made. What the edit left as it was then is no
+    // part of it, so a change made on another device meanwhile stays.
+    [ValidateNever]
+    public LoanMutationDto? Seen { get; set; }
+    /// <summary>Undo only: the bill this moves away from had no end of its own before the loan.</summary>
+    public bool ReopenBill { get; set; }
 }
 
 public sealed class LoanDto

@@ -42,7 +42,7 @@ public sealed class SharedPoolMutationLockTests
         Assert.Equal(SavingsGoalMutationStatus.Success, (await savingsGoals.UpdateGoalAsync(
             temporary.Goal!.Id,
             NewGoal("Temporary renamed", 10m, 0m, temporary.Goal.Id))).Status);
-        Assert.Equal(SavingsGoalMutationStatus.Success, await savingsGoals.DeleteGoalAsync(temporary.Goal.Id));
+        Assert.Equal(SavingsGoalMutationStatus.Success, (await savingsGoals.DeleteGoalAsync(temporary.Goal.Id)).Status);
         Assert.Equal(SavingsGoalMutationStatus.Success, (await savingsGoals.ContributeAsync(1, -1m)).Status);
         Assert.Equal(WishlistMutationStatus.Success, (await wishlist.PurchaseWishlistItemAsync(
             1,

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Filters;
@@ -522,6 +523,7 @@ public sealed class UpdateTransactionDto : TransactionDto
 {
     // The entry as the device had it when the edit was made. What the edit left as it was then is
     // no part of it, so a change made on another device meanwhile stays.
+    [ValidateNever]
     public TransactionDto? Seen { get; set; }
 }
 

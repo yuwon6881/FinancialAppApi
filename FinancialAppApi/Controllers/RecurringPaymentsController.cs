@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Filters;
@@ -14,7 +15,6 @@ namespace FinancialAppApi.Controllers;
 [RefreshSlices(RefreshSliceNames.Core, RefreshSliceNames.Recurring, RefreshSliceNames.Loans)]
 public class RecurringPaymentsController : ControllerBase
 {
-    private const int MaxNameLength = 200;
 
     private readonly RecurringPaymentService _recurringPaymentService;
     private readonly RecurringPaymentPayEarlyService _payEarlyService;
@@ -382,9 +382,9 @@ public class RecurringPaymentsController : ControllerBase
         var name = dto.Name?.Trim() ?? string.Empty;
         // Each due bill copies the name into a column of this length, so a longer one saved the bill
         // and then failed everything that lists what is due.
-        if (name.Length is 0 or > MaxNameLength)
+        if (name.Length is 0 or > FinancialConstants.MaxNameLength)
         {
-            problem = $"A bill needs a name of up to {MaxNameLength} characters.";
+            problem = $"A bill needs a name of up to {FinancialConstants.MaxNameLength} characters.";
             return false;
         }
         if (!TryNormalizeFrequency(dto.Frequency, out var frequency))
@@ -549,5 +549,6 @@ public sealed class UpdateRecurringPaymentDto : RecurringPaymentDto
 {
     // The bill as the device had it when the edit was made. What the edit left as it was then is no
     // part of it, so a change made on another device meanwhile stays.
+    [ValidateNever]
     public RecurringPaymentDto? Seen { get; set; }
 }

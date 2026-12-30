@@ -23,6 +23,8 @@ public static class FinancialConstants
     /// </summary>
     public const int DefaultStabilityRepaymentCycles = 3;
     public const int MaxStabilityRepaymentCycles = 24;
+    /// <summary>The length of the name columns: a longer name is refused by the database itself.</summary>
+    public const int MaxNameLength = 200;
     // PostgreSQL money columns are numeric(12,2), whose largest magnitude is 9,999,999,999.99.
     public const decimal MaxMoneyAmount = 9_999_999_999.99m;
     public const string MaxMoneyAmountLabel = "9,999,999,999.99";

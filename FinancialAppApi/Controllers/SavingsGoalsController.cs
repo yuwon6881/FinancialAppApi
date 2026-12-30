@@ -4,6 +4,7 @@ using FinancialAppApi.Filters;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services.SavingsGoals;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using FinancialAppApi.Contracts;
 
 namespace FinancialAppApi.Controllers;
@@ -63,10 +64,13 @@ public partial class SavingsGoalsController : ControllerBase
     // PUT: api/savings-goals/{id}
     [HttpPut("{id}")]
     [RefreshSlices(RefreshSliceNames.SavingsGoals)]
-    public async Task<IActionResult> PutGoal(int id, SavingsGoalMutationDto dto)
+    public async Task<IActionResult> PutGoal(int id, UpdateSavingsGoalDto dto)
     {
-        var goal = ToGoal(dto);
-        var result = await _savingsGoalService.UpdateGoalAsync(id, goal, HttpContext.RequestAborted);
+        var result = await _savingsGoalService.UpdateGoalAsync(
+            id,
+            ToGoal(dto),
+            HttpContext.RequestAborted,
+            dto.Seen is null ? null : ToGoal(dto.Seen));
         return result.Status switch
         {
             SavingsGoalMutationStatus.NotFound => NotFound(),
@@ -82,15 +86,17 @@ public partial class SavingsGoalsController : ControllerBase
     [RefreshSlices(RefreshSliceNames.SavingsGoals)]
     public async Task<IActionResult> DeleteGoal(int id)
     {
-        var status = await _savingsGoalService.DeleteGoalAsync(id, HttpContext.RequestAborted);
-        return status switch
+        var result = await _savingsGoalService.DeleteGoalAsync(id, HttpContext.RequestAborted);
+        return result.Status switch
         {
             SavingsGoalMutationStatus.NotFound => NotFound(),
             SavingsGoalMutationStatus.Conflict => Conflict(new
             {
                 message = "This commitment changed while it was being deleted. Refresh and try again."
             }),
-            _ => NoContent()
+            // Answered with the row, so an Undo restores what was set aside here and not what the
+            // device last saw.
+            _ => Ok(MapToDto(result.Goal!))
         };
     }
 
@@ -103,7 +109,6 @@ public partial class SavingsGoalsController : ControllerBase
     {
         var goal = ToGoal(dto);
         goal.CycleFundedKey = dto.CycleFundedKey;
-        goal.RecurrenceDayOfMonth = dto.RecurrenceDayOfMonth;
         goal.CycleFundedAmount = Math.Round(ReadWireAmount(dto.CycleFundedAmount), 2, MidpointRounding.AwayFromZero);
         var result = await _savingsGoalService.RestoreDeletedGoalAsync(goal, HttpContext.RequestAborted);
         return result.Status switch
@@ -204,13 +209,14 @@ public partial class SavingsGoalsController : ControllerBase
         return new SavingsGoal
         {
             Id = dto.Id,
-            Name = dto.Name,
+            Name = dto.Name?.Trim() ?? string.Empty,
             TargetAmount = Math.Round(ReadWireAmount(dto.TargetAmount), 2, MidpointRounding.AwayFromZero),
             EarmarkedAmount = Math.Round(ReadWireAmount(dto.EarmarkedAmount), 2, MidpointRounding.AwayFromZero),
             TargetDate = ResolveTargetDate(dto.TargetDate),
             Priority = dto.Priority,
             IsRecurring = dto.IsRecurring,
             RecurrenceMonths = dto.RecurrenceMonths,
+            RecurrenceDayOfMonth = dto.RecurrenceDayOfMonth,
             FundingBucket = dto.FundingBucket?.Trim() ?? string.Empty,
             CreatedAt = dto.CreatedAt == default ? DateTime.UtcNow : dto.CreatedAt,
             ClientKey = dto.ClientKey
@@ -301,11 +307,21 @@ public class SavingsGoalMutationDto
     public string Priority { get; set; } = "Medium";
     public bool IsRecurring { get; set; }
     public int RecurrenceMonths { get; set; } = 12;
+    /// <summary>The day the commitment repeats on, which a month-end deadline cannot show.</summary>
+    public int? RecurrenceDayOfMonth { get; set; }
     // Required on create. An edit that names none keeps the commitment's current bucket rather
     // than quietly moving it.
     public string? FundingBucket { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string? ClientKey { get; set; }
+}
+
+public sealed class UpdateSavingsGoalDto : SavingsGoalMutationDto
+{
+    // The commitment as the device had it when the edit was made. What the edit left as it was then
+    // is no part of it, so a change made on another device meanwhile stays.
+    [ValidateNever]
+    public SavingsGoalMutationDto? Seen { get; set; }
 }
 
 public class SavingsGoalContributionDto
@@ -321,8 +337,6 @@ public sealed class SavingsGoalRestoreDto : SavingsGoalMutationDto
 {
     public string? CycleFundedKey { get; set; }
     public JsonElement CycleFundedAmount { get; set; }
-    /// <summary>The day the commitment repeats on, which a month-end deadline cannot show.</summary>
-    public int? RecurrenceDayOfMonth { get; set; }
 }
 
 public class SavingsGoalCompletionRequestDto

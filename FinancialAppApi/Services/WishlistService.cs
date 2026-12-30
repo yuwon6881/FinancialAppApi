@@ -108,7 +108,9 @@ public class WishlistService
             return validation;
         }
 
-        item.CreatedAt = DateTime.UtcNow;
+        // Undoing a delete adds the reward again, and the list is in the order they were added.
+        var createdAt = item.CreatedAt.ToUniversalTime();
+        item.CreatedAt = createdAt == default || createdAt > DateTime.UtcNow ? DateTime.UtcNow : createdAt;
         item.IsPurchased = false;
         item.PurchasedAt = null;
         item.PurchaseTransactionId = null;
@@ -154,7 +156,17 @@ public class WishlistService
         return new WishlistItemResult(WishlistMutationStatus.Success, item);
     }
 
-    public async Task<WishlistItemResult> UpdateWishlistItemAsync(int id, WishlistItem updatedItem, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Saves an edit. What it left as it was in <paramref name="seen"/>, the reward as the device had
+    /// it, is taken from the reward as it is now. Undoing an edit that moved the focus here hands it
+    /// back to <paramref name="focusReturnsTo"/>.
+    /// </summary>
+    public async Task<WishlistItemResult> UpdateWishlistItemAsync(
+        int id,
+        WishlistItem updatedItem,
+        CancellationToken cancellationToken = default,
+        WishlistItem? seen = null,
+        int? focusReturnsTo = null)
     {
         if (id != updatedItem.Id)
         {
@@ -174,6 +186,14 @@ public class WishlistService
                 item,
                 "A claimed reward cannot be edited. Undo its ledger claim first.");
         }
+        if (seen != null)
+        {
+            EditMerge.KeepChangesMadeElsewhere(updatedItem, seen, item,
+                [nameof(WishlistItem.Name)],
+                [nameof(WishlistItem.Price)],
+                [nameof(WishlistItem.Priority)],
+                [nameof(WishlistItem.IsActive)]);
+        }
 
         var validation = ValidateItem(updatedItem);
         if (validation != null)
@@ -185,20 +205,27 @@ public class WishlistService
         item.Price = updatedItem.Price;
         item.Priority = updatedItem.Priority;
 
-        if (updatedItem.IsActive && !item.IsActive)
+        // Focus is a single selection rather than a nullable toggle. The focused item remains
+        // focused until another open reward is explicitly selected.
+        var focusMovesTo = updatedItem.IsActive && !item.IsActive
+            ? item
+            : !updatedItem.IsActive && item.IsActive && focusReturnsTo is { } returnsTo && returnsTo != id
+                ? await _context.WishlistItems.FirstOrDefaultAsync(
+                    candidate => candidate.Id == returnsTo && !candidate.IsPurchased, cancellationToken)
+                : null;
+        if (focusMovesTo != null)
         {
-            var activeItems = await _context.WishlistItems.Where(w => w.IsActive && w.Id != id).ToListAsync(cancellationToken);
+            var activeItems = await _context.WishlistItems.Where(w => w.IsActive).ToListAsync(cancellationToken);
             foreach (var activeItem in activeItems)
             {
                 activeItem.IsActive = false;
             }
-            item.IsActive = true;
+            focusMovesTo.IsActive = true;
         }
-        // Focus is a single selection rather than a nullable toggle. The focused item remains
-        // focused until another open reward is explicitly selected.
+
         try
         {
-            await _context.SaveChangesAsync(cancellationToken);
+            await SaveMovingFocusAsync(focusMovesTo != null, cancellationToken);
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -215,13 +242,60 @@ public class WishlistService
         return new WishlistItemResult(WishlistMutationStatus.Success, item);
     }
 
-    public async Task<WishlistMutationStatus> DeleteWishlistItemAsync(int id, CancellationToken cancellationToken = default)
+    private async Task SaveMovingFocusAsync(bool movesFocus, CancellationToken cancellationToken)
+    {
+        if (!movesFocus || !_context.Database.IsRelational())
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        var strategy = _context.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            await using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+            await ReleaseFocusAsync(cancellationToken);
+            await _context.SaveChangesAsync(cancellationToken);
+            await dbTransaction.CommitAsync(cancellationToken);
+        });
+    }
+
+    /// <summary>
+    /// Lets go of the focus before it is given to another reward. The database allows one focused
+    /// reward and checks that row by row, and the rows are saved in id order, so moving the focus to
+    /// an older reward met the newer one still focused and was refused.
+    /// </summary>
+    private async Task ReleaseFocusAsync(CancellationToken cancellationToken)
+    {
+        if (!_context.Database.IsRelational()) return;
+        await _context.WishlistItems
+            .Where(candidate => candidate.IsActive)
+            .ExecuteUpdateAsync(set => set.SetProperty(candidate => candidate.IsActive, false), cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes a reward and answers with it, so an Undo restores what was there. A claimed one takes
+    /// its ledger entry along, which <paramref name="onlyIfOpen"/> refuses: the person deleting it
+    /// had not heard of a claim made on another device.
+    /// </summary>
+    public async Task<WishlistItemResult> DeleteWishlistItemAsync(
+        int id,
+        CancellationToken cancellationToken = default,
+        bool onlyIfOpen = false)
     {
         await using var poolLock = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);
         var item = await _context.WishlistItems.FindAsync([id], cancellationToken);
         if (item == null)
         {
-            return WishlistMutationStatus.NotFound;
+            return new WishlistItemResult(WishlistMutationStatus.NotFound);
+        }
+
+        if (onlyIfOpen && item.IsPurchased)
+        {
+            return new WishlistItemResult(
+                WishlistMutationStatus.AlreadyPurchased,
+                item,
+                "This reward has been claimed since, so it was kept with its ledger entry.");
         }
 
         bool wasActive = item.IsActive;
@@ -293,7 +367,7 @@ public class WishlistService
             await SaveDeleteAsync();
         }
 
-        return WishlistMutationStatus.Success;
+        return new WishlistItemResult(WishlistMutationStatus.Success, item);
     }
 
     public async Task<WishlistPurchaseResult> PurchaseWishlistItemAsync(
@@ -356,7 +430,10 @@ public class WishlistService
         item.IsPurchased = true;
         var purchaseDate = customDate.HasValue ? TransactionDate.StartOfDate(TransactionDate.ToDateOnly(customDate.Value)) : TransactionDate.StartOfDate(_financialClock.Today);
         var purchasePostedAt = postedAt?.ToUniversalTime() ?? customDate ?? DateTime.UtcNow;
-        item.PurchasedAt = purchasePostedAt;
+        // A claim recorded today for an earlier day was bought on that day, whenever it was posted.
+        item.PurchasedAt = _financialClock.DateOf(purchasePostedAt) == TransactionDate.ToDateOnly(purchaseDate)
+            ? purchasePostedAt
+            : purchaseDate.AddHours(12);
         item.IsActive = false;
 
         var tx = new Transaction
@@ -386,6 +463,7 @@ public class WishlistService
             {
                 await using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
+                await ReleaseFocusAsync(cancellationToken);
                 var activeItems = await _context.WishlistItems
                     .Where(w => w.Id != item.Id && w.IsActive)
                     .OrderByDescending(w => w.CreatedAt)
@@ -499,6 +577,10 @@ public class WishlistService
         if (string.IsNullOrWhiteSpace(item.Name))
         {
             return new WishlistItemResult(WishlistMutationStatus.NameRequired, Message: "Item name is required.");
+        }
+        if (item.Name.Length > FinancialConstants.MaxNameLength)
+        {
+            return new WishlistItemResult(WishlistMutationStatus.NameRequired, Message: $"Use a name of up to {FinancialConstants.MaxNameLength} characters.");
         }
         if (item.Price > FinancialConstants.MaxMoneyAmount)
             return new WishlistItemResult(WishlistMutationStatus.PriceInvalid, Message: $"Item price cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");

@@ -85,7 +85,7 @@ public class WishlistServiceTests
 
         var result = await service.DeleteWishlistItemAsync(1);
 
-        Assert.Equal(WishlistMutationStatus.Success, result);
+        Assert.Equal(WishlistMutationStatus.Success, result.Status);
         Assert.Null(await context.WishlistItems.FindAsync(1));
         Assert.True((await context.WishlistItems.FindAsync(2))!.IsActive);
     }
@@ -127,7 +127,7 @@ public class WishlistServiceTests
 
         var result = await service.DeleteWishlistItemAsync(1);
 
-        Assert.Equal(WishlistMutationStatus.Success, result);
+        Assert.Equal(WishlistMutationStatus.Success, result.Status);
         Assert.Null(await context.WishlistItems.FindAsync(1));
         // The ledger transaction must be gone too, not orphaned.
         Assert.Null(await context.Transactions.FindAsync("tx-1"));
