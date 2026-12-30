@@ -7,6 +7,9 @@ namespace FinancialAppApi.Services;
 
 public partial class TransactionPersistenceService
 {
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> NoSplitAccounts =
+        new Dictionary<string, IReadOnlyDictionary<string, string>>();
+
     public async Task<TransactionMutationResult> DeleteTransactionAsync(
         string id,
         CancellationToken cancellationToken = default)
@@ -72,6 +75,7 @@ public partial class TransactionPersistenceService
             .Where(t => t.Id.StartsWith(id + "-split-"))
             .ToListAsync(cancellationToken);
         _context.Transactions.RemoveRange(splits);
+        var splitAccountIds = SplitAccountIdsOf(transaction, splits);
 
         _context.Transactions.Remove(transaction);
         try
@@ -86,10 +90,27 @@ public partial class TransactionPersistenceService
                 "The linked commitment changed while this completion was being deleted. Refresh and try again.");
         }
 
-        return new TransactionMutationResult(TransactionMutationStatus.Deleted, transaction);
+        return new TransactionMutationResult(
+            TransactionMutationStatus.Deleted, transaction, SplitAccountIds: splitAccountIds);
     }
 
-    public async Task<(TransactionMutationStatus Status, List<Transaction> Transactions, string? Message)> DeleteTransactionsAsync(
+    /// <summary>
+    /// Where each bucket of a salary was paid, read from the rows about to be removed with it. A
+    /// bucket that received nothing has no row and is left out.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string>? SplitAccountIdsOf(
+        Transaction parent,
+        IEnumerable<Transaction> splits)
+    {
+        if (!IsIncomeLedgerCategory(parent.LedgerCategory)) return null;
+        var prefix = parent.Id + "-split-";
+        var accounts = splits
+            .Where(split => split.AccountId is not null)
+            .ToDictionary(split => split.Id[prefix.Length..], split => split.AccountId!, StringComparer.Ordinal);
+        return accounts.Count > 0 ? accounts : null;
+    }
+
+    public async Task<(TransactionMutationStatus Status, List<Transaction> Transactions, string? Message, IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> SplitAccountIds)> DeleteTransactionsAsync(
         IReadOnlyCollection<string> ids,
         CancellationToken cancellationToken = default,
         bool allowLoanRepaymentActionTransactions = false)
@@ -101,11 +122,11 @@ public partial class TransactionPersistenceService
             .ToList();
         if (canonicalIds.Count == 0)
         {
-            return (TransactionMutationStatus.NotFound, [], "Choose at least one transaction.");
+            return (TransactionMutationStatus.NotFound, [], "Choose at least one transaction.", NoSplitAccounts);
         }
         if (canonicalIds.Count > 100)
         {
-            return (TransactionMutationStatus.InvalidAmount, [], "Delete at most 100 transactions at a time.");
+            return (TransactionMutationStatus.InvalidAmount, [], "Delete at most 100 transactions at a time.", NoSplitAccounts);
         }
 
         var transactions = await _context.Transactions
@@ -114,7 +135,7 @@ public partial class TransactionPersistenceService
         if (transactions.Any(SavingsGoals.SavingsGoalService.IsInterestTransaction))
         {
             return (TransactionMutationStatus.Conflict, [],
-                "Commitment interest entries cannot be deleted from the ledger.");
+                "Commitment interest entries cannot be deleted from the ledger.", NoSplitAccounts);
         }
         await using var recurringLeases = await AcquireRecurringLocksAsync(
             transactions.Select(transaction => transaction.RecurringPaymentId),
@@ -131,7 +152,8 @@ public partial class TransactionPersistenceService
                 return (
                     TransactionMutationStatus.Conflict,
                     [],
-                    "Loan repayment entries cannot be deleted from the ledger. Use Undo repayment from the loan instead.");
+                    "Loan repayment entries cannot be deleted from the ledger. Use Undo repayment from the loan instead.",
+                    NoSplitAccounts);
             }
         }
         var protectedTransaction = transactions.FirstOrDefault(transaction => transaction.SavingsGoalId.HasValue);
@@ -140,14 +162,16 @@ public partial class TransactionPersistenceService
             return (
                 TransactionMutationStatus.Conflict,
                 [],
-                "Commitment completions must be deleted individually so the linked commitment can be restored safely.");
+                "Commitment completions must be deleted individually so the linked commitment can be restored safely.",
+                NoSplitAccounts);
         }
 
-        if (transactions.Count == 0) return (TransactionMutationStatus.Deleted, [], null);
+        if (transactions.Count == 0) return (TransactionMutationStatus.Deleted, [], null, NoSplitAccounts);
 
         var earliestDate = transactions.Min(transaction => transaction.Date);
         await TransactionVaultLinks.DetachAsync(
             _context, transactions.Select(transaction => transaction.Id).ToArray(), cancellationToken);
+        var splitAccountIds = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
         foreach (var transaction in transactions)
         {
             await ClearWishlistPurchaseLinkAsync(transaction, cancellationToken);
@@ -167,11 +191,12 @@ public partial class TransactionPersistenceService
                 .Where(candidate => candidate.Id.StartsWith(transaction.Id + "-split-"))
                 .ToListAsync(cancellationToken);
             _context.Transactions.RemoveRange(splits);
+            if (SplitAccountIdsOf(transaction, splits) is { } accounts) splitAccountIds[transaction.Id] = accounts;
             _context.Transactions.Remove(transaction);
         }
 
         await SaveAndInvalidateCycleBalancesAsync(earliestDate, cancellationToken);
-        return (TransactionMutationStatus.Deleted, transactions, null);
+        return (TransactionMutationStatus.Deleted, transactions, null, splitAccountIds);
     }
 
     public async Task<(TransactionMutationStatus Status, List<Transaction> Transactions, string? Message)> RestoreTransactionsAsync(

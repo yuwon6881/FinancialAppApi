@@ -198,6 +198,17 @@ public partial class TransactionPersistenceService
         return null;
     }
 
+    /// <summary>
+    /// Whether a row can be the balance correction it says it is: the shape reconciling an account
+    /// writes, and nothing a hand-made entry has.
+    /// </summary>
+    private static bool IsBalanceCorrectionShape(Transaction transaction) =>
+        TransactionReportSemantics.IsBalanceAdjustment(transaction)
+        && LedgerAccountPlacement.IsBucket(transaction.LedgerCategory)
+        && transaction.CounterAccountId is null
+        && string.IsNullOrWhiteSpace(transaction.RecurringPaymentId)
+        && transaction.StabilityReloadIntent == StabilityReloadIntent.NotRequired;
+
     private static string? NormalizeOptionalId(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 

@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Tests.Integration;
 
@@ -182,6 +183,109 @@ public class TransactionsIntegrationTests(FinancialApiFactory factory)
         var restoredIds = list.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("id").GetString()).ToHashSet();
         Assert.Contains(ids[0], restoredIds);
         Assert.Contains(ids[1], restoredIds);
+    }
+
+    [Fact]
+    public async Task DeletedSalary_ComesBackIntoTheAccountsItWasPaidInto()
+    {
+        var client = await CreateSignedInClientAsync();
+        await Factory.WithDbContextAsync(async db =>
+        {
+            db.FinancialSettings.RemoveRange(db.FinancialSettings);
+            db.FinancialSettings.Add(new FinancialSetting
+            {
+                EssentialsAlloc = 0.50m, GrowthAlloc = 0.25m, StabilityAlloc = 0.15m, RewardsAlloc = 0.10m, CycleDay = 1,
+            });
+            await db.SaveChangesAsync();
+        });
+        var accounts = FinancialConstants.BudgetCategories.ToDictionary(bucket => bucket, bucket => AccountIdFor(bucket));
+        var create = await client.PostAsJsonAsync("/api/transactions", new
+        {
+            id = "salary-undo",
+            date = "2026-06-15",
+            description = "Salary",
+            category = "Food",
+            ledgerCategory = "Income",
+            amount = ObfuscationHelper.Obfuscate(1000m),
+            splitAccountIds = accounts,
+        });
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+
+        var single = await (await client.DeleteAsync("/api/transactions/salary-undo")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(accounts, SplitAccounts(single));
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/transactions", single)).StatusCode);
+
+        var bulk = await (await client.PostAsJsonAsync("/api/transactions/bulk-delete", new { ids = new[] { "salary-undo" } }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var deleted = bulk.GetProperty("deleted").EnumerateArray().Single();
+        Assert.Equal(accounts, SplitAccounts(deleted));
+        var restore = await client.PostAsJsonAsync("/api/transactions/bulk-restore", new { transactions = new[] { deleted } });
+        Assert.Equal(HttpStatusCode.OK, restore.StatusCode);
+
+        await Factory.WithDbContextAsync(async db =>
+        {
+            var legs = await db.Transactions.IgnoreQueryFilters()
+                .Where(transaction => transaction.Id.StartsWith("salary-undo-split-"))
+                .ToDictionaryAsync(transaction => transaction.Id["salary-undo-split-".Length..], transaction => transaction.AccountId!);
+            Assert.Equal(accounts, legs);
+        });
+
+        static Dictionary<string, string> SplitAccounts(JsonElement row) =>
+            row.GetProperty("splitAccountIds").EnumerateObject()
+                .ToDictionary(account => account.Name, account => account.Value.GetString()!);
+    }
+
+    [Fact]
+    public async Task DeletedBalanceCorrection_ComesBackAsACorrection()
+    {
+        var client = await CreateSignedInClientAsync();
+        await Factory.WithDbContextAsync(async db =>
+        {
+            db.Transactions.Add(new Transaction
+            {
+                Id = "correction-undo",
+                UserId = db.LedgerAccounts.IgnoreQueryFilters().First(account => account.Id == AccountIdFor("Stability")).UserId,
+                Date = new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Utc),
+                PostedAt = new DateTime(2026, 6, 15, 4, 0, 0, DateTimeKind.Utc),
+                Description = "Account balance adjustment - Savings",
+                Category = "Adjustment",
+                LedgerCategory = "Stability",
+                Amount = -40m,
+                AccountId = AccountIdFor("Stability"),
+                ExcludeFromAutocomplete = true,
+                IsAccountBalanceAdjustment = true,
+                StabilityReloadIntent = StabilityReloadIntent.NotRequired,
+            });
+            await db.SaveChangesAsync();
+        });
+
+        var deleted = await (await client.DeleteAsync("/api/transactions/correction-undo")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/transactions", deleted)).StatusCode);
+
+        var restored = await client.GetFromJsonAsync<JsonElement>("/api/transactions/correction-undo");
+        Assert.True(restored.GetProperty("isAccountBalanceAdjustment").GetBoolean());
+        Assert.True(restored.GetProperty("excludeFromAutocomplete").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AnOrdinaryEntryCannotCallItselfABalanceCorrection()
+    {
+        var client = await CreateSignedInClientAsync();
+        await client.PostAsJsonAsync("/api/transactions", new
+        {
+            id = "not-a-correction",
+            date = "2026-06-15",
+            description = "Lunch",
+            category = "Food",
+            ledgerCategory = "Essentials",
+            accountId = AccountIdFor("Essentials"),
+            amount = ObfuscationHelper.Obfuscate(-12m),
+            isAccountBalanceAdjustment = true,
+            stabilityReloadIntent = StabilityReloadIntent.NotRequired,
+        });
+
+        var saved = await client.GetFromJsonAsync<JsonElement>("/api/transactions/not-a-correction");
+        Assert.False(saved.GetProperty("isAccountBalanceAdjustment").GetBoolean());
     }
 
     [Fact]

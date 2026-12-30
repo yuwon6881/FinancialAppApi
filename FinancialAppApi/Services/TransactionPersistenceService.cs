@@ -41,14 +41,18 @@ public sealed record TransactionMutationRequest(
     // own frozen cadence, which the bill's editable cadence and tracking window may no longer match.
     bool OccurrenceAuthorizedByLoan = false,
     // Null on update keeps the stored value; the server keeps true only on a credit card row.
-    bool? PostsNextStatement = null);
+    bool? PostsNextStatement = null,
+    // Read on create only, so the Undo of a deleted balance correction puts a correction back.
+    bool IsAccountBalanceAdjustment = false);
 
 public sealed record TransactionMutationResult(
     TransactionMutationStatus Status,
     Transaction? Transaction = null,
     string? Message = null,
     string? Code = null,
-    IReadOnlyList<string>? MissingBuckets = null);
+    IReadOnlyList<string>? MissingBuckets = null,
+    // The account each bucket of a deleted salary was paid into, for the Undo to pay it there again.
+    IReadOnlyDictionary<string, string>? SplitAccountIds = null);
 
 public partial class TransactionPersistenceService
 {
@@ -168,7 +172,10 @@ public partial class TransactionPersistenceService
             transaction.AccountId = null;
             transaction.CounterAccountId = null;
         }
-        transaction.ExcludeFromAutocomplete = TransactionAutocompletePolicy.ShouldExclude(transaction);
+        transaction.IsAccountBalanceAdjustment = request.IsAccountBalanceAdjustment
+            && IsBalanceCorrectionShape(transaction);
+        transaction.ExcludeFromAutocomplete = transaction.IsAccountBalanceAdjustment
+            || TransactionAutocompletePolicy.ShouldExclude(transaction);
         // A real expense is still recordable when it crosses an earmark, but serialize it with
         // commitment funding/completion. Completion then either happens before this spend or sees
         // the resulting coverage shortfall; the two operations cannot both consume the same money.
@@ -299,8 +306,18 @@ public partial class TransactionPersistenceService
         {
             await SaveAndInvalidateCycleBalancesAsync(transaction.Date, cancellationToken);
         }
-        catch (DbUpdateException ex) when (ex.IsUniqueViolation() && transaction.RecurringOccurrenceDate != null)
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
+            // The same entry can arrive twice at once: a retry after a dropped connection, or two
+            // open windows sending one queue. The one that lost the race is already recorded.
+            _context.ChangeTracker.Clear();
+            var recorded = await _context.Transactions
+                .FirstOrDefaultAsync(candidate => candidate.Id == transaction.Id, cancellationToken);
+            if (recorded != null)
+            {
+                return new TransactionMutationResult(TransactionMutationStatus.Existing, recorded);
+            }
+            if (transaction.RecurringOccurrenceDate == null) throw;
             return new TransactionMutationResult(TransactionMutationStatus.Conflict, Message: "This recurring occurrence has already been settled.");
         }
 
@@ -330,13 +347,15 @@ public partial class TransactionPersistenceService
     public async Task<TransactionMutationResult> UpdateTransactionAsync(
         string id,
         TransactionMutationRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TransactionMutationRequest? seen = null)
     {
         var transaction = await _context.Transactions.FindAsync([id], cancellationToken);
         if (transaction == null)
         {
             return new TransactionMutationResult(TransactionMutationStatus.NotFound);
         }
+        if (seen is not null) request = KeepChangesMadeElsewhere(request, seen, transaction);
 
         if (SavingsGoals.SavingsGoalService.IsInterestTransaction(transaction))
         {

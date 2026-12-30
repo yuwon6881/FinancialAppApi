@@ -2,6 +2,7 @@ using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace FinancialAppApi.Tests;
 
@@ -303,6 +304,61 @@ public class TransactionPersistenceServiceTests
         Assert.Equal("tx-1", result.Transaction!.Id);
     }
 
+    /// <summary>
+    /// Two windows, or a retry after a dropped connection, can send one entry at the same moment.
+    /// Both pass the lookup for the id, and the database lets only one of them in.
+    /// </summary>
+    [Fact]
+    public async Task CreateTransactionAsync_AnswersWithTheRecordedEntryWhenTheSameIdLosesTheRace()
+    {
+        var databaseName = Guid.NewGuid().ToString();
+        var race = new SameIdRaceInterceptor(databaseName);
+        await using var context = RaceContext(databaseName, race);
+        SeedCategories(context);
+        await context.SaveChangesAsync();
+        race.Armed = true;
+
+        var result = await NewService(context).CreateTransactionAsync(NewRequest("raced"));
+
+        Assert.Equal(TransactionMutationStatus.Existing, result.Status);
+        Assert.Equal("Recorded first", result.Transaction!.Description);
+        Assert.Equal(1, await context.Transactions.CountAsync());
+    }
+
+    private static AppDbContext RaceContext(string databaseName, params IInterceptor[] interceptors)
+    {
+        var context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(databaseName)
+            .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+            .AddInterceptors(interceptors)
+            .Options);
+        context.SetCurrentUser(TestHelpers.DefaultUserId);
+        return context;
+    }
+
+    /// <summary>Records the entry from another connection just before this save, then refuses the save as PostgreSQL does.</summary>
+    private sealed class SameIdRaceInterceptor(string databaseName) : SaveChangesInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Armed) return result;
+            Armed = false;
+            await using var other = RaceContext(databaseName);
+            var first = NewTransaction("raced");
+            first.Description = "Recorded first";
+            other.Transactions.Add(first);
+            await other.SaveChangesAsync(cancellationToken);
+            throw new DbUpdateException(
+                "duplicate key",
+                new Npgsql.PostgresException("duplicate key", "ERROR", "ERROR", Npgsql.PostgresErrorCodes.UniqueViolation));
+        }
+    }
+
     [Fact]
     public async Task CreateTransactionAsync_RejectsMalformedObfuscatedAmount()
     {
@@ -341,6 +397,67 @@ public class TransactionPersistenceServiceTests
         Assert.Equal(TransactionMutationStatus.Created, result.Status);
         Assert.Equal(new DateTime(2026, 7, 9, 0, 0, 0, DateTimeKind.Utc), result.Transaction!.Date);
         Assert.Equal(DateTime.Parse(postedAt).ToUniversalTime(), result.Transaction.PostedAt);
+    }
+
+    /// <summary>The web changed one thing while a phone that had not heard of it changed another.</summary>
+    [Fact]
+    public async Task UpdateTransactionAsync_KeepsWhatAnotherDeviceChangedMeanwhile()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        context.TransactionCategories.Add(new TransactionCategory { Id = "cat-fun", Name = "Fun" });
+        context.Transactions.Add(NewTransaction("shared"));
+        await context.SaveChangesAsync();
+        var seen = NewRequest("shared");
+        var service = NewService(context);
+
+        var web = await service.UpdateTransactionAsync("shared",
+            seen with { Category = "Fun", Description = "Cinema", Amount = ObfuscationHelper.Obfuscate(-30m) }, seen: seen);
+        var phone = await service.UpdateTransactionAsync("shared", seen with { Date = "2026-07-08" }, seen: seen);
+
+        Assert.Equal(TransactionMutationStatus.Updated, web.Status);
+        Assert.Equal(TransactionMutationStatus.Updated, phone.Status);
+        var saved = await context.Transactions.SingleAsync();
+        Assert.Equal(("Fun", "Cinema", -30m), (saved.Category, saved.Description, saved.Amount));
+        Assert.Equal(new DateOnly(2026, 7, 8), TransactionDate.ToDateOnly(saved.Date));
+    }
+
+    [Fact]
+    public async Task UpdateTransactionAsync_LetsTheLaterEditWinWhereBothChangedTheSameThing()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        context.Transactions.Add(NewTransaction("shared"));
+        await context.SaveChangesAsync();
+        var seen = NewRequest("shared");
+        var service = NewService(context);
+
+        await service.UpdateTransactionAsync("shared", seen with { Amount = ObfuscationHelper.Obfuscate(-30m) }, seen: seen);
+        await service.UpdateTransactionAsync("shared", seen with { Amount = ObfuscationHelper.Obfuscate(-40m) }, seen: seen);
+
+        Assert.Equal(-40m, (await context.Transactions.SingleAsync()).Amount);
+    }
+
+    /// <summary>Half of one kind of entry and half of another is no entry at all.</summary>
+    [Fact]
+    public async Task UpdateTransactionAsync_NeverMixesTheDirectionOrPlaceOfTwoEdits()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        context.Transactions.Add(NewTransaction("shared"));
+        await context.SaveChangesAsync();
+        var seen = NewRequest("shared");
+        var service = NewService(context);
+        var transfer = NewRequest("shared", ledgerCategory: "Transfer:Rewards->Essentials", amount: 25m, category: "Transfer");
+
+        await service.UpdateTransactionAsync("shared", transfer, seen: seen);
+        var result = await service.UpdateTransactionAsync(
+            "shared", seen with { Amount = ObfuscationHelper.Obfuscate(-40m) }, seen: seen);
+
+        Assert.Equal(TransactionMutationStatus.Updated, result.Status);
+        var saved = await context.Transactions.SingleAsync();
+        Assert.Equal(("Other", "Rewards", -40m, (string?)null),
+            (saved.Category, saved.LedgerCategory, saved.Amount, saved.CounterAccountId));
     }
 
     [Fact]

@@ -282,7 +282,12 @@ public class TransactionsController : ControllerBase
             return BadRequest(new { message = result.Message });
         }
 
-        return Ok(new { deleted = result.Transactions.Select(transaction => MapToDto(transaction)).ToList() });
+        return Ok(new
+        {
+            deleted = result.Transactions
+                .Select(transaction => MapDeletedToDto(transaction, result.SplitAccountIds.GetValueOrDefault(transaction.Id)))
+                .ToList()
+        });
     }
 
     [HttpPost("bulk-restore")]
@@ -343,12 +348,13 @@ public class TransactionsController : ControllerBase
 
     // PUT: api/transactions/{id}
     [HttpPut("{id}")]
-    public async Task<IActionResult> PutTransaction(string id, TransactionDto dto)
+    public async Task<IActionResult> PutTransaction(string id, UpdateTransactionDto dto)
     {
         var result = await _transactionPersistenceService.UpdateTransactionAsync(
             id,
             ToMutationRequest(dto),
-            HttpContext.RequestAborted);
+            HttpContext.RequestAborted,
+            seen: dto.Seen is null ? null : ToMutationRequest(dto.Seen));
         if (result.Status == TransactionMutationStatus.NotFound)
         {
             return NotFound();
@@ -387,7 +393,20 @@ public class TransactionsController : ControllerBase
             return Conflict(new { message = result.Message });
         }
 
-        return NoContent();
+        // The deleted row itself, so the Undo beside the message puts back what the server held
+        // rather than what this device last happened to load.
+        return result.Transaction is null
+            ? NoContent()
+            : Ok(MapDeletedToDto(result.Transaction, result.SplitAccountIds));
+    }
+
+    private static TransactionDto MapDeletedToDto(
+        Transaction transaction,
+        IReadOnlyDictionary<string, string>? splitAccountIds)
+    {
+        var dto = MapToDto(transaction);
+        dto.SplitAccountIds = splitAccountIds?.ToDictionary(pair => pair.Key, pair => pair.Value);
+        return dto;
     }
 
     private static TransactionMutationRequest ToMutationRequest(TransactionDto dto)
@@ -409,7 +428,8 @@ public class TransactionsController : ControllerBase
             dto.CounterAccountId,
             dto.SplitAccountIds,
             dto.StabilityRepaymentCycles,
-            PostsNextStatement: dto.PostsNextStatement);
+            PostsNextStatement: dto.PostsNextStatement,
+            IsAccountBalanceAdjustment: dto.IsAccountBalanceAdjustment);
     }
 
     public static TransactionDto MapToDto(Transaction t, string? stabilityReloadStatus = null)
@@ -496,6 +516,13 @@ public class TransactionDto
     // omitted value keeps the stored one; responses always carry it.
     public bool? PostsNextStatement { get; set; }
     public string? StabilityReloadStatus { get; set; }
+}
+
+public sealed class UpdateTransactionDto : TransactionDto
+{
+    // The entry as the device had it when the edit was made. What the edit left as it was then is
+    // no part of it, so a change made on another device meanwhile stays.
+    public TransactionDto? Seen { get; set; }
 }
 
 public sealed class BulkDeleteTransactionsRequest
