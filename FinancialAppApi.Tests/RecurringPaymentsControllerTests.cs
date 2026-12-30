@@ -71,7 +71,7 @@ public class RecurringPaymentsControllerTests
 
         var result = await controller.PutRecurringPayment(
             "payment-1",
-            new RecurringPaymentDto { Id = "payment-1", Frequency = "Weekly" });
+            new UpdateRecurringPaymentDto { Id = "payment-1", Frequency = "Weekly" });
 
         Assert.IsType<BadRequestObjectResult>(result);
     }
@@ -287,7 +287,7 @@ public class RecurringPaymentsControllerTests
 
         var result = await controller.PutRecurringPayment(
             "payment-1",
-            new RecurringPaymentDto
+            new UpdateRecurringPaymentDto
             {
                 Id = "payment-1",
                 Frequency = "Monthly",

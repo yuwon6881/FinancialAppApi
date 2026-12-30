@@ -154,17 +154,20 @@ public sealed class RecurringOccurrenceSettlementService
                     Message: "Choose the account assigned to this recurring payment.",
                     Code: "ledger_account_required",
                     MissingBuckets: [scheduledBucket]);
-            if (scheduledAccountId is not null
-                && !string.Equals(requestedAccountId, scheduledAccountId, StringComparison.Ordinal))
+            var candidateIds = new[] { requestedAccountId, scheduledAccountId };
+            var accounts = await _context.LedgerAccounts.AsNoTracking()
+                .Where(candidate => candidateIds.Contains(candidate.Id))
+                .ToListAsync(cancellationToken);
+            var holdsToSchedule = RecurringOccurrenceAccounts.CanStillPay(
+                accounts.FirstOrDefault(candidate => candidate.Id == scheduledAccountId), scheduledBucket);
+            if (holdsToSchedule && !string.Equals(requestedAccountId, scheduledAccountId, StringComparison.Ordinal))
                 return new RecurringSettlementResult(
                     RecurringSettlementStatus.Invalid,
                     Message: "The account for this bill changed. Refresh and try again.",
                     Code: "ledger_account_invalid",
                     MissingBuckets: [scheduledBucket]);
-            var account = await _context.LedgerAccounts.AsNoTracking()
-                .FirstOrDefaultAsync(candidate => candidate.Id == requestedAccountId, cancellationToken);
-            if (account is null || account.IsArchived
-                || !account.Bucket.Equals(scheduledBucket, StringComparison.OrdinalIgnoreCase))
+            if (!RecurringOccurrenceAccounts.CanStillPay(
+                accounts.FirstOrDefault(candidate => candidate.Id == requestedAccountId), scheduledBucket))
                 return new RecurringSettlementResult(
                     RecurringSettlementStatus.Invalid,
                     Message: "Choose an open account in the recurring payment's bucket.",
@@ -172,7 +175,7 @@ public sealed class RecurringOccurrenceSettlementService
                     MissingBuckets: [scheduledBucket]);
             // Freeze the answer so a part payment and the payment that finishes it cannot land in
             // two different accounts once the occurrence had none of its own to preserve.
-            if (scheduledAccountId is null) occurrence.AccountId = requestedAccountId;
+            if (!holdsToSchedule) occurrence.AccountId = requestedAccountId;
         }
 
         var postingDate = paidDate ?? _clock.Today;

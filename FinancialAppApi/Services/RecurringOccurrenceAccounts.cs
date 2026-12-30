@@ -1,3 +1,5 @@
+using FinancialAppApi.Models;
+
 namespace FinancialAppApi.Services;
 
 /// <summary>
@@ -22,4 +24,13 @@ public static class RecurringOccurrenceAccounts
         => !string.IsNullOrWhiteSpace(occurrenceAccountId) ? occurrenceAccountId.Trim()
             : !string.IsNullOrWhiteSpace(paymentAccountId) ? paymentAccountId.Trim()
             : null;
+
+    /// <summary>
+    /// Whether the account a due bill was scheduled against can still pay it. A bill can be moved to
+    /// another account and the old one closed while a bill of it is still due; holding that one to
+    /// the closed account left it impossible to confirm, because every open account was refused as
+    /// not the one it was scheduled against.
+    /// </summary>
+    public static bool CanStillPay(LedgerAccount? scheduled, string bucket) =>
+        scheduled is { IsArchived: false } && scheduled.Bucket.Equals(bucket, StringComparison.OrdinalIgnoreCase);
 }

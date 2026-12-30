@@ -182,17 +182,20 @@ public class RecurringPaymentPayEarlyService
         // cannot place. An occurrence with no account of its own falls back to the parent, and a
         // bill that never had one has no identity to preserve -- only the bucket check applies.
         var scheduledAccountId = RecurringOccurrenceAccounts.Scheduled(occurrenceRow!.AccountId, payment.AccountId);
-        if (scheduledAccountId is not null
+        var candidateIds = new[] { requestedAccountId, scheduledAccountId };
+        var accounts = await _context.LedgerAccounts.AsNoTracking()
+            .Where(candidate => candidateIds.Contains(candidate.Id))
+            .ToListAsync(cancellationToken);
+        if (RecurringOccurrenceAccounts.CanStillPay(
+                accounts.FirstOrDefault(candidate => candidate.Id == scheduledAccountId), payment.LedgerCategory)
             && !string.Equals(requestedAccountId, scheduledAccountId, StringComparison.Ordinal))
             return new PayEarlyResult(
                 PayEarlyStatus.InvalidAccount,
                 Message: "The account for this bill changed. Refresh and try again.",
                 Code: "ledger_account_invalid",
                 MissingBuckets: [payment.LedgerCategory]);
-        var account = await _context.LedgerAccounts.AsNoTracking()
-            .FirstOrDefaultAsync(candidate => candidate.Id == requestedAccountId, cancellationToken);
-        if (account is null || account.IsArchived
-            || !account.Bucket.Equals(payment.LedgerCategory, StringComparison.OrdinalIgnoreCase))
+        if (!RecurringOccurrenceAccounts.CanStillPay(
+            accounts.FirstOrDefault(candidate => candidate.Id == requestedAccountId), payment.LedgerCategory))
             return new PayEarlyResult(
                 PayEarlyStatus.InvalidAccount,
                 Message: "Choose an open account in the recurring payment's bucket.",
@@ -351,6 +354,27 @@ public class RecurringPaymentPayEarlyService
         var occurrences = await _occurrenceLedger.GetNextPendingAsync(
             active, today, includeFrom: true, cancellationToken);
         return occurrences;
+    }
+
+    /// <summary>What a part paid occurrence has already taken, by bill. Reads nothing when none is part paid.</summary>
+    internal async Task<Dictionary<string, decimal>> GetPaidSoFarAsync(
+        IEnumerable<RecurringPaymentOccurrence> occurrences,
+        CancellationToken cancellationToken = default)
+    {
+        var partPaid = occurrences.Where(row => row.Status == RecurringOccurrenceStatus.PartiallyPaid)
+            .ToDictionary(row => row.RecurringPaymentId, row => row.OccurrenceDate, StringComparer.Ordinal);
+        if (partPaid.Count == 0) return [];
+        var ids = partPaid.Keys.ToList();
+        var dates = partPaid.Values.Distinct().ToList();
+        var payments = await _context.Transactions.AsNoTracking()
+            .Where(row => row.RecurringPaymentId != null && ids.Contains(row.RecurringPaymentId)
+                && row.RecurringOccurrenceDate != null && dates.Contains(row.RecurringOccurrenceDate.Value))
+            .ToListAsync(cancellationToken);
+        return payments.GroupBy(row => row.RecurringPaymentId!)
+            .ToDictionary(
+                group => group.Key,
+                group => RecurringOccurrenceAmounts.PaidSoFar(group.Where(row => row.RecurringOccurrenceDate == partPaid[group.Key])),
+                StringComparer.Ordinal);
     }
 
     private static string BuildClientTransactionId(string clientKey)

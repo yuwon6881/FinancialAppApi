@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
@@ -13,6 +14,8 @@ namespace FinancialAppApi.Controllers;
 [RefreshSlices(RefreshSliceNames.Core, RefreshSliceNames.Recurring, RefreshSliceNames.Loans)]
 public class RecurringPaymentsController : ControllerBase
 {
+    private const int MaxNameLength = 200;
+
     private readonly RecurringPaymentService _recurringPaymentService;
     private readonly RecurringPaymentPayEarlyService _payEarlyService;
     private readonly RecurringOccurrenceSettlementService? _settlementService;
@@ -45,6 +48,7 @@ public class RecurringPaymentsController : ControllerBase
     {
         var list = await recurringPaymentService.GetRecurringPaymentsAsync(cancellationToken);
         var nextUnpaid = await payEarlyService.GetNextUnpaidRowsAsync(list, cancellationToken);
+        var paidSoFar = await payEarlyService.GetPaidSoFarAsync(nextUnpaid.Values, cancellationToken);
         var recent = list.Any(x => x.AmountMode != RecurringPaymentAmountMode.Fixed)
             ? await recurringPaymentService.RecentAsync(cancellationToken) : null;
         var result = new List<RecurringPaymentDto>(list.Count);
@@ -54,8 +58,17 @@ public class RecurringPaymentsController : ControllerBase
             if (nextUnpaid.TryGetValue(payment.Id, out var occurrence))
             {
                 dto.NextDueDate = occurrence.OccurrenceDate.ToString("yyyy-MM-dd");
-                if (payment.LinkedLoanId != null && occurrence.ScheduledAmount is { } amount && amount != Math.Abs(payment.Amount))
+                var isPartPaid = occurrence.Status == RecurringOccurrenceStatus.PartiallyPaid;
+                if ((payment.LinkedLoanId != null || isPartPaid)
+                    && occurrence.ScheduledAmount is { } amount && amount != Math.Abs(payment.Amount))
                     dto.NextScheduledAmount = ObfuscationHelper.Obfuscate(amount);
+                // A part paid bill keeps the amount and the account it was started with, whatever the
+                // schedule says now, so the rest of it can only be quoted and paid from these.
+                if (isPartPaid)
+                {
+                    dto.NextPaidAmount = ObfuscationHelper.Obfuscate(paidSoFar.GetValueOrDefault(payment.Id));
+                    dto.NextAccountId = occurrence.AccountId;
+                }
             }
             if (payment.AmountMode != RecurringPaymentAmountMode.Fixed)
                 dto.RecentBills = recent![payment.Id]
@@ -69,43 +82,15 @@ public class RecurringPaymentsController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<RecurringPaymentDto>> PostRecurringPayment(RecurringPaymentDto dto)
     {
-        if (!TryNormalizeFrequency(dto.Frequency, out var frequency))
+        if (!TryReadBill(dto, out var payment, out var problem)) return BadRequest(new { message = problem });
+        if (string.IsNullOrWhiteSpace(payment.Id)) payment.Id = $"rec-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+        // Undoing a delete adds the bill again, and its reminder belongs to it.
+        if (RecurringPaymentService.TryReadReminder(dto.ReminderMode, dto.ReminderLeadDays, out var reminderMode))
         {
-            return BadRequest(new { message = "Frequency must be Monthly or Annually." });
+            payment.PushReminderEnabled = dto.ReminderEnabled;
+            payment.PushReminderMode = reminderMode;
+            payment.PushReminderLeadDays = dto.ReminderLeadDays;
         }
-        if (!ObfuscationHelper.TryDeobfuscate(dto.Amount, out var decodedAmount) || decodedAmount == 0m)
-        {
-            return BadRequest(new { message = "Amount must be a valid non-zero value." });
-        }
-        if (!RecurringPaymentAmountMode.IsSupported(dto.AmountMode))
-            return BadRequest(new { message = "Choose a supported billing amount." });
-        var roundedAmount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
-        if (Math.Abs(roundedAmount) > FinancialConstants.MaxMoneyAmount)
-        {
-            return BadRequest(new { message = $"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}." });
-        }
-        if (!TryNormalizePaymentMode(dto.PaymentMode, out var paymentMode))
-        {
-            return BadRequest(new { message = "Payment mode must be AutoDeduct or Manual." });
-        }
-
-        var payment = new RecurringPayment
-        {
-            Id = string.IsNullOrWhiteSpace(dto.Id) ? $"rec-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}" : dto.Id,
-            Name = dto.Name,
-            AmountMode = dto.AmountMode,
-            Amount = roundedAmount,
-            Frequency = frequency,
-            Category = dto.Category,
-            LedgerCategory = dto.LedgerCategory,
-            AccountId = dto.AccountId ?? string.Empty,
-            NextDueDate = dto.NextDueDate,
-            DueDate = dto.DueDate,
-            StartDate = dto.StartDate,
-            Active = dto.Active,
-            EndDate = dto.EndDate,
-            PaymentMode = paymentMode
-        };
 
         var result = await _recurringPaymentService.CreateRecurringPaymentAsync(payment, HttpContext.RequestAborted);
         if (result.Status is CreateRecurringPaymentStatus.InvalidCategory or CreateRecurringPaymentStatus.InvalidAccount)
@@ -139,52 +124,19 @@ public class RecurringPaymentsController : ControllerBase
 
     // PUT: api/recurring-payments/{id}
     [HttpPut("{id}")]
-    public async Task<IActionResult> PutRecurringPayment(string id, RecurringPaymentDto dto)
+    public async Task<IActionResult> PutRecurringPayment(string id, UpdateRecurringPaymentDto dto)
     {
         if (id != dto.Id)
         {
             return BadRequest("ID mismatch");
         }
+        if (!TryReadBill(dto, out var updated, out var problem)) return BadRequest(new { message = problem });
+        // A copy that cannot be read says nothing about what the edit left alone, so it is ignored.
+        RecurringPayment? seen = null;
+        if (dto.Seen is not null && TryReadBill(dto.Seen, out var readSeen, out _)) seen = readSeen;
 
-        if (!TryNormalizeFrequency(dto.Frequency, out var frequency))
-        {
-            return BadRequest(new { message = "Frequency must be Monthly or Annually." });
-        }
-        if (!ObfuscationHelper.TryDeobfuscate(dto.Amount, out var decodedAmount) || decodedAmount == 0m)
-        {
-            return BadRequest(new { message = "Amount must be a valid non-zero value." });
-        }
-        if (!RecurringPaymentAmountMode.IsSupported(dto.AmountMode))
-            return BadRequest(new { message = "Choose a supported billing amount." });
-        var roundedAmount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
-        if (Math.Abs(roundedAmount) > FinancialConstants.MaxMoneyAmount)
-        {
-            return BadRequest(new { message = $"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}." });
-        }
-        if (!TryNormalizePaymentMode(dto.PaymentMode, out var paymentMode))
-        {
-            return BadRequest(new { message = "Payment mode must be AutoDeduct or Manual." });
-        }
-
-        var updated = new RecurringPayment
-        {
-            Id = dto.Id,
-            Name = dto.Name,
-            AmountMode = dto.AmountMode,
-            Amount = roundedAmount,
-            Frequency = frequency,
-            Category = dto.Category,
-            LedgerCategory = dto.LedgerCategory,
-            AccountId = dto.AccountId ?? string.Empty,
-            NextDueDate = dto.NextDueDate,
-            DueDate = dto.DueDate,
-            StartDate = dto.StartDate,
-            EndDate = dto.EndDate,
-            Active = dto.Active,
-            PaymentMode = paymentMode
-        };
-
-        var result = await _recurringPaymentService.UpdateRecurringPaymentAsync(id, updated, HttpContext.RequestAborted);
+        var result = await _recurringPaymentService.UpdateRecurringPaymentAsync(
+            id, updated, HttpContext.RequestAborted, seen);
         if (result.Status == UpdateRecurringPaymentStatus.NotFound)
         {
             return NotFound();
@@ -220,7 +172,9 @@ public class RecurringPaymentsController : ControllerBase
             return Conflict(new { message });
         }
 
-        return NoContent();
+        // The deleted bill itself, so the Undo beside the message puts back what the server held
+        // rather than what this device last happened to load.
+        return Ok(MapToDto(result.Payment!));
     }
 
     // PUT: api/recurring-payments/{id}/reminder
@@ -421,6 +375,80 @@ public class RecurringPaymentsController : ControllerBase
         AccountId = rp.AccountId
     };
 
+    private static bool TryReadBill(RecurringPaymentDto dto, out RecurringPayment payment, out string problem)
+    {
+        payment = new RecurringPayment();
+        problem = string.Empty;
+        var name = dto.Name?.Trim() ?? string.Empty;
+        // Each due bill copies the name into a column of this length, so a longer one saved the bill
+        // and then failed everything that lists what is due.
+        if (name.Length is 0 or > MaxNameLength)
+        {
+            problem = $"A bill needs a name of up to {MaxNameLength} characters.";
+            return false;
+        }
+        if (!TryNormalizeFrequency(dto.Frequency, out var frequency))
+        {
+            problem = "Frequency must be Monthly or Annually.";
+            return false;
+        }
+        if (!ObfuscationHelper.TryDeobfuscate(dto.Amount, out var decodedAmount)
+            || Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero) == 0m)
+        {
+            problem = "Amount must be a valid non-zero value.";
+            return false;
+        }
+        if (!RecurringPaymentAmountMode.IsSupported(dto.AmountMode))
+        {
+            problem = "Choose a supported billing amount.";
+            return false;
+        }
+        var roundedAmount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
+        if (Math.Abs(roundedAmount) > FinancialConstants.MaxMoneyAmount)
+        {
+            problem = $"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.";
+            return false;
+        }
+        if (!TryNormalizePaymentMode(dto.PaymentMode, out var paymentMode))
+        {
+            problem = "Payment mode must be AutoDeduct or Manual.";
+            return false;
+        }
+        if (!TryReadDate(dto.StartDate, out var startDate))
+        {
+            problem = "Choose the date this bill starts.";
+            return false;
+        }
+        var hasEndDate = !string.IsNullOrWhiteSpace(dto.EndDate);
+        if (hasEndDate && (!TryReadDate(dto.EndDate, out var endDate) || endDate < startDate))
+        {
+            problem = "The end date cannot be before the start date.";
+            return false;
+        }
+
+        payment = new RecurringPayment
+        {
+            Id = dto.Id ?? string.Empty,
+            Name = name,
+            AmountMode = dto.AmountMode,
+            Amount = roundedAmount,
+            Frequency = frequency,
+            Category = dto.Category,
+            LedgerCategory = dto.LedgerCategory,
+            AccountId = dto.AccountId ?? string.Empty,
+            NextDueDate = dto.NextDueDate,
+            DueDate = Math.Clamp(dto.DueDate, 1, 31),
+            StartDate = dto.StartDate,
+            EndDate = hasEndDate ? dto.EndDate : null,
+            Active = dto.Active,
+            PaymentMode = paymentMode
+        };
+        return true;
+    }
+
+    private static bool TryReadDate(string? value, out DateOnly date) =>
+        DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+
     private static bool TryNormalizeFrequency(string? value, out string frequency)
     {
         if (string.Equals(value, "Monthly", StringComparison.OrdinalIgnoreCase))
@@ -501,6 +529,9 @@ public class RecurringPaymentDto
     public string LedgerCategory { get; set; } = string.Empty;
     public string AccountId { get; set; } = string.Empty;
     public string? NextScheduledAmount { get; set; }
+    // Only on a next bill that is part paid.
+    public string? NextPaidAmount { get; set; }
+    public string? NextAccountId { get; set; }
     public string? NextDueDate { get; set; }
     public int DueDate { get; set; }
     public string StartDate { get; set; } = string.Empty;
@@ -512,4 +543,11 @@ public class RecurringPaymentDto
     public string PaymentMode { get; set; } = RecurringPaymentMode.Manual;
     public string? LinkedLoanId { get; set; }
     public string? LinkedLoanName { get; set; }
+}
+
+public sealed class UpdateRecurringPaymentDto : RecurringPaymentDto
+{
+    // The bill as the device had it when the edit was made. What the edit left as it was then is no
+    // part of it, so a change made on another device meanwhile stays.
+    public RecurringPaymentDto? Seen { get; set; }
 }

@@ -107,7 +107,8 @@ public enum DeleteRecurringPaymentStatus
 public sealed record DeleteRecurringPaymentResult(
     DeleteRecurringPaymentStatus Status,
     string? LoanName = null,
-    string? Message = null);
+    string? Message = null,
+    RecurringPayment? Payment = null);
 
 public class RecurringPaymentService
 {
@@ -223,7 +224,19 @@ public class RecurringPaymentService
         }
         payment.AccountId = payment.AccountId.Trim();
         _context.RecurringPayments.Add(payment);
-        await _context.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            // The same bill can arrive twice at once: a retry after a dropped connection, or two open
+            // windows sending one queue. The one that lost the race is already saved.
+            _context.ChangeTracker.Clear();
+            var saved = await _context.RecurringPayments.FirstOrDefaultAsync(p => p.Id == payment.Id, cancellationToken);
+            if (saved == null) throw;
+            return new CreateRecurringPaymentResult(CreateRecurringPaymentStatus.Existing, saved);
+        }
         return new CreateRecurringPaymentResult(CreateRecurringPaymentStatus.Created, payment);
     }
 
@@ -249,7 +262,7 @@ public class RecurringPaymentService
                 return new ToggleRecurringPaymentResult(
                     ToggleRecurringPaymentStatus.InvalidAccount,
                     payment,
-                    accountValidation.Value.Message,
+                    "The account this bill is paid from is closed or was never chosen. Edit the bill to choose an open one, then resume it.",
                     accountValidation.Value.Code,
                     MissingBucketsFor(payment.LedgerCategory));
         }
@@ -281,13 +294,31 @@ public class RecurringPaymentService
             ToggleRecurringPaymentStatus.Updated, payment, LinkedLoanId: toggledLoanId, LinkedLoanName: toggledLoanName);
     }
 
-    public async Task<UpdateRecurringPaymentResult> UpdateRecurringPaymentAsync(string id, RecurringPayment updated, CancellationToken cancellationToken = default)
+    public async Task<UpdateRecurringPaymentResult> UpdateRecurringPaymentAsync(
+        string id,
+        RecurringPayment updated,
+        CancellationToken cancellationToken = default,
+        RecurringPayment? seen = null)
     {
         await using var lease = await _paymentLock.AcquireAsync(id, cancellationToken);
         var existing = await _context.RecurringPayments.FindAsync([id], cancellationToken);
         if (existing == null)
         {
             return new UpdateRecurringPaymentResult(UpdateRecurringPaymentStatus.NotFound);
+        }
+        if (seen is not null)
+        {
+            // The sign of a stored amount is not a contract, so only what it comes to is compared.
+            seen.Amount = Math.Sign(updated.Amount) * Math.Abs(seen.Amount);
+            EditMerge.KeepChangesMadeElsewhere(updated, seen, existing,
+                [nameof(RecurringPayment.Name)],
+                [nameof(RecurringPayment.AmountMode), nameof(RecurringPayment.Amount)],
+                [nameof(RecurringPayment.Frequency), nameof(RecurringPayment.DueDate), nameof(RecurringPayment.StartDate)],
+                [nameof(RecurringPayment.EndDate)],
+                [nameof(RecurringPayment.Category)],
+                [nameof(RecurringPayment.LedgerCategory), nameof(RecurringPayment.AccountId)],
+                [nameof(RecurringPayment.PaymentMode)],
+                [nameof(RecurringPayment.Active)]);
         }
 
         if (!await CategoryAllowsOutflowAsync(updated.Category, cancellationToken))
@@ -429,7 +460,7 @@ public class RecurringPaymentService
             return new DeleteRecurringPaymentResult(DeleteRecurringPaymentStatus.LinkedToLoan);
         }
 
-        return new DeleteRecurringPaymentResult(DeleteRecurringPaymentStatus.Deleted);
+        return new DeleteRecurringPaymentResult(DeleteRecurringPaymentStatus.Deleted, Payment: payment);
     }
 
     public async Task<UpdateReminderResult> UpdateReminderAsync(
@@ -466,6 +497,9 @@ public class RecurringPaymentService
 
         return new UpdateReminderResult(UpdateReminderStatus.Updated, payment);
     }
+
+    internal static bool TryReadReminder(string? mode, int leadDays, out string normalizedMode) =>
+        TryNormalizeReminderMode(mode, out normalizedMode) && AllowedLeadDays.Contains(leadDays);
 
     private static bool TryNormalizeReminderMode(string? value, out string mode)
     {
