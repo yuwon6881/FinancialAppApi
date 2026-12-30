@@ -6,6 +6,7 @@ using FinancialAppApi.Models;
 using FinancialAppApi.Services;
 using FinancialAppApi.Services.Accounts;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using FinancialAppApi.Contracts;
 
 namespace FinancialAppApi.Controllers;
@@ -54,11 +55,12 @@ public sealed class LedgerAccountsController : ControllerBase
     }
 
     [HttpPut("{id}")]
-    public async Task<ActionResult<LedgerAccountDto>> PutAccount(string id, LedgerAccountMutationDto dto)
+    public async Task<ActionResult<LedgerAccountDto>> PutAccount(string id, UpdateLedgerAccountDto dto)
     {
         var mutation = ToMutation(dto, id);
         if (mutation is null) return BadRequest(new { message = "Enter valid account amounts." });
-        var result = await _accountService.UpdateAsync(id, mutation, HttpContext.RequestAborted);
+        var result = await _accountService.UpdateAsync(
+            id, mutation, HttpContext.RequestAborted, dto.Seen is null ? null : ToMutation(dto.Seen, id));
         if (result.Status == LedgerAccountMutationStatus.NotFound) return NotFound();
         if (result.Status == LedgerAccountMutationStatus.Conflict)
             return Conflict(new { message = result.Message });
@@ -78,7 +80,9 @@ public sealed class LedgerAccountsController : ControllerBase
         if (result.Status == LedgerAccountMutationStatus.NotFound) return NotFound();
         if (result.Status == LedgerAccountMutationStatus.Conflict)
             return Conflict(new { message = result.Message, activityCount = result.ActivityCount });
-        return NoContent();
+        // The account as it was here, which can be newer than the copy a device would undo with. It
+        // had no activity, so it held nothing.
+        return Ok(MapToDto(result.Account!, new Dictionary<string, decimal>()));
     }
 
     [HttpPost("reconcile")]
@@ -217,7 +221,7 @@ public sealed class LedgerAccountsController : ControllerBase
     }
 }
 
-public sealed class LedgerAccountMutationDto
+public class LedgerAccountMutationDto
 {
     public string? Id { get; set; }
     public string? Name { get; set; }
@@ -227,6 +231,14 @@ public sealed class LedgerAccountMutationDto
     public JsonElement OpeningAmount { get; set; }
     public JsonElement CreditLimit { get; set; }
     public JsonElement StatementDay { get; set; }
+}
+
+public sealed class UpdateLedgerAccountDto : LedgerAccountMutationDto
+{
+    // The account as the device had it when the edit was made. What the edit left as it was then is
+    // no part of it, so a change made on another device meanwhile stays.
+    [ValidateNever]
+    public LedgerAccountMutationDto? Seen { get; set; }
 }
 
 public sealed class LedgerAccountDto

@@ -142,9 +142,13 @@ public partial class DocumentVaultService
 
         await using var vaultLock = await AcquireVaultLockAsync(ct);
         var effective = await GetEffectiveRulesAsync(taxYear, ct);
-        if (effective.Rows.Any(row => string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
+        if (effective.Rows.FirstOrDefault(row => string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)) is { } sameName)
         {
-            return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
+            // A device that lost the answer asks again. The relief is already there exactly as asked
+            // for, and refusing it would also strand the documents the device files under it.
+            return sameName.Name == normalizedName && sameName.Limit == MoneyRounding.RoundMoney(limit)
+                ? new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Saved, ToDefinition(sameName))
+                : new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.Duplicate);
         }
 
         await PreserveFollowingYearAsync(taxYear, effective, ct);
@@ -190,7 +194,8 @@ public partial class DocumentVaultService
         string categoryId,
         string? name,
         decimal limit,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TaxReliefCategorySeen? seen = null)
     {
         if (!TryNormalizeCategoryInput(name, limit, out var normalizedName) ||
             string.IsNullOrWhiteSpace(categoryId) || categoryId.Length > 80 ||
@@ -201,10 +206,14 @@ public partial class DocumentVaultService
 
         await using var vaultLock = await AcquireVaultLockAsync(ct);
         var effective = await GetEffectiveRulesAsync(taxYear, ct);
-        if (!effective.Rows.Any(row => row.CategoryId == categoryId))
+        if (effective.Rows.FirstOrDefault(row => row.CategoryId == categoryId) is not { } current)
         {
             return new TaxReliefCategoryMutationResult(TaxReliefCategoryMutationStatus.NotFound);
         }
+        // What the edit left as the device had it is no part of it, so a name or a limit changed on
+        // another device meanwhile stays.
+        if (seen is not null && normalizedName == seen.Name?.Trim()) normalizedName = current.Name;
+        if (seen is not null && limit == seen.Limit) limit = current.Limit;
         if (effective.Rows.Any(row => row.CategoryId != categoryId &&
                                 string.Equals(row.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
         {

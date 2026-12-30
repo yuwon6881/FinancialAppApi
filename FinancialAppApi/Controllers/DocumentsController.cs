@@ -3,6 +3,7 @@ using FinancialAppApi.Filters;
 using FinancialAppApi.Services;
 using FinancialAppApi.Services.Documents;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Net.Http.Headers;
@@ -330,6 +331,10 @@ public sealed class SaveTaxReliefCategoryRequest
 
     /// <summary>Only read when adding: the shared cap the new relief counts towards.</summary>
     public string? SharedCapId { get; set; }
+
+    /// <summary>Only read when updating: the relief as the device had it when the edit was made.</summary>
+    [ValidateNever]
+    public TaxReliefCategorySeen? Seen { get; set; }
 }
 
 public sealed class SaveTaxReliefSharedCapRequest
@@ -338,6 +343,10 @@ public sealed class SaveTaxReliefSharedCapRequest
     public string? Name { get; set; }
     public decimal Limit { get; set; }
     public List<string>? CategoryIds { get; set; }
+
+    /// <summary>Only read when updating: the cap as the device had it when the edit was made.</summary>
+    [ValidateNever]
+    public TaxReliefSharedCapSeen? Seen { get; set; }
 }
 
 public sealed class BulkDeleteDocumentsRequest

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using FinancialAppApi.Filters;
 using FinancialAppApi.Services;
 using FinancialAppApi.Database;
@@ -65,25 +66,29 @@ public class FinancialController : ControllerBase
     [HttpPut("settings")]
     public async Task<IActionResult> UpdateSettings([FromBody] UpdateSettingsDto updateDto)
     {
-        var validationError = await _financialService.UpdateSettingsAsync(new FinancialSettingsUpdate(
-            updateDto.TargetStabilityFund,
-            updateDto.EssentialsAlloc,
-            updateDto.GrowthAlloc,
-            updateDto.StabilityAlloc,
-            updateDto.RewardsAlloc,
-            updateDto.CycleDay,
-            null,
-            null,
-            updateDto.Currency,
-            updateDto.StabilityOverflowRedirect,
-            updateDto.EffectiveAt),
-            HttpContext.RequestAborted);
+        var validationError = await _financialService.UpdateSettingsAsync(
+            ToUpdate(updateDto),
+            HttpContext.RequestAborted,
+            updateDto.Seen is null ? null : ToUpdate(updateDto.Seen));
         if (validationError != null)
         {
             return BadRequest(new { message = validationError });
         }
         return NoContent();
     }
+
+    private static FinancialSettingsUpdate ToUpdate(BudgetSettingsDto dto) => new(
+        dto.TargetStabilityFund,
+        dto.EssentialsAlloc,
+        dto.GrowthAlloc,
+        dto.StabilityAlloc,
+        dto.RewardsAlloc,
+        dto.CycleDay,
+        null,
+        null,
+        dto.Currency,
+        dto.StabilityOverflowRedirect,
+        dto.EffectiveAt);
 
     // PUT: api/financial/dark-mode
     [HttpPut("dark-mode")]
@@ -139,7 +144,7 @@ public class FinancialController : ControllerBase
     }
 }
 
-public class UpdateSettingsDto
+public class BudgetSettingsDto
 {
     public string TargetStabilityFund { get; set; } = string.Empty;
     public decimal EssentialsAlloc { get; set; }
@@ -154,6 +159,14 @@ public class UpdateSettingsDto
     public string? StabilityOverflowRedirect { get; set; }
     // When the user made the change; an offline save sends its queue time. Bounded server-side.
     public string? EffectiveAt { get; set; }
+}
+
+public sealed class UpdateSettingsDto : BudgetSettingsDto
+{
+    // The settings as the device had them when the save was made. What the save left as it was then
+    // is no part of it, so a change made on another device meanwhile stays.
+    [ValidateNever]
+    public BudgetSettingsDto? Seen { get; set; }
 }
 
 public class UpdateDarkModeDto

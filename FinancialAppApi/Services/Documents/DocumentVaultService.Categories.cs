@@ -175,7 +175,8 @@ public partial class DocumentVaultService
     {
         normalizedName = name?.Trim() ?? string.Empty;
         return normalizedName.Length is > 0 and <= 120 &&
-               limit is > 0 and <= FinancialConstants.MaxMoneyAmount;
+               // Kept to the cent, so less than half of one would be stored as no limit at all.
+               MoneyRounding.RoundMoney(limit) is > 0 and <= FinancialConstants.MaxMoneyAmount;
     }
 
     private static string CreateCategoryId(

@@ -61,6 +61,62 @@ public partial class InvestmentsController
         return (flow, null);
     }
 
+    // The figures of a trade have to multiply out, so they are kept or replaced together.
+    private static InvestmentTransactionMutationDto WithChangesMadeElsewhere(
+        InvestmentTransactionMutationDto edit, InvestmentTransactionMutationDto seen, InvestmentTransaction current)
+    {
+        if (string.Equals(edit.Type, seen.Type, StringComparison.OrdinalIgnoreCase)
+            && SameFigure(edit.Units, seen.Units) && SameFigure(edit.UnitPrice, seen.UnitPrice)
+            && SameFigure(edit.CashAmount, seen.CashAmount)
+            && SameFigure(edit.SplitFrom, seen.SplitFrom) && SameFigure(edit.SplitTo, seen.SplitTo))
+        {
+            edit = edit with
+            {
+                Type = current.Type,
+                Units = current.Units,
+                UnitPrice = current.UnitPrice,
+                CashAmount = current.CashAmount,
+                SplitFrom = current.SplitFrom,
+                SplitTo = current.SplitTo,
+            };
+        }
+        return edit with
+        {
+            AccountId = edit.AccountId == seen.AccountId ? current.AccountId : edit.AccountId,
+            InstrumentId = edit.InstrumentId == seen.InstrumentId ? current.InstrumentId : edit.InstrumentId,
+            TradeDate = edit.TradeDate == seen.TradeDate ? current.TradeDate : edit.TradeDate,
+            Fees = SameFigure(edit.Fees, seen.Fees) ? current.Fees : edit.Fees,
+            Taxes = SameFigure(edit.Taxes, seen.Taxes) ? current.Taxes : edit.Taxes,
+        };
+    }
+
+    private static CashFlowMutationDto WithChangesMadeElsewhere(
+        CashFlowMutationDto edit, CashFlowMutationDto seen, InvestmentCashFlow current)
+    {
+        static bool SameText(string? left, string? right) =>
+            string.Equals(left ?? "", right ?? "", StringComparison.OrdinalIgnoreCase);
+        if (SameText(edit.Type, seen.Type) && SameText(edit.Currency, seen.Currency) && SameFigure(edit.Amount, seen.Amount)
+            && SameText(edit.ToCurrency, seen.ToCurrency) && SameFigure(edit.ToAmount, seen.ToAmount))
+        {
+            edit = edit with
+            {
+                Type = current.Type,
+                Currency = current.Currency,
+                Amount = Math.Abs(current.Amount),
+                ToCurrency = current.ToCurrency,
+                ToAmount = current.ToAmount,
+            };
+        }
+        return edit with
+        {
+            AccountId = edit.AccountId == seen.AccountId ? current.AccountId : edit.AccountId,
+            Date = edit.Date == seen.Date ? current.Date : edit.Date,
+        };
+    }
+
+    // A figure a type does not have is nothing on one side and zero on the other.
+    private static bool SameFigure(decimal? left, decimal? right) => (AsStored(left) ?? 0m) == (AsStored(right) ?? 0m);
+
     private async Task<(InvestmentTransaction? Transaction, string? Error)> BuildTransactionAsync(
         InvestmentTransactionMutationDto dto,
         InvestmentTransaction? existing)
@@ -95,16 +151,12 @@ public partial class InvestmentsController
             if (supplied < 2) return (null, "Enter any two of units, unit price, and gross amount.");
             if (units <= 0) units = AsStored(cash!.Value / unitPrice!.Value);
             else if (unitPrice is null or <= 0) unitPrice = AsStored(cash!.Value / units);
-            else if (cash is null or <= 0)
-            {
-                if (units > decimal.MaxValue / unitPrice.Value)
-                    return (null, "Trade values exceed the maximum allowed amount.");
-                cash = AsStored(units * unitPrice.Value);
-            }
+            // Both are within the limit above, so their product always fits. Asking whether it would by
+            // dividing the largest decimal by the price failed for every price below one.
+            else if (cash is null or <= 0) cash = AsStored(units * unitPrice.Value);
             if (units > FinancialConstants.MaxInvestmentAmount
                 || unitPrice.Value > FinancialConstants.MaxInvestmentAmount
-                || cash.Value > FinancialConstants.MaxInvestmentAmount
-                || units > decimal.MaxValue / unitPrice.Value)
+                || cash.Value > FinancialConstants.MaxInvestmentAmount)
                 return (null, "Trade values exceed the maximum allowed amount.");
             // Only a figure the caller gave can disagree; a worked-out one differs by storage rounding at most.
             var expected = units * unitPrice.Value;

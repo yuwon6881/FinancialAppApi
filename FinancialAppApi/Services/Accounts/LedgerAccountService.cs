@@ -158,7 +158,9 @@ public sealed partial class LedgerAccountService
             Name = mutation.Name.Trim(),
             Bucket = NormalizeBucket(mutation.Bucket),
             Kind = LedgerAccountKind.Normalize(mutation.Kind),
-            IsArchived = false,
+            // Undoing the deletion of a closed account brings it back closed. One that opens with
+            // money in it is in use.
+            IsArchived = mutation.IsArchived && openingAmount == 0m,
             CreditLimit = LedgerAccountKind.IsCreditCard(mutation.Kind) && mutation.HasCreditLimit
                 ? RoundLimit(mutation.CreditLimit)
                 : null,
@@ -220,10 +222,12 @@ public sealed partial class LedgerAccountService
     public async Task<LedgerAccountMutationResult> UpdateAsync(
         string id,
         LedgerAccountMutation mutation,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        LedgerAccountMutation? seen = null)
     {
         var account = await _context.LedgerAccounts.FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
         if (account is null) return new(LedgerAccountMutationStatus.NotFound);
+        if (seen is not null) mutation = WithChangesMadeElsewhere(mutation, seen, account);
         var validation = Validate(mutation);
         if (validation is not null) return Invalid(validation);
         if (await _context.LedgerAccounts.AnyAsync(
@@ -341,14 +345,36 @@ public sealed partial class LedgerAccountService
         return new(LedgerAccountMutationStatus.Success, account);
     }
 
+    /// <summary>
+    /// The edit as it applies to the account now: what it left as the device had it is taken from the
+    /// account, so a limit or a name changed on another device meanwhile is not put back.
+    /// </summary>
+    private static LedgerAccountMutation WithChangesMadeElsewhere(
+        LedgerAccountMutation edit, LedgerAccountMutation seen, LedgerAccount account)
+    {
+        static bool Same(string? left, string? right) =>
+            string.Equals(left?.Trim(), right?.Trim(), StringComparison.Ordinal);
+        var keepsLimit = edit.HasCreditLimit && seen.HasCreditLimit && RoundLimit(edit.CreditLimit) == RoundLimit(seen.CreditLimit);
+        var keepsDay = edit.HasStatementDay && seen.HasStatementDay && edit.StatementDay == seen.StatementDay;
+        return edit with
+        {
+            Name = Same(edit.Name, seen.Name) ? account.Name : edit.Name,
+            Bucket = Same(edit.Bucket, seen.Bucket) ? account.Bucket : edit.Bucket,
+            Kind = Same(edit.Kind, seen.Kind) ? account.Kind : edit.Kind,
+            IsArchived = edit.IsArchived == seen.IsArchived ? account.IsArchived : edit.IsArchived,
+            HasCreditLimit = edit.HasCreditLimit && !keepsLimit,
+            HasStatementDay = edit.HasStatementDay && !keepsDay,
+        };
+    }
+
     private async Task<int> GetCycleDayAsync(CancellationToken cancellationToken) =>
         (await _context.FinancialSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken))?.CycleDay
         ?? FinancialConstants.DefaultCycleDay;
 
     private static string? Validate(LedgerAccountMutation mutation)
     {
-        if (string.IsNullOrWhiteSpace(mutation.Name) || mutation.Name.Trim().Length > 200)
-            return "Account name is required and must be 200 characters or fewer.";
+        if (string.IsNullOrWhiteSpace(mutation.Name) || mutation.Name.Trim().Length > FinancialConstants.MaxNameLength)
+            return NameMessage;
         if (!FinancialConstants.BudgetCategories.Contains(mutation.Bucket, StringComparer.OrdinalIgnoreCase))
             return $"Account bucket must be one of: {string.Join(", ", FinancialConstants.BudgetCategories)}.";
         if (!LedgerAccountKind.IsValid(mutation.Kind))
@@ -376,6 +402,9 @@ public sealed partial class LedgerAccountService
             return "Choose a statement day from 1 to 31.";
         return null;
     }
+
+    private static readonly string NameMessage =
+        $"Account name is required and must be {FinancialConstants.MaxNameLength} characters or fewer.";
 
     internal const string CreditCardBucketMessage =
         "Credit cards can only be added to Essentials or Rewards.";

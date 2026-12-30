@@ -37,6 +37,8 @@ public sealed partial class LedgerAccountService
             .ToList();
         if (targets.Count == 0 || targets.Any(target => string.IsNullOrWhiteSpace(target.Name)))
             return new(LedgerAccountMutationStatus.Invalid, "Every account row needs a name.");
+        if (targets.Any(target => target.Name.Length > FinancialConstants.MaxNameLength))
+            return new(LedgerAccountMutationStatus.Invalid, NameMessage);
         if (targets.Select(target => target.Name.ToLowerInvariant()).Distinct().Count() != targets.Count)
             return new(LedgerAccountMutationStatus.Invalid, "Account names must be unique.");
         // Only a card may be set below zero, and its kind may come from the stored account, so the

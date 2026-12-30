@@ -51,6 +51,35 @@ public sealed class TaxReliefYearTests
     }
 
     [Fact]
+    public async Task AReliefSentAgainAfterALostAnswer_IsTheOneAlreadyThere()
+    {
+        await using var context = NewContext((2026, "lifestyle", "Lifestyle", 2500m));
+        var service = NewService(context);
+        var first = await service.AddReliefCategoryAsync(2026, "Sports", 1000m);
+
+        var again = await service.AddReliefCategoryAsync(2026, " Sports ", 1000m);
+        var another = await service.AddReliefCategoryAsync(2026, "Sports", 900m);
+
+        Assert.Equal((TaxReliefCategoryMutationStatus.Saved, first.Category!.Id), (again.Status, again.Category!.Id));
+        Assert.Equal(TaxReliefCategoryMutationStatus.Duplicate, another.Status);
+        Assert.Equal(2, await context.TaxReliefCategoryLimits.CountAsync());
+        Assert.Equal(TaxReliefCategoryMutationStatus.Invalid, (await service.AddReliefCategoryAsync(2026, "Tiny", 0.001m)).Status);
+    }
+
+    [Fact]
+    public async Task AnEditedRelief_KeepsWhatAnotherDeviceChangedMeanwhile()
+    {
+        await using var context = NewContext((2026, "lifestyle", "Lifestyle", 2500m));
+        var service = NewService(context);
+        var seen = new TaxReliefCategorySeen("Lifestyle", 2500m);
+        await service.UpdateReliefCategoryAsync(2026, "lifestyle", "Lifestyle", 3000m);
+
+        var renamed = await service.UpdateReliefCategoryAsync(2026, "lifestyle", "Books and sports", 2500m, default, seen);
+
+        Assert.Equal(("Books and sports", 3000m), (renamed.Category!.Name, renamed.Category.Limit));
+    }
+
+    [Fact]
     public async Task AddingToAnEmptiedYear_ReplacesTheEmptyMarker()
     {
         await using var context = NewContext((2025, "lifestyle", "Lifestyle", 2500m));

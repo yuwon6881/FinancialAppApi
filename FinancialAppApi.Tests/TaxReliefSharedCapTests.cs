@@ -43,6 +43,21 @@ public sealed class TaxReliefSharedCapTests
     }
 
     [Fact]
+    public async Task AnEditedCap_KeepsWhatAnotherDeviceChangedMeanwhile()
+    {
+        await using var context = NewContext((2026, "a", 400m), (2026, "b", 300m), (2026, "c", 100m));
+        var service = NewService(context);
+        await service.AddSharedCapAsync(2026, "cap-1", "Together", 500m, ["a", "b"]);
+        var seen = new TaxReliefSharedCapSeen("Together", 500m, ["b", "a"]);
+        await service.UpdateSharedCapAsync(2026, "cap-1", "Together", 600m, ["a", "b", "c"]);
+
+        var renamed = await service.UpdateSharedCapAsync(2026, "cap-1", "Family", 500m, ["a", "b"], default, seen);
+
+        Assert.Equal(("Family", 600m), (renamed.Cap!.Name, renamed.Cap.Limit));
+        Assert.Equal(["a", "b", "c"], renamed.Cap.CategoryIds);
+    }
+
+    [Fact]
     public async Task ARelief_CountsTowardsOneCapAtMost()
     {
         await using var context = NewContext((2026, "a", 400m), (2026, "b", 300m), (2026, "c", 100m));

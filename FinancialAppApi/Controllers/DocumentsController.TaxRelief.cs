@@ -74,7 +74,7 @@ public partial class DocumentsController
         CancellationToken ct)
     {
         var result = await _service.UpdateReliefCategoryAsync(
-            taxYear, categoryId, request.Name, request.Limit, ct);
+            taxYear, categoryId, request.Name, request.Limit, ct, request.Seen);
         return TaxReliefCategoryResult(result);
     }
 
@@ -105,7 +105,7 @@ public partial class DocumentsController
         [FromBody] SaveTaxReliefSharedCapRequest request,
         CancellationToken ct) =>
         SharedCapResult(await _service.UpdateSharedCapAsync(
-            taxYear, capId, request.Name, request.Limit, request.CategoryIds, ct));
+            taxYear, capId, request.Name, request.Limit, request.CategoryIds, ct, request.Seen));
 
     [HttpDelete("relief-shared-caps/{taxYear:int}/{capId}")]
     public async Task<IActionResult> DeleteSharedCap(int taxYear, string capId, CancellationToken ct)

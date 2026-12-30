@@ -300,7 +300,10 @@ public sealed record InvestmentTransactionMutationDto(
     decimal? SplitFrom = null,
     decimal? SplitTo = null,
     // A token's own confirmation that this repeats recorded activity on purpose.
-    bool AllowDuplicate = false);
+    bool AllowDuplicate = false,
+    // Update only: the activity as the device had it when the edit was made. What the edit left as
+    // it was then is no part of it, so a change made elsewhere meanwhile stays.
+    InvestmentTransactionMutationDto? Seen = null);
 
 public sealed record CashFlowMutationDto(
     Guid AccountId,
@@ -312,6 +315,8 @@ public sealed record CashFlowMutationDto(
     string? ToCurrency = null,
     decimal? ToAmount = null,
     DateTime? CreatedAt = null,
-    bool AllowDuplicate = false);
+    bool AllowDuplicate = false,
+    // Update only, as for a trade: the movement as the device had it when the edit was made.
+    CashFlowMutationDto? Seen = null);
 
 public sealed record DeletedTransactionsSnapshot(IReadOnlyList<InvestmentTransactionDto> Transactions);

@@ -133,7 +133,7 @@ public sealed class LedgerAccountsControllerTests
         context.LedgerAccounts.AddRange(account, account2);
         await context.SaveChangesAsync();
 
-        var mutation = new LedgerAccountMutationDto
+        var mutation = new UpdateLedgerAccountDto
         {
             Id = "acct-edit",
             Name = "New Broker Name",
@@ -162,7 +162,7 @@ public sealed class LedgerAccountsControllerTests
         await using var context = TestHelpers.NewInMemoryContext();
         var controller = CreateController(context);
 
-        var mutation = new LedgerAccountMutationDto
+        var mutation = new UpdateLedgerAccountDto
         {
             Id = "acct-missing",
             Name = "Missing",
@@ -175,7 +175,7 @@ public sealed class LedgerAccountsControllerTests
     }
 
     [Fact]
-    public async Task DeleteAccount_DeletesUnreferencedAccount_AndReturnsNoContent()
+    public async Task DeleteAccount_DeletesUnreferencedAccount_AndAnswersWithIt()
     {
         await using var context = TestHelpers.NewInMemoryContext();
         var controller = CreateController(context);
@@ -204,8 +204,10 @@ public sealed class LedgerAccountsControllerTests
         await context.SaveChangesAsync();
 
         var result = await controller.DeleteAccount("acct-del");
-        Assert.IsType<NoContentResult>(result);
+        var deleted = Assert.IsType<LedgerAccountDto>(Assert.IsType<OkObjectResult>(result).Value);
 
+        Assert.Equal("acct-del", deleted.Id);
+        Assert.Equal(0m, ObfuscationHelper.Deobfuscate(deleted.Remaining));
         Assert.Null(await context.LedgerAccounts.FindAsync("acct-del"));
     }
 
@@ -270,7 +272,7 @@ public sealed class LedgerAccountsControllerTests
         Assert.Equal("alice-acct", aliceAccounts[0].Id);
 
         // Alice cannot update Bob's account (returns NotFound because of tenancy filter)
-        var updateResult = await aliceController.PutAccount("bob-acct", new LedgerAccountMutationDto
+        var updateResult = await aliceController.PutAccount("bob-acct", new UpdateLedgerAccountDto
         {
             Id = "bob-acct",
             Name = "Hacked Name",
@@ -300,7 +302,7 @@ public sealed class LedgerAccountsControllerTests
         });
         Assert.IsType<CreatedAtActionResult>(created.Result);
 
-        var result = await controller.PutAccount("acct-visa", new LedgerAccountMutationDto
+        var result = await controller.PutAccount("acct-visa", new UpdateLedgerAccountDto
         {
             Name = "Visa",
             Bucket = "Essentials",
@@ -322,7 +324,7 @@ public sealed class LedgerAccountsControllerTests
         await using var context = TestHelpers.NewInMemoryContext();
         var controller = CreateController(context);
 
-        var result = await controller.PutAccount("acct-visa", new LedgerAccountMutationDto
+        var result = await controller.PutAccount("acct-visa", new UpdateLedgerAccountDto
         {
             Name = "Visa",
             Bucket = "Essentials",

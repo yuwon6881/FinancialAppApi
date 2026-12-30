@@ -9,8 +9,14 @@ public partial class FinancialService
 {
     public async Task<string?> UpdateSettingsAsync(
         FinancialSettingsUpdate update,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        FinancialSettingsUpdate? seen = null)
     {
+        if (seen != null
+            && await _context.FinancialSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken) is { } current)
+        {
+            update = WithSettingsChangedElsewhere(update, seen, current);
+        }
         if (!ObfuscationHelper.TryDeobfuscate(update.TargetStabilityFund, out var targetStabilityFund) || targetStabilityFund < 0m)
         {
             return "Target stability fund is malformed.";
@@ -119,6 +125,45 @@ public partial class FinancialService
             await dbTransaction.CommitAsync(cancellationToken);
         });
         return null;
+    }
+
+    /// <summary>
+    /// The page saves every setting at once. What the save left as the device had it is taken from
+    /// the stored settings, so moving the cycle day on a phone that was offline does not switch back
+    /// a currency or a split changed on another device meanwhile.
+    /// </summary>
+    private static FinancialSettingsUpdate WithSettingsChangedElsewhere(
+        FinancialSettingsUpdate update, FinancialSettingsUpdate seen, FinancialSetting current)
+    {
+        static bool Same(decimal left, decimal right) => Math.Abs(left - right) < 0.00005m;
+        if (ObfuscationHelper.TryDeobfuscate(update.TargetStabilityFund, out var target)
+            && ObfuscationHelper.TryDeobfuscate(seen.TargetStabilityFund, out var seenTarget)
+            && Same(target, seenTarget))
+        {
+            update = update with { TargetStabilityFund = ObfuscationHelper.Obfuscate(current.TargetStabilityFund) };
+        }
+        // Four shares of one hundred: they are kept or replaced together.
+        if (Same(update.EssentialsAlloc, seen.EssentialsAlloc) && Same(update.GrowthAlloc, seen.GrowthAlloc)
+            && Same(update.StabilityAlloc, seen.StabilityAlloc) && Same(update.RewardsAlloc, seen.RewardsAlloc))
+        {
+            update = update with
+            {
+                EssentialsAlloc = current.EssentialsAlloc,
+                GrowthAlloc = current.GrowthAlloc,
+                StabilityAlloc = current.StabilityAlloc,
+                RewardsAlloc = current.RewardsAlloc,
+            };
+        }
+        return update with
+        {
+            CycleDay = update.CycleDay == seen.CycleDay ? current.CycleDay : update.CycleDay,
+            Currency = string.Equals(update.Currency, seen.Currency, StringComparison.OrdinalIgnoreCase)
+                ? current.Currency
+                : update.Currency,
+            StabilityOverflowRedirect = update.StabilityOverflowRedirect == seen.StabilityOverflowRedirect
+                ? null
+                : update.StabilityOverflowRedirect,
+        };
     }
 
     public async Task UpdateDarkModeAsync(bool? darkMode, CancellationToken cancellationToken = default)

@@ -76,6 +76,7 @@ public partial class InvestmentsController
             .Include(value => value.Instrument)
             .FirstOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
         if (existing is null) return NotFound();
+        if (dto.Seen is not null) dto = WithChangesMadeElsewhere(dto, dto.Seen, existing);
         var result = await BuildTransactionAsync(dto, existing);
         if (result.Error is not null) return BadRequest(new { message = result.Error });
         var validation = await historyValidationService.ValidateTransactionMutationAsync(
@@ -220,6 +221,7 @@ public partial class InvestmentsController
         var existing = await context.InvestmentCashFlows
             .FirstOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
         if (existing is null) return NotFound();
+        if (dto.Seen is not null) dto = WithChangesMadeElsewhere(dto, dto.Seen, existing);
         var (flow, error) = await BuildCashFlowAsync(dto, existing);
         if (error is not null) return BadRequest(new { message = error });
         var validation = await historyValidationService.ValidateCashHistoryAsync(HttpContext.RequestAborted);

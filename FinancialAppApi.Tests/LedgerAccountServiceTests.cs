@@ -173,4 +173,70 @@ public class LedgerAccountServiceTests
         Assert.Equal(LedgerAccountMutationStatus.Conflict, result.Status);
         Assert.NotNull(await context.LedgerAccounts.FindAsync("acct-used"));
     }
+
+    [Fact]
+    public async Task AnEditFromADeviceThatWasOffline_KeepsWhatWasChangedOnAnotherOne()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+        var card = new LedgerAccountMutation(
+            "acct-card", "Visa", "Essentials", LedgerAccountKind.CreditCard, false,
+            CreditLimit: 5_000m, HasCreditLimit: true, StatementDay: 12, HasStatementDay: true);
+        await service.CreateAsync(card);
+        await service.UpdateAsync("acct-card", card with { Name = "Visa Gold", CreditLimit = 8_000m }, seen: card);
+
+        // The phone still shows "Visa" with a limit of 5,000, and only moves its statement day.
+        var result = await service.UpdateAsync("acct-card", card with { StatementDay = 20 }, seen: card);
+
+        Assert.Equal(LedgerAccountMutationStatus.Success, result.Status);
+        Assert.Equal(("Visa Gold", 8_000m, 20),
+            (result.Account!.Name, result.Account.CreditLimit!.Value, result.Account.StatementDay!.Value));
+
+        var cleared = await service.UpdateAsync("acct-card", card with { CreditLimit = null }, seen: card);
+        Assert.Null(cleared.Account!.CreditLimit);
+        Assert.Equal(20, cleared.Account.StatementDay);
+    }
+
+    [Fact]
+    public async Task RenamingFromADeviceThatWasOffline_DoesNotReopenAnAccountClosedElsewhere()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+        await service.CreateAsync(Mutation("acct-first", "Main bank"));
+        await service.CreateAsync(Mutation("acct-second", "Cash tin"));
+        await service.UpdateAsync("acct-second", Mutation("acct-second", "Cash tin", isArchived: true));
+
+        var result = await service.UpdateAsync(
+            "acct-second", Mutation("acct-second", "Coin jar"), seen: Mutation("acct-second", "Cash tin"));
+
+        Assert.Equal("Coin jar", result.Account!.Name);
+        Assert.True(result.Account.IsArchived);
+    }
+
+    [Fact]
+    public async Task UndoingTheDeletionOfAClosedAccount_BringsItBackClosed()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+
+        var closed = await service.CreateAsync(Mutation("acct-old", "Old bank", isArchived: true));
+        var inUse = await service.CreateAsync(Mutation("acct-new", "New bank", isArchived: true) with { OpeningAmount = 50m });
+
+        Assert.True(closed.Account!.IsArchived);
+        Assert.False(inUse.Account!.IsArchived);
+    }
+
+    [Fact]
+    public async Task ACorrectionRefusesANameTheAccountCouldNotBeSavedWith()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var service = Service(context);
+
+        var result = await service.ReconcileAsync(new LedgerAccountReconcileRequest(
+            "long-name", "Essentials", 0m,
+            [new("acct-new", new string('a', FinancialConstants.MaxNameLength + 1), LedgerAccountKind.Bank, false, 0m, 25m)]));
+
+        Assert.Equal(LedgerAccountMutationStatus.Invalid, result.Status);
+        Assert.Empty(context.LedgerAccounts);
+    }
 }

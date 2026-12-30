@@ -85,6 +85,12 @@ public enum TaxReliefCategoryMutationStatus
     InUse
 }
 
+/// <summary>A relief as a device had it when it was edited there.</summary>
+public sealed record TaxReliefCategorySeen(string? Name, decimal? Limit);
+
+/// <summary>A shared cap as a device had it when it was edited there.</summary>
+public sealed record TaxReliefSharedCapSeen(string? Name, decimal? Limit, IReadOnlyList<string>? CategoryIds);
+
 public sealed record TaxReliefCategoryMutationResult(
     TaxReliefCategoryMutationStatus Status,
     TaxReliefCategoryDefinition? Category = null);

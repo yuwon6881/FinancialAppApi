@@ -31,10 +31,11 @@ public partial class DocumentVaultService
         string? name,
         decimal limit,
         IReadOnlyCollection<string>? categoryIds,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TaxReliefSharedCapSeen? seen = null)
     {
         if (!IsValidCapId(capId)) return Outcome(TaxReliefCategoryMutationStatus.Invalid);
-        return await SaveSharedCapAsync(taxYear, capId, name, limit, categoryIds, isNew: false, ct);
+        return await SaveSharedCapAsync(taxYear, capId, name, limit, categoryIds, isNew: false, ct, seen);
     }
 
     /// <summary>Removes the cap from one tax year. Its reliefs stay, each against its own limit again.</summary>
@@ -64,7 +65,8 @@ public partial class DocumentVaultService
         decimal limit,
         IReadOnlyCollection<string>? categoryIds,
         bool isNew,
-        CancellationToken ct)
+        CancellationToken ct,
+        TaxReliefSharedCapSeen? seen = null)
     {
         if (!TryNormalizeCategoryInput(name, limit, out var normalizedName) ||
             categoryIds is null || categoryIds.Count == 0 || !IsConfigurableTaxYear(taxYear))
@@ -80,6 +82,15 @@ public partial class DocumentVaultService
             return Outcome(TaxReliefCategoryMutationStatus.Saved, ToDefinition(existing, effective.Rows));
         }
         if (!isNew && existing is null) return Outcome(TaxReliefCategoryMutationStatus.NotFound);
+        var members = categoryIds.ToHashSet(StringComparer.Ordinal);
+        // What the edit left as the device had it is no part of it, so another device's change stays.
+        if (seen is not null && existing is not null)
+        {
+            if (normalizedName == seen.Name?.Trim()) normalizedName = existing.Name;
+            if (limit == seen.Limit) limit = existing.Limit;
+            if (seen.CategoryIds is not null && members.SetEquals(seen.CategoryIds))
+                members = effective.Rows.Where(row => row.SharedCapId == capId).Select(row => row.CategoryId).ToHashSet(StringComparer.Ordinal);
+        }
         if (effective.Caps.Any(cap => cap.CapId != capId &&
                                       string.Equals(cap.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
         {
@@ -88,7 +99,6 @@ public partial class DocumentVaultService
 
         // A relief deleted on another device since the form was opened is left out. With none left
         // there is nothing for the cap to hold together.
-        var members = categoryIds.ToHashSet(StringComparer.Ordinal);
         if (!effective.Rows.Any(row => members.Contains(row.CategoryId))) return Outcome(TaxReliefCategoryMutationStatus.Invalid);
 
         await PreserveFollowingYearAsync(taxYear, effective, ct);
