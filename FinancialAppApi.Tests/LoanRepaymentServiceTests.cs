@@ -58,6 +58,29 @@ public sealed class LoanRepaymentServiceTests
     }
 
     [Fact]
+    public async Task AdvanceCyclesRepayment_HoldsTheBillsLockThenThePoolsUntilEveryRowIsCommitted()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var (loan, _, account) = await SeedLoanAsync(context);
+        var locks = new RecordingLocks
+        {
+            OnPoolRelease = () =>
+                $"{context.Transactions.AsNoTracking().Count()} rows, {context.LoanRepaymentActions.AsNoTracking().Count()} action",
+        };
+        var service = new LoanRepaymentService(
+            context, new LoanService(context), CreatePersistence(context), FinancialClock.Utc,
+            paymentLock: locks.Bill, sharedPoolMutationLock: locks.Pool);
+
+        var result = await service.AdvanceCyclesRepaymentAsync(
+            loan.Id, cycles: 2, accountId: account.Id, clientKey: "key-lock", postedAt: new DateTime(2026, 1, 1, 10, 0, 0));
+
+        Assert.Equal(LoanRepaymentStatus.Success, result.Status);
+        // The pool's lock outlasts both cycles' rows and the action that ties them together, so a
+        // commitment completing in between can't use the money they spend.
+        Assert.Equal(["bill:take", "pool:take", "pool:release (2 rows, 1 action)", "bill:release"], locks.Log);
+    }
+
+    [Fact]
     public async Task AdvanceCyclesRepayment_UsesTheLoansOwnDatesAfterTheBillCadenceIsEdited()
     {
         await using var context = TestHelpers.NewInMemoryContext();

@@ -1,5 +1,6 @@
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
+using FinancialAppApi.Services.SavingsGoals;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
 using System.Text;
@@ -52,6 +53,7 @@ public class RecurringPaymentPayEarlyService
     private readonly FinancialClock _financialClock;
     private readonly RecurringOccurrenceLedgerService _occurrenceLedger;
     private readonly IRecurringPaymentMutationLock _paymentLock;
+    private readonly ISharedPoolMutationLock _sharedPoolMutationLock;
 
     public RecurringPaymentPayEarlyService(
         AppDbContext context,
@@ -59,10 +61,12 @@ public class RecurringPaymentPayEarlyService
         CycleBalanceService cycleBalanceService,
         FinancialClock? financialClock = null,
         RecurringOccurrenceLedgerService? occurrenceLedger = null,
-        IRecurringPaymentMutationLock? paymentLock = null)
+        IRecurringPaymentMutationLock? paymentLock = null,
+        ISharedPoolMutationLock? sharedPoolMutationLock = null)
     {
         _context = context;
         _cycleBalanceService = cycleBalanceService;
+        _sharedPoolMutationLock = sharedPoolMutationLock ?? new SharedPoolMutationLock(context);
         _financialClock = financialClock ?? FinancialClock.Utc;
         _occurrenceLedger = occurrenceLedger ?? new RecurringOccurrenceLedgerService(context, occurrenceService, _financialClock);
         _paymentLock = paymentLock ?? new RecurringPaymentMutationLock(context);
@@ -93,6 +97,12 @@ public class RecurringPaymentPayEarlyService
         string? accountId = null)
     {
         await using var paymentLease = await _paymentLock.AcquireAsync(recurringPaymentId, cancellationToken);
+        // Paying a bill early takes money out of its bucket, which can be money a commitment is
+        // about to complete with. Waiting for commitment funding and completion means one of them
+        // sees the other's result, so the two never spend the same money. The bill's lock comes
+        // first and the pool's second, the order every other write takes them in; nothing that
+        // holds the pool's lock goes on to take a bill's, so the two can't wait on each other.
+        await using var poolLease = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);
         var payment = await _context.RecurringPayments
             .FirstOrDefaultAsync(p => p.Id == recurringPaymentId, cancellationToken);
         if (payment == null)

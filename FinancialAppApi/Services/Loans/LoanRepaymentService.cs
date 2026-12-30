@@ -4,6 +4,7 @@ using System.Text;
 using System.Globalization;
 using FinancialAppApi.Database;
 using FinancialAppApi.Models;
+using FinancialAppApi.Services.SavingsGoals;
 using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Services.Loans;
@@ -42,19 +43,22 @@ public sealed partial class LoanRepaymentService
     private readonly TransactionPersistenceService _transactions;
     private readonly FinancialClock _clock;
     private readonly IRecurringPaymentMutationLock _paymentLock;
+    private readonly ISharedPoolMutationLock _sharedPoolMutationLock;
 
     public LoanRepaymentService(
         AppDbContext context,
         LoanService loanService,
         TransactionPersistenceService transactions,
         FinancialClock clock,
-        IRecurringPaymentMutationLock? paymentLock = null)
+        IRecurringPaymentMutationLock? paymentLock = null,
+        ISharedPoolMutationLock? sharedPoolMutationLock = null)
     {
         _context = context;
         _loanService = loanService;
         _transactions = transactions;
         _clock = clock;
         _paymentLock = paymentLock ?? new RecurringPaymentMutationLock(context);
+        _sharedPoolMutationLock = sharedPoolMutationLock ?? new SharedPoolMutationLock(context);
     }
 
     // Every repayment writes several ledger transactions plus schedule and occurrence changes that
@@ -68,6 +72,12 @@ public sealed partial class LoanRepaymentService
         Func<Task<LoanRepaymentActionResult>> work,
         CancellationToken cancellationToken)
     {
+        // Each ledger row takes the pool's lock while it is written, but lets it go before this
+        // transaction commits, so a commitment could complete in between with money the repayment
+        // is spending. Holding it until the commit closes that gap. Every caller already holds the
+        // loan bill's lock, so the order is the bill's first and the pool's second, as everywhere
+        // else, and the lock taken again inside is the same session's, which Postgres allows.
+        await using var poolLease = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);
         var strategy = _context.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
         {

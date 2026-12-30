@@ -102,6 +102,81 @@ public class RecurringPaymentPayEarlyServiceTests
     }
 
     [Fact]
+    public async Task PayEarlyAsync_HoldsTheBillsLockThenThePoolsUntilThePaymentIsSaved()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.RecurringPayments.Add(NewPayment(
+            "rec-1", amount: 49.99m, category: "Bills", ledgerCategory: "Essentials", startDate: "2026-01-01", dueDate: 15));
+        await context.SaveChangesAsync();
+        NewService(context, Today(2026, 7, 10));
+        var locks = new RecordingLocks
+        {
+            OnPoolRelease = () => $"saved {context.Transactions.AsNoTracking().Count()}",
+        };
+        var service = new RecurringPaymentPayEarlyService(
+            context,
+            new RecurringOccurrenceService(NullLogger<RecurringOccurrenceService>.Instance),
+            new CycleBalanceService(context),
+            Today(2026, 7, 10),
+            paymentLock: locks.Bill,
+            sharedPoolMutationLock: locks.Pool);
+
+        var result = await service.PayEarlyAsync("rec-1", accountId: "acct-essentials");
+
+        Assert.Equal(PayEarlyStatus.Success, result.Status);
+        // A commitment completing waits for the pool's lock, so it sees the bill already paid.
+        Assert.Equal(["bill:take", "pool:take", "pool:release (saved 1)", "bill:release"], locks.Log);
+    }
+
+    [Fact]
+    public async Task PayEarlyAsync_WaitsWhileACommitmentHoldsThePool()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.RecurringPayments.Add(NewPayment(
+            "rec-1", amount: 49.99m, category: "Bills", ledgerCategory: "Essentials", startDate: "2026-01-01", dueDate: 15));
+        await context.SaveChangesAsync();
+        NewService(context, Today(2026, 7, 10));
+        var pool = new GatedPoolLock();
+        var service = new RecurringPaymentPayEarlyService(
+            context,
+            new RecurringOccurrenceService(NullLogger<RecurringOccurrenceService>.Instance),
+            new CycleBalanceService(context),
+            Today(2026, 7, 10),
+            sharedPoolMutationLock: pool);
+
+        // A commitment completing holds the pool while it checks what covers it and saves.
+        var completion = await pool.AcquireAsync();
+        var payEarly = service.PayEarlyAsync("rec-1", accountId: "acct-essentials");
+        await Task.Delay(50);
+        Assert.False(payEarly.IsCompleted);
+        Assert.Empty(context.Transactions);
+
+        await completion.DisposeAsync();
+        Assert.Equal(PayEarlyStatus.Success, (await payEarly).Status);
+        Assert.Single(context.Transactions);
+    }
+
+    private sealed class GatedPoolLock : FinancialAppApi.Services.SavingsGoals.ISharedPoolMutationLock
+    {
+        private readonly SemaphoreSlim _gate = new(1, 1);
+
+        public async Task<IAsyncDisposable> AcquireAsync(CancellationToken cancellationToken = default)
+        {
+            await _gate.WaitAsync(cancellationToken);
+            return new Release(_gate);
+        }
+
+        private sealed class Release(SemaphoreSlim gate) : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync()
+            {
+                gate.Release();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    [Fact]
     public async Task PayEarlyAsync_SettlesNextFutureOccurrence_Annually()
     {
         await using var context = TestHelpers.NewInMemoryContext();
