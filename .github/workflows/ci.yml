@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, deployment]
+    branches: [master, deployment, check/scans-and-detection]
   pull_request:
     branches: [master]
 
