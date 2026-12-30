@@ -131,6 +131,19 @@ namespace FinancialAppApi.Models
         public const string Stability = "Stability";
         public const string Rewards = "Rewards";
 
+        /// <summary>
+        /// Every ledger bucket. Spending from any of them waits on commitment funding and completion,
+        /// and older commitments are still read from whichever bucket they name.
+        /// </summary>
         public static readonly string[] Values = [Essentials, Growth, Stability, Rewards];
+
+        /// <summary>
+        /// The buckets a commitment may be funded from. Stability is safety money and Growth is for
+        /// investing, so setting money aside there for a purchase would work against both.
+        /// </summary>
+        public static readonly string[] CommitmentBuckets = [Essentials, Rewards];
+
+        public const string CommitmentBucketMessage =
+            "Commitments can only be funded from Essentials or Rewards. Stability is your safety money and Growth is for investing.";
     }
 }

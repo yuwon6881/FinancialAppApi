@@ -110,7 +110,8 @@ public class AiChatActionSchemaTests
         Assert.Contains("openEmergencyFund", declared);
 
         var props = ActionPayloadProperties(root);
-        var expectedBuckets = new[] { "Essentials", "Growth", "Stability", "Rewards" };
+        // Stability and Growth can't hold commitments, so Ask AI can't draft one there.
+        var expectedBuckets = new[] { "Essentials", "Rewards" };
 
         var topLevelBuckets = props.GetProperty("fundingBucket").GetProperty("enum")
             .EnumerateArray().Select(value => value.GetString()).ToArray();

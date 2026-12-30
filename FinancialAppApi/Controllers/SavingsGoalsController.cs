@@ -40,8 +40,9 @@ public partial class SavingsGoalsController : ControllerBase
         var fundingBucket = string.IsNullOrWhiteSpace(bucket)
             ? SavingsGoalFundingBucket.Rewards
             : bucket;
-        if (!SavingsGoalService.IsAllowedFundingBucket(fundingBucket))
-            return BadRequest(new { message = "Choose a valid funding bucket: Essentials, Growth, Stability, or Rewards." });
+        // Reading what a bucket holds and what is set aside in it works for every bucket.
+        if (!SavingsGoalService.IsKnownFundingBucket(fundingBucket))
+            return BadRequest(new { message = "Choose a valid bucket: Essentials, Growth, Stability, or Rewards." });
         var summary = await _savingsGoalService.GetPoolSummaryAsync(fundingBucket, HttpContext.RequestAborted);
         return Ok(MapToDto(summary));
     }

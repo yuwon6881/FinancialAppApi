@@ -136,7 +136,7 @@ public partial class TransactionPersistenceService
         {
             if (!SavingsGoals.SavingsGoalService.IsAllowedFundingBucket(goal.FundingBucket))
             {
-                return "Deleting this entry would reopen a commitment in a bucket that no longer supports commitments.";
+                return "Deleting this entry would reopen a commitment in Stability or Growth, which can't hold commitments. Commitments can only be funded from Essentials or Rewards.";
             }
 
             var expectedStatus = completion.WasRecurring

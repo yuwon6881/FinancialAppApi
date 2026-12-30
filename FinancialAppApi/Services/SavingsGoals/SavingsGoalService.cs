@@ -67,7 +67,7 @@ public sealed record SavingsGoalPoolSummary(
 }
 
 /// <summary>
-/// Owns dated savings commitments funded from any of the four funding buckets (Essentials, Growth, Stability, or Rewards).
+/// Owns dated savings commitments funded from Essentials or Rewards. Stability and Growth hold none.
 ///
 /// Two rules hold everything together:
     /// 1. Earmarks are bookkeeping on money that already exists. Completing a goal consumes its
@@ -453,6 +453,14 @@ public partial class SavingsGoalService
                 Message: $"This commitment now has {goal.EarmarkedAmount:0.00} set aside, so nothing more was moved. Check the amount and try again.");
         }
 
+        // An older commitment in Stability or Growth can still give its money back, but takes no more.
+        if (amount > 0m && !IsAllowedFundingBucket(goal.FundingBucket))
+        {
+            return new SavingsGoalResult(
+                SavingsGoalMutationStatus.FundingBucketInvalid,
+                goal,
+                Message: SavingsGoalFundingBucket.CommitmentBucketMessage);
+        }
         if (amount > 0m)
         {
             var headroom = await GetUnassignedAsync(goal.FundingBucket, cancellationToken: cancellationToken);

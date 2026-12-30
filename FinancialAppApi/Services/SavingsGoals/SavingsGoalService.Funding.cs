@@ -30,7 +30,7 @@ public partial class SavingsGoalService
                 [],
                 0m,
                 0m,
-                "Choose a valid funding bucket: Essentials, Growth, Stability, or Rewards.");
+                SavingsGoalFundingBucket.CommitmentBucketMessage);
         }
 
         await using var poolLock = await _sharedPoolMutationLock.AcquireAsync(cancellationToken);
@@ -150,7 +150,7 @@ public partial class SavingsGoalService
         }
 
         var cycleDay = await GetCycleDayAsync(cancellationToken);
-        var free = IsAllowedFundingBucket(action.FundingBucket)
+        var free = IsKnownFundingBucket(action.FundingBucket)
             ? await GetUnassignedAsync(action.FundingBucket, cycleDay, cancellationToken)
             : 0m;
         return new SavingsGoalFundingResult(

@@ -219,7 +219,7 @@ public partial class SavingsGoalService
         {
             return new SavingsGoalResult(
                 SavingsGoalMutationStatus.FundingBucketInvalid,
-                Message: "Choose a valid funding bucket: Essentials, Growth, Stability, or Rewards.");
+                Message: SavingsGoalFundingBucket.CommitmentBucketMessage);
         }
         if (goal.IsRecurring && (goal.RecurrenceMonths < 1 || goal.RecurrenceMonths > 120))
         {
@@ -234,7 +234,19 @@ public partial class SavingsGoalService
         return null;
     }
 
+    /// <summary>
+    /// Whether a commitment may be funded from this bucket: Essentials or Rewards. Anything that
+    /// creates, moves, restores, reopens or adds money to a commitment checks this.
+    /// </summary>
     internal static bool IsAllowedFundingBucket([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? fundingBucket) =>
+        fundingBucket is SavingsGoalFundingBucket.Essentials
+            or SavingsGoalFundingBucket.Rewards;
+
+    /// <summary>
+    /// Whether this is one of the four ledger buckets. Reading a bucket's balance and what is set
+    /// aside in it, or releasing money from an older commitment, works for all of them.
+    /// </summary>
+    internal static bool IsKnownFundingBucket([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? fundingBucket) =>
         fundingBucket is SavingsGoalFundingBucket.Essentials
             or SavingsGoalFundingBucket.Growth
             or SavingsGoalFundingBucket.Stability
@@ -242,9 +254,9 @@ public partial class SavingsGoalService
 
     private static void EnsureFundingBucket(string fundingBucket)
     {
-        if (!IsAllowedFundingBucket(fundingBucket))
+        if (!IsKnownFundingBucket(fundingBucket))
         {
-            throw new ArgumentException("Choose a valid funding bucket: Essentials, Growth, Stability, or Rewards.", nameof(fundingBucket));
+            throw new ArgumentException("Choose a valid bucket: Essentials, Growth, Stability, or Rewards.", nameof(fundingBucket));
         }
     }
 }

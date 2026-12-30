@@ -248,7 +248,7 @@ internal static class AiResponseSchemas
         ["targetDate"] = Str("Target date in YYYY-MM-DD format."),
         ["isRecurring"] = Bool(),
         ["recurrenceMonths"] = Int(),
-        ["fundingBucket"] = Str("Which bucket funds this commitment: Essentials, Growth, Stability, or Rewards.", enums: ["Essentials", "Growth", "Stability", "Rewards"]),
+        ["fundingBucket"] = Str("Which bucket funds this commitment: Essentials or Rewards. Stability and Growth can't hold commitments.", enums: ["Essentials", "Rewards"]),
         ["changes"] = Obj(new Dictionary<string, object>
         {
             ["description"] = Str(), ["name"] = Str(), ["amount"] = Num(), ["price"] = Num(),
@@ -259,7 +259,7 @@ internal static class AiResponseSchemas
             ["priority"] = Str(), ["isActive"] = Bool(), ["startDate"] = Str(), ["endDate"] = Str(),
             ["targetAmount"] = Num(minimum: 0), ["targetDate"] = Str(),
             ["isRecurring"] = Bool(), ["recurrenceMonths"] = Int(),
-            ["fundingBucket"] = Str("Which bucket funds this commitment: Essentials, Growth, Stability, or Rewards.", enums: ["Essentials", "Growth", "Stability", "Rewards"])
+            ["fundingBucket"] = Str("Which bucket funds this commitment: Essentials or Rewards. Stability and Growth can't hold commitments.", enums: ["Essentials", "Rewards"])
         })
     };
 

@@ -71,18 +71,28 @@ public class SavingsGoalServiceTests
     }
 
     [Fact]
-    public async Task CreateAndUpdateGoal_SupportsAllFourBucketsAndRejectsUnknownBucket()
+    public async Task CreateAndUpdateGoal_SupportsEssentialsAndRewardsAndRejectsEveryOtherBucket()
     {
         await using var context = NewContext(rewardsBalance: 1000m);
         var service = NewService(context);
 
-        foreach (var bucket in SavingsGoalFundingBucket.Values)
+        foreach (var bucket in SavingsGoalFundingBucket.CommitmentBuckets)
         {
             var created = await service.CreateGoalAsync(
                 NewGoal($"{bucket} goal", 100m, new DateOnly(2026, 9, 20), fundingBucket: bucket));
             Assert.Equal(SavingsGoalMutationStatus.Success, created.Status);
             Assert.Equal(bucket, created.Goal!.FundingBucket);
         }
+
+        // Stability is safety money and Growth is for investing: neither holds a commitment.
+        foreach (var bucket in new[] { SavingsGoalFundingBucket.Stability, SavingsGoalFundingBucket.Growth })
+        {
+            var refused = await service.CreateGoalAsync(
+                NewGoal($"{bucket} goal", 100m, new DateOnly(2026, 9, 20), fundingBucket: bucket));
+            Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, refused.Status);
+            Assert.Equal(SavingsGoalFundingBucket.CommitmentBucketMessage, refused.Message);
+        }
+        Assert.DoesNotContain(context.SavingsGoals, goal => goal.FundingBucket is "Stability" or "Growth");
 
         var unknown = await service.CreateGoalAsync(
             NewGoal("Bad bucket", 100m, new DateOnly(2026, 9, 20), fundingBucket: "Vacation"));
@@ -127,16 +137,53 @@ public class SavingsGoalServiceTests
         await using var context = NewContext(rewardsBalance: 1000m);
         var service = NewService(context);
         var created = await service.CreateGoalAsync(
-            NewGoal("Index fund top-up", 300m, new DateOnly(2026, 9, 20), fundingBucket: SavingsGoalFundingBucket.Growth));
+            NewGoal("School fees", 300m, new DateOnly(2026, 9, 20), fundingBucket: SavingsGoalFundingBucket.Essentials));
         Assert.Equal(SavingsGoalMutationStatus.Success, created.Status);
 
-        var rename = NewGoal("Index fund", 300m, new DateOnly(2026, 9, 20), fundingBucket: string.Empty);
+        var rename = NewGoal("Term fees", 300m, new DateOnly(2026, 9, 20), fundingBucket: string.Empty);
         rename.Id = created.Goal!.Id;
         var result = await service.UpdateGoalAsync(rename.Id, rename);
 
         Assert.Equal(SavingsGoalMutationStatus.Success, result.Status);
-        Assert.Equal(SavingsGoalFundingBucket.Growth, result.Goal!.FundingBucket);
-        Assert.Equal("Index fund", result.Goal.Name);
+        Assert.Equal(SavingsGoalFundingBucket.Essentials, result.Goal!.FundingBucket);
+        Assert.Equal("Term fees", result.Goal.Name);
+    }
+
+    [Fact]
+    public async Task NothingMovesOrAddsMoneyIntoACommitmentInStabilityOrGrowth()
+    {
+        await using var context = NewContext(rewardsBalance: 1000m);
+        var service = NewService(context);
+        var created = await service.CreateGoalAsync(
+            NewGoal("Trip", 500m, new DateOnly(2026, 9, 20), fundingBucket: SavingsGoalFundingBucket.Rewards));
+        Assert.Equal(SavingsGoalMutationStatus.Success, created.Status);
+
+        // An edit can't move a commitment into either bucket.
+        foreach (var bucket in new[] { SavingsGoalFundingBucket.Stability, SavingsGoalFundingBucket.Growth })
+        {
+            var move = NewGoal("Trip", 500m, new DateOnly(2026, 9, 20), fundingBucket: bucket);
+            move.Id = created.Goal!.Id;
+            var moved = await service.UpdateGoalAsync(move.Id, move);
+            Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, moved.Status);
+        }
+        Assert.Equal(SavingsGoalFundingBucket.Rewards, context.SavingsGoals.AsEnumerable().Single(goal => goal.Name == "Trip").FundingBucket);
+
+        // Nor can a deleted one be brought back there, or a cycle's money be poured in.
+        var restore = NewGoal("Old trip", 500m, new DateOnly(2026, 9, 20), fundingBucket: SavingsGoalFundingBucket.Stability);
+        restore.ClientKey = "restore-old-trip";
+        Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, (await service.RestoreDeletedGoalAsync(restore)).Status);
+        Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, (await service.FundCurrentCycleAsync(SavingsGoalFundingBucket.Growth)).Status);
+
+        // One saved before the rule can still give its money back, but takes no more.
+        var older = NewGoal("Older", 500m, new DateOnly(2026, 9, 20), earmarked: 200m, fundingBucket: SavingsGoalFundingBucket.Stability);
+        context.SavingsGoals.Add(older);
+        await context.SaveChangesAsync();
+        Assert.Equal(SavingsGoalMutationStatus.FundingBucketInvalid, (await service.ContributeAsync(older.Id, 50m)).Status);
+        Assert.Equal(SavingsGoalMutationStatus.Success, (await service.ContributeAsync(older.Id, -200m)).Status);
+        Assert.Equal(0m, context.SavingsGoals.AsEnumerable().Single(goal => goal.Id == older.Id).EarmarkedAmount);
+
+        // What each bucket holds can still be read, Stability and Growth included.
+        Assert.Equal(SavingsGoalFundingBucket.Stability, (await service.GetPoolSummaryAsync(SavingsGoalFundingBucket.Stability)).FundingBucket);
     }
 
     [Fact]

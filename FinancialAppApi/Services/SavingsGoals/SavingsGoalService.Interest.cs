@@ -53,6 +53,13 @@ public partial class SavingsGoalService
                 SavingsGoalMutationStatus.AlreadyCompleted,
                 Message: "This goal is already completed.");
         }
+        if (!IsAllowedFundingBucket(goal.FundingBucket))
+        {
+            return new SavingsGoalResult(
+                SavingsGoalMutationStatus.FundingBucketInvalid,
+                goal,
+                Message: SavingsGoalFundingBucket.CommitmentBucketMessage);
+        }
 
         var requestedAccountId = string.IsNullOrWhiteSpace(accountId) ? null : accountId.Trim();
         if (requestedAccountId is null)

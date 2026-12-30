@@ -29,7 +29,7 @@ public sealed class GetGoalsAndRewardsTool : IAiTool
     public string Name => "get_goals_and_rewards";
 
     public string Description =>
-        "The user's savings goals (commitments, each funded from one bucket: Essentials, Growth, Stability or Rewards) " +
+        "The user's savings goals (commitments, each funded from Essentials or Rewards; Stability and Growth can't hold commitments) " +
         "with target, earmarked amount, remaining, deadline, and pace status; a pool (balance, bills still to pay from it, earmarked, free) for Rewards " +
         "and for every other bucket that has an open commitment; and Rewards " +
         "wishlist items with price, whether they can be claimed now, and the estimated date they become affordable. " +
