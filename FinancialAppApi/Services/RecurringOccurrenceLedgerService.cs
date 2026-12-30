@@ -230,12 +230,31 @@ public sealed partial class RecurringOccurrenceLedgerService
         return result;
     }
 
-    public async Task PreserveThroughTodayAndResetFutureAsync(
-        RecurringPayment payment,
-        bool preserveThroughToday = true,
-        CancellationToken cancellationToken = default)
+    // How long a change can wait on a device and still count from the day it was made. Past that the
+    // device's clock is likelier to be wrong than the change is to be that old.
+    private const int LongestWaitToBeSentDays = 60;
+
+    // The day a change to a bill counts from: the day it was made, which is before today when it
+    // waited on a device with no connection. A bill that came due in between then follows the change
+    // instead of being skipped or kept on the old terms.
+    public DateOnly ChangeDay(DateOnly? madeOn)
     {
         var today = _clock.Today;
+        return madeOn is { } day && day < today && day >= today.AddDays(-LongestWaitToBeSentDays) ? day : today;
+    }
+
+    // Answers with the day the change counted from.
+    public async Task<DateOnly> PreserveThroughTodayAndResetFutureAsync(
+        RecurringPayment payment,
+        bool preserveThroughToday = true,
+        CancellationToken cancellationToken = default,
+        DateOnly? madeOn = null)
+    {
+        var today = ChangeDay(madeOn);
+        // Never reaches behind a change that arrived first: the days before the current start of
+        // tracking were settled by it, or belong to a time the bill was paused.
+        var settledThrough = TrackingStart(payment) is var start && start > DateOnly.MinValue ? start.AddDays(-1) : start;
+        if (today < settledThrough) today = settledThrough < _clock.Today ? settledThrough : _clock.Today;
         if (preserveThroughToday)
         {
             await LoadRangeAsync(payment.Id, TrackingStart(payment), today, cancellationToken);
@@ -260,6 +279,7 @@ public sealed partial class RecurringOccurrenceLedgerService
         }
         payment.OccurrenceTrackingStartDate = today.AddDays(1);
         payment.NextDueDate = null;
+        return today;
     }
 
     // scheduleAuthorized is true only when the caller's own schedule vouches for the date (a loan

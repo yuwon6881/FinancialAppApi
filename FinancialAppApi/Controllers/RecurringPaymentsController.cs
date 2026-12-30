@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
@@ -92,7 +93,8 @@ public class RecurringPaymentsController : ControllerBase
             payment.PushReminderLeadDays = dto.ReminderLeadDays;
         }
 
-        var result = await _recurringPaymentService.CreateRecurringPaymentAsync(payment, HttpContext.RequestAborted);
+        var result = await _recurringPaymentService.CreateRecurringPaymentAsync(
+            payment, HttpContext.RequestAborted, ReadDay(dto.MadeOn));
         if (result.Status is CreateRecurringPaymentStatus.InvalidCategory or CreateRecurringPaymentStatus.InvalidAccount)
         {
             return BadRequest(new { code = result.Code, message = result.Message, missingBuckets = result.MissingBuckets });
@@ -105,11 +107,16 @@ public class RecurringPaymentsController : ControllerBase
         return CreatedAtAction(nameof(GetRecurringPayments), new { id = payment.Id }, MapToDto(payment));
     }
 
+    // The day a change was made on the device, when it waited there before it could be sent.
+    private static DateOnly? ReadDay(string? value) =>
+        DateOnly.TryParseExact(value, "yyyy-MM-dd", out var day) ? day : null;
+
     // PUT: api/recurring-payments/{id}/toggle
     [HttpPut("{id}/toggle")]
     public async Task<IActionResult> ToggleActive(string id, [FromBody] ToggleActiveDto? dto = null)
     {
-        var result = await _recurringPaymentService.ToggleActiveAsync(id, dto?.Active, HttpContext.RequestAborted);
+        var result = await _recurringPaymentService.ToggleActiveAsync(
+            id, dto?.Active, HttpContext.RequestAborted, ReadDay(dto?.MadeOn));
         if (result.Status == ToggleRecurringPaymentStatus.NotFound)
         {
             return NotFound();
@@ -136,7 +143,7 @@ public class RecurringPaymentsController : ControllerBase
         if (dto.Seen is not null && TryReadBill(dto.Seen, out var readSeen, out _)) seen = readSeen;
 
         var result = await _recurringPaymentService.UpdateRecurringPaymentAsync(
-            id, updated, HttpContext.RequestAborted, seen);
+            id, updated, HttpContext.RequestAborted, seen, ReadDay(dto.MadeOn));
         if (result.Status == UpdateRecurringPaymentStatus.NotFound)
         {
             return NotFound();
@@ -155,9 +162,10 @@ public class RecurringPaymentsController : ControllerBase
 
     // DELETE: api/recurring-payments/{id}
     [HttpDelete("{id}")]
-    public async Task<IActionResult> DeleteRecurringPayment(string id)
+    public async Task<IActionResult> DeleteRecurringPayment(string id, [FromQuery] string? madeOn = null)
     {
-        var result = await _recurringPaymentService.DeleteRecurringPaymentAsync(id, HttpContext.RequestAborted);
+        var result = await _recurringPaymentService.DeleteRecurringPaymentAsync(
+            id, HttpContext.RequestAborted, ReadDay(madeOn));
         if (result.Status == DeleteRecurringPaymentStatus.NotFound)
         {
             return NotFound();
@@ -487,6 +495,7 @@ public class RecurringPaymentsController : ControllerBase
 public class ToggleActiveDto
 {
     public bool? Active { get; set; }
+    public string? MadeOn { get; set; }
 }
 
 public class RecurringPaymentReminderDto
@@ -543,6 +552,9 @@ public class RecurringPaymentDto
     public string PaymentMode { get; set; } = RecurringPaymentMode.Manual;
     public string? LinkedLoanId { get; set; }
     public string? LinkedLoanName { get; set; }
+    // Only on the way in: the day the bill was added or edited on the device.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MadeOn { get; set; }
 }
 
 public sealed class UpdateRecurringPaymentDto : RecurringPaymentDto

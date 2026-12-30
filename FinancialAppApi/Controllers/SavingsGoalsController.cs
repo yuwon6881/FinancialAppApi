@@ -53,7 +53,10 @@ public partial class SavingsGoalsController : ControllerBase
     [RefreshSlices(RefreshSliceNames.SavingsGoals)]
     public async Task<ActionResult<SavingsGoalDto>> PostGoal(SavingsGoalMutationDto dto)
     {
-        var result = await _savingsGoalService.CreateGoalAsync(ToGoal(dto), HttpContext.RequestAborted);
+        var goal = ToGoal(dto);
+        // A new commitment's number is the database's to give. One sent along could belong to another row.
+        goal.Id = 0;
+        var result = await _savingsGoalService.CreateGoalAsync(goal, HttpContext.RequestAborted);
         return result.Status switch
         {
             SavingsGoalMutationStatus.Success => CreatedAtAction(nameof(GetGoals), new { id = result.Goal!.Id }, MapToDto(result.Goal)),
@@ -108,6 +111,7 @@ public partial class SavingsGoalsController : ControllerBase
     public async Task<ActionResult<SavingsGoalDto>> RestoreGoal(SavingsGoalRestoreDto dto)
     {
         var goal = ToGoal(dto);
+        goal.Id = 0;
         goal.CycleFundedKey = dto.CycleFundedKey;
         goal.CycleFundedAmount = Math.Round(ReadWireAmount(dto.CycleFundedAmount), 2, MidpointRounding.AwayFromZero);
         var result = await _savingsGoalService.RestoreDeletedGoalAsync(goal, HttpContext.RequestAborted);

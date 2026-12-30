@@ -79,6 +79,7 @@ internal static class VaultDocumentCheck
         Require(competing.Count(result => result.Status == DocumentVaultCreateStatus.Created) == 2, "Simultaneous uploads went past the storage limit.");
     }
 
+    /// <summary>One relief sent several times at once is one relief; the same name with another limit is refused.</summary>
     private static async Task VerifySimultaneousCategoriesAsync(DbContextOptions<AppDbContext> options, int taxYear)
     {
         var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
@@ -86,9 +87,15 @@ internal static class VaultDocumentCheck
             await using var context = NewContext(options);
             return await NewService(context, new CountingStore()).AddReliefCategoryAsync(taxYear, "Sports", 1000m);
         }));
-        Require(results.Count(result => result.Status == TaxReliefCategoryMutationStatus.Saved) == 1
-            && results.Count(result => result.Status == TaxReliefCategoryMutationStatus.Duplicate) == 3,
-            "Simultaneous adds of one relief category did not settle on exactly one.");
+        Require(results.All(result => result.Status == TaxReliefCategoryMutationStatus.Saved)
+            && results.Select(result => result.Category!.Id).Distinct().Count() == 1,
+            "One relief category sent several times did not settle on one.");
+
+        await using var context = NewContext(options);
+        Require(await context.TaxReliefCategoryLimits.CountAsync(row => row.TaxYear == taxYear && row.Name == "Sports") == 1,
+            "One relief category sent several times was stored more than once.");
+        var another = await NewService(context, new CountingStore()).AddReliefCategoryAsync(taxYear, "Sports", 900m);
+        Require(another.Status == TaxReliefCategoryMutationStatus.Duplicate, "A second relief category took a name already in use.");
     }
 
     /// <summary>One cap sent several times at once is one cap, and a refresh on another device sees it.</summary>
