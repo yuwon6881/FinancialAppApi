@@ -20,6 +20,8 @@ public partial class RecurringOccurrenceLedgerService
         Status = RecurringOccurrenceStatus.Pending
     };
 
+    // Every bill in `knownTransactions` needs its dates in this range read first: a payment whose date
+    // isn't known is given a new row, and one that exists already can't be added twice.
     private async Task BackfillTaggedTransactionsAsync(
         IReadOnlyCollection<RecurringPayment> activePayments,
         IReadOnlyCollection<Transaction>? knownTransactions,
@@ -122,9 +124,11 @@ public partial class RecurringOccurrenceLedgerService
         }
     }
 
-    internal Task<List<Transaction>> LoadTaggedTransactionsAsync(DateOnly start, DateOnly end, CancellationToken cancellationToken) =>
+    internal Task<List<Transaction>> LoadTaggedTransactionsAsync(
+        DateOnly start, DateOnly end, CancellationToken cancellationToken, IReadOnlyCollection<string>? paymentIds = null) =>
         _context.Transactions.AsNoTracking()
             .Where(transaction => transaction.RecurringPaymentId != null
+                && (paymentIds == null || paymentIds.Contains(transaction.RecurringPaymentId))
                 && transaction.RecurringOccurrenceDate != null
                 && transaction.RecurringOccurrenceDate >= start
                 && transaction.RecurringOccurrenceDate <= end)

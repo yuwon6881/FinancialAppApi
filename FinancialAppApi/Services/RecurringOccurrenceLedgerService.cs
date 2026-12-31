@@ -98,7 +98,8 @@ public sealed partial class RecurringOccurrenceLedgerService
         // and go on nagging about a bill the user has already paid.
         if (invented)
         {
-            await BackfillTaggedTransactionsAsync(active, null, earliest, today, cancellationToken);
+            var tagged = await LoadTaggedTransactionsAsync(earliest, today, cancellationToken, activeIds);
+            await BackfillTaggedTransactionsAsync(active, tagged, earliest, today, cancellationToken);
         }
         await AlignMaturityAsync(active, cancellationToken);
         await SaveIfChangedAsync(cancellationToken);
@@ -267,7 +268,8 @@ public sealed partial class RecurringOccurrenceLedgerService
         if (preserveThroughToday)
         {
             await LoadRangeAsync(payment.Id, trackingStart, today, cancellationToken);
-            await BackfillTaggedTransactionsAsync([payment], null, trackingStart, today, cancellationToken);
+            var tagged = await LoadTaggedTransactionsAsync(trackingStart, today, cancellationToken, [payment.Id]);
+            await BackfillTaggedTransactionsAsync([payment], tagged, trackingStart, today, cancellationToken);
             EnsureRange(payment, trackingStart, today);
         }
 
