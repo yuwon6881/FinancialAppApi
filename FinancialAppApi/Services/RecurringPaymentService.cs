@@ -225,7 +225,7 @@ public class RecurringPaymentService
                 : _clock.Today;
             var added = _occurrences.ChangeDay(madeOn);
             payment.OccurrenceTrackingStartDate = requestedStart > added ? requestedStart : added;
-            await _occurrences.KeepAnsweredMonthsAsync(payment, cancellationToken);
+            await _occurrences.KeepAnsweredMonthsAsync(payment, added, cancellationToken);
         }
         payment.AccountId = payment.AccountId.Trim();
         _context.RecurringPayments.Add(payment);

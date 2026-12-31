@@ -11,7 +11,8 @@ namespace FinancialAppApi.Tests;
 
 /// <summary>
 /// A bill of the 5th whose due day is moved. A month that already has a date isn't asked for again on
-/// the new day, and a bill still owed keeps being asked for. Each test moves the clock on to
+/// the new day, and a bill still owed keeps being asked for: on its new day, or on the old one when the
+/// new day has passed. Each test moves the clock on to
 /// <see cref="Later"/> and reads every date asked for until then.
 /// </summary>
 public sealed class RecurringBillMovedTests
@@ -189,6 +190,14 @@ public sealed class RecurringBillMovedTests
         await owed.EditAsync(bill => bill.MoveTo("2026-08-20"));
         await owed.DeleteAndAddBackAsync();
         Assert.Equal(["2026-08-05", "2026-09-20", "2026-10-20"], await owed.AskedAsync());
+
+        // Also when it was put off to next month before, and is moved back into this one after.
+        await using var later = await App.StartAsync(new(2026, 8, 10));
+        await later.SettleAsync(August5);
+        await later.EditAsync(bill => bill.MoveTo("2026-09-20"));
+        await later.DeleteAndAddBackAsync();
+        await later.EditAsync(bill => bill.MoveTo("2026-08-20"));
+        Assert.Equal(["2026-09-20", "2026-10-20"], await later.AskedAsync());
     }
 
     [Fact]
@@ -214,6 +223,113 @@ public sealed class RecurringBillMovedTests
         passed.Today = new(2026, 8, 12);
         await passed.EditAsync(bill => bill.MoveTo("2026-08-08"), madeOn: "2026-08-06");
         Assert.Equal(["2026-09-08", "2026-10-08"], await passed.AskedAsync());
+    }
+
+    [Theory]
+    [InlineData("2026-08-02")]
+    [InlineData("2025-08-02")]
+    [InlineData("2026-09-02")]
+    public async Task StillToComeWhenItsNewDayHasPassed_StaysOnTheOldDayThisMonth(string start)
+    {
+        await using var app = await App.StartAsync(new(2026, 8, 4));
+        if (start == "2025-08-02") await app.ReadMonthAsync();
+
+        await app.EditAsync(bill => bill.MoveTo(start));
+
+        var bill = await app.ReadBillAsync();
+        Assert.Equal(("2026-08-05", "2026-09-01"), (bill.NextDueDate, bill.TrackedFrom));
+        Assert.Equal(["2026-08-05", "2026-09-02", "2026-10-02"], await app.AskedAsync());
+        await app.SettleAsync(August5);
+        Assert.Equal(["2026-09-02", "2026-10-02"], await app.AskedAsync());
+    }
+
+    [Fact]
+    public async Task ABillLeftOnItsOldDay_FollowsTheChangesMadeAfter()
+    {
+        await using var app = await App.StartAsync(new(2026, 8, 4));
+        await app.EditAsync(bill => bill.MoveTo("2026-08-02"));
+
+        await app.EditAsync(bill => bill.Amount = -120m);
+        Assert.Equal(["2026-08-05", "2026-09-02", "2026-10-02"], await app.AskedAsync());
+        Assert.Equal(120m, await app.AmountOnAsync(August5));
+
+        await app.PauseAsync();
+        Assert.Empty(await app.AskedAsync());
+        await app.ResumeAsync();
+        await app.DeleteAndAddBackAsync();
+        Assert.Equal(["2026-08-05", "2026-09-02", "2026-10-02"], await app.AskedAsync());
+
+        // A day still to come this month takes over, and putting the first one back undoes it all.
+        await app.EditAsync(bill => bill.MoveTo("2026-08-20"));
+        Assert.Equal(["2026-08-20", "2026-09-20", "2026-10-20"], await app.AskedAsync());
+        await app.EditAsync(bill => bill.MoveTo("2026-08-02"));
+        Assert.Equal(["2026-08-20", "2026-09-02", "2026-10-02"], await app.AskedAsync());
+        await app.EditAsync(bill => bill.MoveTo("2025-08-05"));
+        Assert.Equal(["2026-08-05", "2026-09-05", "2026-10-05"], await app.AskedAsync());
+    }
+
+    [Fact]
+    public async Task ABillThatEndsOrHasNotBegun_IsNotLeftOnItsOldDay()
+    {
+        await using var ended = await App.StartAsync(new(2026, 8, 4));
+        await ended.EditAsync(bill =>
+        {
+            bill.MoveTo("2025-08-02");
+            bill.EndDate = "2026-08-04";
+        });
+        Assert.Empty(await ended.AskedAsync());
+
+        // Its first date is put off to September.
+        await using var postponed = await App.StartAsync(new(2026, 8, 4));
+        await postponed.EditAsync(bill => bill.MoveTo("2026-08-05"));
+        await postponed.EditAsync(bill => bill.MoveTo("2026-09-02"));
+        Assert.Equal(["2026-09-02", "2026-10-02"], await postponed.AskedAsync());
+    }
+
+    [Fact]
+    public async Task MovedOfflineToADayThatHadPassed_KeepsThisMonthUnlessItWasPaidMeanwhile()
+    {
+        await using var owed = await App.StartAsync(new(2026, 8, 12));
+        await owed.EditAsync(bill => bill.MoveTo("2026-08-02"), madeOn: "2026-08-04");
+        Assert.Equal(["2026-08-05", "2026-09-02", "2026-10-02"], await owed.AskedAsync());
+
+        await using var paid = await App.StartAsync(new(2026, 8, 5));
+        await paid.SettleAsync(August5);
+        paid.Today = new(2026, 8, 12);
+        await paid.EditAsync(bill => bill.MoveTo("2026-08-02"), madeOn: "2026-08-04");
+        Assert.Equal(["2026-09-02", "2026-10-02"], await paid.AskedAsync());
+    }
+
+    [Fact]
+    public async Task AYearlyBillStillToCome_StaysUnlessItsNewDayIsLaterThisYear()
+    {
+        await using var passed = await App.StartAsync(new(2026, 8, 4), "Annually");
+        await passed.EditAsync(bill => bill.MoveTo("2026-03-02"));
+        Assert.Equal(["2026-08-05"], await passed.AskedAsync());
+        await passed.SettleAsync(August5);
+        Assert.Equal(new DateOnly(2027, 3, 2), await passed.NextAsync());
+
+        await using var later = await App.StartAsync(new(2026, 8, 4), "Annually");
+        await later.EditAsync(bill => bill.MoveTo("2026-10-02"));
+        Assert.Equal(["2026-10-02"], await later.AskedAsync());
+    }
+
+    [Fact]
+    public async Task ABillMadeYearlyThisMonth_IsStillAskedForUnlessItStartsLater()
+    {
+        await using var now = await App.StartAsync(new(2026, 8, 4));
+        await now.EditAsync(bill => MadeYearly(bill, "2026-08-02"));
+        Assert.Equal(["2026-08-05"], await now.AskedAsync());
+
+        await using var later = await App.StartAsync(new(2026, 8, 4));
+        await later.EditAsync(bill => MadeYearly(bill, "2026-11-02"));
+        Assert.Empty(await later.AskedAsync());
+
+        static void MadeYearly(RecurringPayment bill, string start)
+        {
+            bill.Frequency = "Annually";
+            bill.MoveTo(start);
+        }
     }
 
     [Fact]
@@ -322,6 +438,7 @@ public sealed class RecurringBillMovedTests
                 AccountId = bill.AccountId,
                 DueDate = bill.DueDate,
                 StartDate = bill.StartDate,
+                EndDate = bill.EndDate,
                 Active = bill.Active,
                 PaymentMode = bill.PaymentMode,
                 MadeOn = madeOn,

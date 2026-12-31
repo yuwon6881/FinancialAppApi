@@ -52,6 +52,20 @@ public sealed class MovedLoanBillTests
     }
 
     [Fact]
+    public async Task APaymentStillToCome_IsNotLostWhenItsNewDayHasPassed()
+    {
+        await using var context = await SeededAsync();
+        context.Transactions.Remove(await context.Transactions.SingleAsync(paid => paid.Id == "paid-08"));
+        await context.SaveChangesAsync();
+
+        await MoveAsync(context, "2026-07-02", end: "2026-11-05", today: new(2026, 8, 4));
+
+        // July is paid, so four of the five are left.
+        Assert.Equal(["2026-08-05", "2026-09-02", "2026-10-02", "2026-11-02"], await AskedAsync(context));
+        Assert.Equal(5, (await context.Loans.AsNoTracking().SingleAsync()).TermPeriods);
+    }
+
+    [Fact]
     public async Task ChangingOrRemovingTheLoan_KeepsTheBillsOwnDay()
     {
         await using var context = await SeededAsync();
@@ -92,12 +106,12 @@ public sealed class MovedLoanBillTests
             Clock(Today));
     }
 
-    private static async Task MoveAsync(AppDbContext context, string start, string end, string? name = null)
+    private static async Task MoveAsync(AppDbContext context, string start, string end, string? name = null, DateOnly? today = null)
     {
         context.ChangeTracker.Clear();
         var bill = await context.RecurringPayments.AsNoTracking().SingleAsync();
         (bill.StartDate, bill.DueDate, bill.EndDate, bill.Name) = (start, DateOnly.Parse(start).Day, end, name ?? bill.Name);
-        var saved = await new RecurringPaymentService(context, clock: Clock(Today)).UpdateRecurringPaymentAsync(bill.Id, bill);
+        var saved = await new RecurringPaymentService(context, clock: Clock(today ?? Today)).UpdateRecurringPaymentAsync(bill.Id, bill);
         Assert.Equal(UpdateRecurringPaymentStatus.Updated, saved.Status);
         context.ChangeTracker.Clear();
     }

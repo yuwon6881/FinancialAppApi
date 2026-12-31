@@ -6,20 +6,28 @@ namespace FinancialAppApi.Services;
 
 public partial class RecurringOccurrenceLedgerService
 {
-    private static RecurringPaymentOccurrence Snapshot(RecurringPayment payment, DateOnly date) => new()
-    {
-        Id = $"occ-{payment.Id}-{date:yyyyMMdd}",
-        RecurringPaymentId = payment.Id,
-        OccurrenceDate = date,
-        Name = payment.Name,
-        ScheduledAmount = Math.Abs(payment.Amount),
-        Category = payment.Category,
-        LedgerCategory = payment.LedgerCategory,
-        AccountId = payment.AccountId,
-        PaymentMode = payment.PaymentMode,
-        Status = RecurringOccurrenceStatus.Pending
-    };
+    private static RecurringPaymentOccurrence Snapshot(RecurringPayment payment, DateOnly date) =>
+        TakeDetails(new()
+        {
+            Id = $"occ-{payment.Id}-{date:yyyyMMdd}",
+            RecurringPaymentId = payment.Id,
+            OccurrenceDate = date,
+            Status = RecurringOccurrenceStatus.Pending
+        }, payment);
 
+    private static RecurringPaymentOccurrence TakeDetails(RecurringPaymentOccurrence row, RecurringPayment payment)
+    {
+        row.Name = payment.Name;
+        row.ScheduledAmount = Math.Abs(payment.Amount);
+        row.Category = payment.Category;
+        row.LedgerCategory = payment.LedgerCategory;
+        row.AccountId = payment.AccountId;
+        row.PaymentMode = payment.PaymentMode;
+        return row;
+    }
+
+    // Every bill in `knownTransactions` needs its dates in this range read first: a payment whose date
+    // isn't known is given a new row, and one that exists already can't be added twice.
     private async Task BackfillTaggedTransactionsAsync(
         IReadOnlyCollection<RecurringPayment> activePayments,
         IReadOnlyCollection<Transaction>? knownTransactions,
@@ -122,9 +130,11 @@ public partial class RecurringOccurrenceLedgerService
         }
     }
 
-    internal Task<List<Transaction>> LoadTaggedTransactionsAsync(DateOnly start, DateOnly end, CancellationToken cancellationToken) =>
+    internal Task<List<Transaction>> LoadTaggedTransactionsAsync(
+        DateOnly start, DateOnly end, CancellationToken cancellationToken, IReadOnlyCollection<string>? paymentIds = null) =>
         _context.Transactions.AsNoTracking()
             .Where(transaction => transaction.RecurringPaymentId != null
+                && (paymentIds == null || paymentIds.Contains(transaction.RecurringPaymentId))
                 && transaction.RecurringOccurrenceDate != null
                 && transaction.RecurringOccurrenceDate >= start
                 && transaction.RecurringOccurrenceDate <= end)
