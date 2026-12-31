@@ -43,8 +43,9 @@ internal sealed class LoanBillSchedule
     {
         if (_repaid) return 0m;
         var last = _schedule[^1];
-        if (date > last.OccurrenceDate) return 0m;
-        return date == last.OccurrenceDate && !_interestOnly ? last.Payment : billAmount;
+        // The bill's day can have moved since the loan was set up, so the last payment is found by month.
+        if (LoanTermSchedule.SamePeriod(date, last.OccurrenceDate)) return _interestOnly ? billAmount : last.Payment;
+        return date > last.OccurrenceDate ? 0m : billAmount;
     }
 
     /// <summary>The balance an interest-only loan still owes after its last instalment, and when.</summary>

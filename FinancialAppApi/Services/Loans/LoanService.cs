@@ -236,7 +236,7 @@ public sealed class LoanService
                 .FirstOrDefaultAsync(candidate => candidate.Id == loan.RecurringPaymentId, cancellationToken);
             if (payment != null
                 && (termChanged || string.IsNullOrWhiteSpace(payment.EndDate))
-                && LoanTermSchedule.TryGetEndDate(loan, out var endDate))
+                && LoanTermSchedule.TryGetBillEndDate(loan, payment, out var endDate))
             {
                 var serializedEndDate = endDate.ToString("yyyy-MM-dd");
                 if (!string.Equals(payment.EndDate, serializedEndDate, StringComparison.Ordinal))
@@ -245,6 +245,7 @@ public sealed class LoanService
                         payment,
                         cancellationToken: cancellationToken);
                     payment.EndDate = serializedEndDate;
+                    if (payment.Active) _occurrences.AskForOpenMonths(payment);
                 }
             }
         }
@@ -309,10 +310,10 @@ public sealed class LoanService
     {
         var bill = await _context.RecurringPayments
             .FirstOrDefaultAsync(candidate => candidate.Id == loan.RecurringPaymentId, cancellationToken);
-        if (bill is null || !LoanTermSchedule.TryGetEndDate(loan, out var loanEnd)
-            || !string.Equals(bill.EndDate, loanEnd.ToString("yyyy-MM-dd"), StringComparison.Ordinal)) return;
+        if (bill is null || !LoanTermSchedule.EndsWithLoan(loan, bill)) return;
         await _occurrences.PreserveThroughTodayAndResetFutureAsync(bill, cancellationToken: cancellationToken);
         bill.EndDate = null;
+        if (bill.Active) _occurrences.AskForOpenMonths(bill);
     }
 
     private async Task<List<LoanView>> BuildViewsAsync(
@@ -542,6 +543,7 @@ public sealed class LoanService
                 payment,
                 cancellationToken: cancellationToken);
             payment.EndDate = calculatedEndDate.ToString("yyyy-MM-dd");
+            if (payment.Active) _occurrences.AskForOpenMonths(payment);
         }
         return null;
     }

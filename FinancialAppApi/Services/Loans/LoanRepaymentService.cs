@@ -284,6 +284,8 @@ public sealed partial class LoanRepaymentService
             }
         }
 
+        await AlignMovedBillAsync(loan, payment, cancellationToken);
+
         var action = new LoanRepaymentAction
         {
             Id = actionId,
@@ -308,6 +310,18 @@ public sealed partial class LoanRepaymentService
             ActionId: actionId,
             Kind: LoanRepaymentActionKind.AdvanceCycles,
             Transactions: createdTransactions);
+    }
+
+    /// <summary>
+    /// A bill whose day moved since the loan was set up has dates of its own, so without this it would
+    /// ask again in a month just paid here.
+    /// </summary>
+    private async Task AlignMovedBillAsync(Loan loan, RecurringPayment payment, CancellationToken cancellationToken)
+    {
+        if (loan.ScheduleDueDay == payment.DueDate) return;
+        var ledger = new RecurringOccurrenceLedgerService(_context, new RecurringOccurrenceService(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<RecurringOccurrenceService>.Instance), _clock);
+        await ledger.FollowLoanDatesAsync(payment, cancellationToken);
     }
 
     private static string BuildPreviewFingerprint(IEnumerable<LoanScheduleEntry> entries)

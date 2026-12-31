@@ -115,6 +115,11 @@ public partial class LoanRepaymentService
 
         _context.LoanRepaymentActions.Remove(action);
 
+        if (action.Kind == LoanRepaymentActionKind.AdvanceCycles
+            && await _context.Loans.FirstOrDefaultAsync(l => l.Id == action.LoanId, cancellationToken) is { } loan
+            && await _context.RecurringPayments.FirstOrDefaultAsync(p => p.Id == action.RecurringPaymentId, cancellationToken) is { } bill)
+            await AlignMovedBillAsync(loan, bill, cancellationToken);
+
         return new LoanRepaymentActionResult(
             LoanRepaymentStatus.Success,
             ActionId: actionId,

@@ -330,6 +330,8 @@ public class RecurringPaymentsController : ControllerBase
         paidDate = occurrence.PaidDate?.ToString("yyyy-MM-dd")
     };
 
+    private static string? WriteDay(DateOnly day) => day == default ? null : day.ToString("yyyy-MM-dd");
+
     internal static RecurringPaymentDto MapToDto(RecurringPaymentProjection rp) => new()
     {
         Id = rp.Id,
@@ -340,6 +342,7 @@ public class RecurringPaymentsController : ControllerBase
         Category = rp.Category,
         LedgerCategory = rp.LedgerCategory,
         NextDueDate = rp.NextDueDate,
+        TrackedFrom = WriteDay(rp.OccurrenceTrackingStartDate),
         DueDate = rp.DueDate,
         StartDate = rp.StartDate,
         Active = rp.Active,
@@ -372,6 +375,7 @@ public class RecurringPaymentsController : ControllerBase
         Category = rp.Category,
         LedgerCategory = rp.LedgerCategory,
         NextDueDate = rp.NextDueDate,
+        TrackedFrom = WriteDay(rp.OccurrenceTrackingStartDate),
         DueDate = rp.DueDate,
         StartDate = rp.StartDate,
         Active = rp.Active,
@@ -542,6 +546,9 @@ public class RecurringPaymentDto
     public string? NextPaidAmount { get; set; }
     public string? NextAccountId { get; set; }
     public string? NextDueDate { get; set; }
+    // Only on the way out: the first day the bill can be asked for on its schedule. A device needs it
+    // to know which months already have a date before an edit made there is sent.
+    public string? TrackedFrom { get; set; }
     public int DueDate { get; set; }
     public string StartDate { get; set; } = string.Empty;
     public bool Active { get; set; }

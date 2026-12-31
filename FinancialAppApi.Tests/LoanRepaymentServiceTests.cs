@@ -88,6 +88,7 @@ public sealed class LoanRepaymentServiceTests
         // The bill's due day moves after the loan was set up; the loan keeps its own cadence snapshot.
         payment.StartDate = "2026-01-15";
         payment.DueDate = 15;
+        payment.OccurrenceTrackingStartDate = FinancialClock.Utc.Today.AddDays(1);
         await context.SaveChangesAsync();
 
         var result = await CreateService(context).AdvanceCyclesRepaymentAsync(

@@ -188,22 +188,22 @@ public sealed partial class RecurringOccurrenceLedgerService
         if (active.Count == 0) return [];
 
         var firstCursor = includeFrom ? from : from.AddDays(1);
-        var earliest = active.Min(payment => firstCursor < TrackingStart(payment)
-            ? TrackingStart(payment)
-            : firstCursor);
         var ids = active.Select(payment => payment.Id).ToList();
         foreach (var occurrence in await _context.RecurringPaymentOccurrences
                      .Where(occurrence => ids.Contains(occurrence.RecurringPaymentId)
-                         && occurrence.OccurrenceDate >= earliest)
+                         && occurrence.OccurrenceDate >= firstCursor)
                      .ToListAsync(cancellationToken))
         {
             Remember(occurrence);
         }
-        foreach (var payment in active)
-        {
-            var cursor = firstCursor < TrackingStart(payment) ? TrackingStart(payment) : firstCursor;
-            _loaded.Add((payment.Id, cursor, DateOnly.MaxValue));
-        }
+        foreach (var payment in active) _loaded.Add((payment.Id, firstCursor, DateOnly.MaxValue));
+
+        // A date can be open off the current schedule: part paid, or paid early and then undone,
+        // before the bill's day moved. It is still owed on its own day, before anything after it.
+        var openRows = _known.Values
+            .Where(row => row.OccurrenceDate >= firstCursor && RecurringOccurrenceStatus.IsUnresolved(row.Status))
+            .GroupBy(row => row.RecurringPaymentId)
+            .ToDictionary(group => group.Key, group => group.MinBy(row => row.OccurrenceDate)!, StringComparer.Ordinal);
 
         var result = new Dictionary<string, RecurringPaymentOccurrence>(active.Count);
         foreach (var payment in active)
@@ -212,6 +212,11 @@ public sealed partial class RecurringOccurrenceLedgerService
             while (cursor < DateOnly.MaxValue)
             {
                 var date = _dates.GetNextOccurrenceOnOrAfter(payment, cursor);
+                if (openRows.TryGetValue(payment.Id, out var open) && (date == null || open.OccurrenceDate <= date))
+                {
+                    result[payment.Id] = open;
+                    break;
+                }
                 if (date == null) break;
                 var key = (payment.Id, date.Value);
                 var occurrence = _known.TryGetValue(key, out var known)
@@ -243,33 +248,45 @@ public sealed partial class RecurringOccurrenceLedgerService
         return madeOn is { } day && day < today && day >= today.AddDays(-LongestWaitToBeSentDays) ? day : today;
     }
 
-    // Answers with the day the change counted from.
+    // Answers with the day the change counted from. Once the bill's new details are in place, a caller
+    // that keeps the bill running also calls AskForOpenMonths.
     public async Task<DateOnly> PreserveThroughTodayAndResetFutureAsync(
         RecurringPayment payment,
         bool preserveThroughToday = true,
         CancellationToken cancellationToken = default,
-        DateOnly? madeOn = null)
+        DateOnly? madeOn = null,
+        bool resuming = false,
+        MonthsAnswered answered = MonthsAnswered.BySchedule)
     {
         var today = ChangeDay(madeOn);
+        var trackingStart = TrackingStart(payment);
         // Never reaches behind a change that arrived first: the days before the current start of
         // tracking were settled by it, or belong to a time the bill was paused.
-        var settledThrough = TrackingStart(payment) is var start && start > DateOnly.MinValue ? start.AddDays(-1) : start;
+        var settledThrough = trackingStart > DateOnly.MinValue ? trackingStart.AddDays(-1) : trackingStart;
         if (today < settledThrough) today = settledThrough < _clock.Today ? settledThrough : _clock.Today;
         if (preserveThroughToday)
         {
-            await LoadRangeAsync(payment.Id, TrackingStart(payment), today, cancellationToken);
-            await BackfillTaggedTransactionsAsync([payment], null, TrackingStart(payment), today, cancellationToken);
-            EnsureRange(payment, TrackingStart(payment), today);
+            await LoadRangeAsync(payment.Id, trackingStart, today, cancellationToken);
+            await BackfillTaggedTransactionsAsync([payment], null, trackingStart, today, cancellationToken);
+            EnsureRange(payment, trackingStart, today);
         }
-        var futurePending = await _context.RecurringPaymentOccurrences
-            .Where(occurrence => occurrence.RecurringPaymentId == payment.Id
-                && occurrence.OccurrenceDate > today
-                // Pending only, deliberately: a future PartiallyPaid row has ledger transactions
-                // against it, so dropping it on a schedule edit would orphan real money. It survives
-                // on its own snapshot, and the partial-payment guards stop the bill being paused or
-                // deleted while it is still open.
-                && occurrence.Status == RecurringOccurrenceStatus.Pending)
-            .ToListAsync(cancellationToken);
+
+        var from = resuming ? today : today.AddDays(1);
+        foreach (var row in await _context.RecurringPaymentOccurrences
+                     .Where(row => row.RecurringPaymentId == payment.Id && row.OccurrenceDate >= MonthOf(from))
+                     .ToListAsync(cancellationToken))
+        {
+            Remember(row);
+        }
+        var rows = _known.Values
+            .Where(row => row.RecurringPaymentId == payment.Id && row.OccurrenceDate >= MonthOf(from))
+            .ToList();
+        // Pending only, deliberately: a future PartiallyPaid row has ledger transactions against it, so
+        // dropping it on a schedule edit would orphan real money. It survives on its own snapshot, and
+        // the partial-payment guards stop the bill being paused or deleted while it is still open.
+        var futurePending = rows
+            .Where(row => row.OccurrenceDate > today && row.Status == RecurringOccurrenceStatus.Pending)
+            .ToList();
         _context.RecurringPaymentOccurrences.RemoveRange(futurePending);
         // These rows are gone; leaving them in the lookup would hand a deleted entity back to
         // the next caller in this request.
@@ -277,7 +294,17 @@ public sealed partial class RecurringOccurrenceLedgerService
         {
             _known.Remove((occurrence.RecurringPaymentId, occurrence.OccurrenceDate));
         }
-        payment.OccurrenceTrackingStartDate = today.AddDays(1);
+
+        // Tracking that starts beyond the coming date, right after a month the bill has a date in, was
+        // moved there by an earlier change: every date before it answers for its month. Otherwise only
+        // dates of the schedule being replaced do, so a date left from another frequency doesn't.
+        var answeredAhead = trackingStart > from && trackingStart.Day == 1
+            && rows.Any(row => MonthOf(row.OccurrenceDate) == trackingStart.AddMonths(-1));
+        bool Answers(RecurringPaymentOccurrence row) =>
+            answered != MonthsAnswered.BySchedule ? answered == MonthsAnswered.ByAnyDate
+            : row.OccurrenceDate < trackingStart ? answeredAhead
+            : _dates.GetNextOccurrenceOnOrAfter(payment, row.OccurrenceDate) == row.OccurrenceDate;
+        StartAfterAnsweredMonths(payment, from, rows.Except(futurePending).Where(Answers));
         payment.NextDueDate = null;
         return today;
     }
