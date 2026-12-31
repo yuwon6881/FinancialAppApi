@@ -283,16 +283,22 @@ public sealed partial class RecurringOccurrenceLedgerService
         var rows = _known.Values
             .Where(row => row.RecurringPaymentId == payment.Id && row.OccurrenceDate >= MonthOf(from))
             .ToList();
+        bool OnSchedule(RecurringPaymentOccurrence row) =>
+            _dates.GetNextOccurrenceOnOrAfter(payment, row.OccurrenceDate) == row.OccurrenceDate;
         // Pending only, deliberately: a future PartiallyPaid row has ledger transactions against it, so
         // dropping it on a schedule edit would orphan real money. It survives on its own snapshot, and
         // the partial-payment guards stop the bill being paused or deleted while it is still open.
         var futurePending = rows
             .Where(row => row.OccurrenceDate > today && row.Status == RecurringOccurrenceStatus.Pending)
             .ToList();
-        _context.RecurringPaymentOccurrences.RemoveRange(futurePending);
+        // One an earlier change left on its old day can't be worked out from the schedule again, so it
+        // stays until AskForOpenMonths has a new day for it.
+        var keptOnOldDay = futurePending.Where(row => row.OccurrenceDate < trackingStart && !OnSchedule(row)).ToList();
+        var replaced = futurePending.Except(keptOnOldDay).ToList();
+        _context.RecurringPaymentOccurrences.RemoveRange(replaced);
         // These rows are gone; leaving them in the lookup would hand a deleted entity back to
         // the next caller in this request.
-        foreach (var occurrence in futurePending)
+        foreach (var occurrence in replaced)
         {
             _known.Remove((occurrence.RecurringPaymentId, occurrence.OccurrenceDate));
         }
@@ -305,8 +311,14 @@ public sealed partial class RecurringOccurrenceLedgerService
         bool Answers(RecurringPaymentOccurrence row) =>
             answered != MonthsAnswered.BySchedule ? answered == MonthsAnswered.ByAnyDate
             : row.OccurrenceDate < trackingStart ? answeredAhead
-            : _dates.GetNextOccurrenceOnOrAfter(payment, row.OccurrenceDate) == row.OccurrenceDate;
-        StartAfterAnsweredMonths(payment, from, rows.Except(futurePending).Where(Answers));
+            : OnSchedule(row);
+        var change = new ScheduleChange(from, payment.Frequency,
+            rows.Except(futurePending).Where(Answers).Select(row => MonthOf(row.OccurrenceDate)).ToHashSet(), keptOnOldDay);
+        if (preserveThroughToday && ThisMonthsOpenDate(payment, today, from, rows, replaced) is { } open)
+        {
+            change = change with { OpenDate = open, HasEarlierDate = await HasEarlierDateAsync(payment, open, cancellationToken) };
+        }
+        StartAfterAnsweredMonths(payment, change);
         payment.NextDueDate = null;
         return today;
     }

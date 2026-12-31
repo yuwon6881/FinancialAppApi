@@ -6,19 +6,25 @@ namespace FinancialAppApi.Services;
 
 public partial class RecurringOccurrenceLedgerService
 {
-    private static RecurringPaymentOccurrence Snapshot(RecurringPayment payment, DateOnly date) => new()
+    private static RecurringPaymentOccurrence Snapshot(RecurringPayment payment, DateOnly date) =>
+        TakeDetails(new()
+        {
+            Id = $"occ-{payment.Id}-{date:yyyyMMdd}",
+            RecurringPaymentId = payment.Id,
+            OccurrenceDate = date,
+            Status = RecurringOccurrenceStatus.Pending
+        }, payment);
+
+    private static RecurringPaymentOccurrence TakeDetails(RecurringPaymentOccurrence row, RecurringPayment payment)
     {
-        Id = $"occ-{payment.Id}-{date:yyyyMMdd}",
-        RecurringPaymentId = payment.Id,
-        OccurrenceDate = date,
-        Name = payment.Name,
-        ScheduledAmount = Math.Abs(payment.Amount),
-        Category = payment.Category,
-        LedgerCategory = payment.LedgerCategory,
-        AccountId = payment.AccountId,
-        PaymentMode = payment.PaymentMode,
-        Status = RecurringOccurrenceStatus.Pending
-    };
+        row.Name = payment.Name;
+        row.ScheduledAmount = Math.Abs(payment.Amount);
+        row.Category = payment.Category;
+        row.LedgerCategory = payment.LedgerCategory;
+        row.AccountId = payment.AccountId;
+        row.PaymentMode = payment.PaymentMode;
+        return row;
+    }
 
     // Every bill in `knownTransactions` needs its dates in this range read first: a payment whose date
     // isn't known is given a new row, and one that exists already can't be added twice.
