@@ -248,6 +248,9 @@ public sealed class CashFlowForecastService(
             var dates = occurrences
                 .GetOccurrencesInRange(payment, today.ToDateTime(TimeOnly.MinValue), horizonEnd.ToDateTime(TimeOnly.MinValue), cycleDay)
                 .Select(DateOnly.FromDateTime)
+                // A moved bill's new day only counts from the start of tracking: before it, the dates
+                // already recorded answer for their months.
+                .Where(date => date >= payment.OccurrenceTrackingStartDate)
                 .Concat(trackedDates[payment.Id])
                 .Distinct()
                 .OrderBy(date => date);

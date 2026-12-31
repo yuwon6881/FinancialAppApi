@@ -38,7 +38,7 @@ public sealed partial class RecurringOccurrenceLedgerService
             // An earlier correction can move projected payoff away from this date. In that
             // case remove any previous rounding adjustment from the still-open final bill.
             var last = view.Replay.FutureSchedule.LastOrDefault();
-            row.ScheduledAmount = last != null && last.OccurrenceDate == row.OccurrenceDate &&
+            row.ScheduledAmount = last != null && LoanTermSchedule.SamePeriod(last.OccurrenceDate, row.OccurrenceDate) &&
                 last.BalanceAfter == 0m && Math.Abs(last.Payment - regular) <= allowance
                 ? last.Payment : regular;
         }

@@ -52,9 +52,14 @@ public partial class TransactionPersistenceService
         var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(candidateDate, cycleDay);
         var (cycleStart, cycleEnd, _) = CategoryAttributionService.GetCycleRange(year, monthIndex, cycleDay);
 
+        var asked = !string.IsNullOrWhiteSpace(requestedOccurrenceDate);
+        var occurrenceRow = await _context.RecurringPaymentOccurrences.AsNoTracking().FirstOrDefaultAsync(o =>
+            o.RecurringPaymentId == payment.Id && o.OccurrenceDate == candidateDate,
+            cancellationToken);
         // A loan instalment date comes from the loan's immutable cadence snapshot, so it stays valid
-        // after the bill's due day, frequency, or tracking window is edited.
-        DateOnly? matchedOccurrence = authorizedByLoan && !string.IsNullOrWhiteSpace(requestedOccurrenceDate)
+        // after the bill's due day, frequency, or tracking window is edited. So does a date the bill
+        // already has on record: one that was due before the bill's day moved is still paid on it.
+        DateOnly? matchedOccurrence = asked && (authorizedByLoan || occurrenceRow != null)
             ? candidateDate
             : null;
         if (matchedOccurrence == null)
@@ -66,16 +71,15 @@ public partial class TransactionPersistenceService
                 break;
             }
         }
+        // A payment that only happens to fall on the bill's day isn't tied to a date the bill never asked for.
+        if (!asked && occurrenceRow == null && candidateDate < payment.OccurrenceTrackingStartDate) matchedOccurrence = null;
         if (matchedOccurrence == null)
         {
-            return string.IsNullOrWhiteSpace(requestedOccurrenceDate)
+            return !asked
                 ? (true, null, null)
                 : (false, null, "The selected date is not an occurrence of this recurring payment.");
         }
 
-        var occurrenceRow = await _context.RecurringPaymentOccurrences.AsNoTracking().FirstOrDefaultAsync(o =>
-            o.RecurringPaymentId == payment.Id && o.OccurrenceDate == matchedOccurrence,
-            cancellationToken);
         if (occurrenceRow != null && occurrenceRow.Status is RecurringOccurrenceStatus.Discarded or RecurringOccurrenceStatus.SettledByLoanPayoff)
         {
             return (false, null, "This recurring occurrence has already been settled.");

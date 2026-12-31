@@ -225,6 +225,7 @@ public class RecurringPaymentService
                 : _clock.Today;
             var added = _occurrences.ChangeDay(madeOn);
             payment.OccurrenceTrackingStartDate = requestedStart > added ? requestedStart : added;
+            await _occurrences.KeepAnsweredMonthsAsync(payment, cancellationToken);
         }
         payment.AccountId = payment.AccountId.Trim();
         _context.RecurringPayments.Add(payment);
@@ -288,13 +289,14 @@ public class RecurringPaymentService
         }
         if (payment.Active != desired)
         {
-            var changed = await _occurrences.PreserveThroughTodayAndResetFutureAsync(
+            await _occurrences.PreserveThroughTodayAndResetFutureAsync(
                 payment,
                 preserveThroughToday: !desired,
                 cancellationToken,
-                madeOn);
+                madeOn,
+                resuming: desired);
             payment.Active = desired;
-            if (desired) payment.OccurrenceTrackingStartDate = changed;
+            if (desired) _occurrences.AskForOpenMonths(payment);
             await _context.SaveChangesAsync(cancellationToken);
         }
 
@@ -375,9 +377,17 @@ public class RecurringPaymentService
                         UpdateRecurringPaymentStatus.InvalidLoanTerm,
                         Message: "The end date must include between 1 and 360 loan payments.");
                 }
+                var keepsEnd = updated.EndDate == existing.EndDate;
+                var endsWithLoan = keepsEnd && LoanTermSchedule.EndsWithLoan(linkedLoan, existing);
                 linkedLoan.TermPeriods = count;
+                // An end that follows the loan moves with the bill's day, and any other one still has
+                // to reach the last payment it counts.
+                if ((!keepsEnd || updated.DueDate != existing.DueDate || updated.StartDate != existing.StartDate)
+                    && LoanTermSchedule.TryGetBillEndDate(linkedLoan, updated, out var lastDue)
+                    && (endsWithLoan || lastDue > endDate))
+                    updated.EndDate = lastDue.ToString("yyyy-MM-dd");
             }
-            else if (LoanTermSchedule.TryGetEndDate(linkedLoan, out var calculatedEndDate))
+            else if (LoanTermSchedule.TryGetBillEndDate(linkedLoan, updated, out var calculatedEndDate))
             {
                 updated.EndDate = calculatedEndDate.ToString("yyyy-MM-dd");
             }
@@ -385,9 +395,13 @@ public class RecurringPaymentService
 
         var wasActive = existing.Active;
         // A loan's bill follows the loan's own schedule, which the day of an edit doesn't move.
-        var changed = await _occurrences.PreserveThroughTodayAndResetFutureAsync(
-            existing, preserveThroughToday: wasActive, cancellationToken, linkedLoan is null ? madeOn : null);
-        if (!wasActive && updated.Active) existing.OccurrenceTrackingStartDate = changed;
+        await _occurrences.PreserveThroughTodayAndResetFutureAsync(
+            existing,
+            preserveThroughToday: wasActive,
+            cancellationToken,
+            linkedLoan is null ? madeOn : null,
+            resuming: !wasActive && updated.Active,
+            answered: RecurringOccurrenceLedgerService.AnsweredWhen(existing.Frequency, updated.Frequency));
 
         existing.Name = updated.Name;
         existing.AmountMode = updated.AmountMode;
@@ -403,6 +417,7 @@ public class RecurringPaymentService
         existing.Active = updated.Active;
         existing.PaymentMode = updated.PaymentMode;
         existing.AccountId = updated.AccountId.Trim();
+        if (existing.Active) _occurrences.AskForOpenMonths(existing);
 
         try
         {

@@ -145,7 +145,8 @@ public class RecurringOccurrenceLedgerServiceTests
         var preserved = Assert.Single(occurrences);
         Assert.Equal(new DateOnly(2026, 8, 5), preserved.OccurrenceDate);
         Assert.Equal("Original bill", preserved.Name);
-        Assert.Equal(new DateOnly(2026, 8, 10), payment.OccurrenceTrackingStartDate);
+        // August already has a date, so the new day starts with September.
+        Assert.Equal(new DateOnly(2026, 9, 1), payment.OccurrenceTrackingStartDate);
     }
 
     [Fact]

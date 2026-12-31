@@ -38,6 +38,30 @@ public static class LoanTermSchedule
         return true;
     }
 
+    /// <summary>
+    /// The end that lets the linked bill reach its own last date. A bill moved to a later day has its
+    /// last date after the loan's, and would otherwise stop one payment early.
+    /// </summary>
+    public static bool TryGetBillEndDate(Loan loan, RecurringPayment bill, out DateOnly endDate)
+    {
+        if (!TryGetEndDate(loan, out endDate)) return false;
+        if (string.Equals(bill.Frequency, "Annually", StringComparison.OrdinalIgnoreCase)
+            && (!DateOnly.TryParseExact(bill.StartDate, "yyyy-MM-dd", out var start) || start.Month != endDate.Month))
+            return true;
+        var lastDue = AnchoredDate(endDate.Year, endDate.Month, Math.Clamp(bill.DueDate, 1, 31));
+        if (lastDue > endDate) endDate = lastDue;
+        return true;
+    }
+
+    /// <summary>Whether the bill ends where its loan does, on the loan's day or on its own.</summary>
+    public static bool EndsWithLoan(Loan loan, RecurringPayment bill) =>
+        TryGetEndDate(loan, out var loanEnd) && TryGetBillEndDate(loan, bill, out var billEnd)
+        && (bill.EndDate == loanEnd.ToString("yyyy-MM-dd") || bill.EndDate == billEnd.ToString("yyyy-MM-dd"));
+
+    /// <summary>Whether a bill's date and a loan's date are the same payment, whichever day each falls on.</summary>
+    public static bool SamePeriod(DateOnly left, DateOnly right) =>
+        left.Year == right.Year && left.Month == right.Month;
+
     private static bool TryFirstOccurrence(Loan loan, out DateOnly occurrence)
     {
         occurrence = default;

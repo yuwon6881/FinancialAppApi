@@ -271,6 +271,44 @@ public sealed class CashFlowForecastServiceTests
     }
 
     [Fact]
+    public async Task ALoanBillMovedToALaterDay_StillEndsWithTheLoansOwnFinalPayment()
+    {
+        await using var context = Seed();
+        AddLoan(context, LoanInterestMethod.ReducingBalance, 1000m, 0m, 3, 333.33m);
+        AddLoanPayment(context, new DateOnly(2026, 11, 1), 500m);
+        var bill = context.RecurringPayments.Local.Single(payment => payment.Id == "loan-bill");
+        bill.StartDate = "2026-11-20";
+        bill.DueDate = 20;
+        bill.OccurrenceTrackingStartDate = new DateOnly(2026, 12, 1);
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context).ForecastAsync(Scenario(cycles: 4), CancellationToken.None);
+
+        Assert.Equal(
+            [(new DateOnly(2026, 12, 20), -333.33m), (new DateOnly(2027, 1, 20), -166.67m)],
+            response.Forecast.Cycles.SelectMany(cycle => cycle.Lines)
+                .Where(line => line.SourceId?.StartsWith("loan-bill:", StringComparison.Ordinal) == true)
+                .Select(line => (line.Date, line.Amount)).ToList());
+    }
+
+    [Fact]
+    public async Task ABillPaidThenMovedLaterInTheMonth_IsNotForecastTwiceForIt()
+    {
+        await using var context = Seed();
+        var gym = context.RecurringPayments.Single();
+        gym.StartDate = "2026-11-25";
+        gym.DueDate = 25;
+        gym.OccurrenceTrackingStartDate = new DateOnly(2026, 12, 1);
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context).ForecastAsync(Scenario(), CancellationToken.None);
+
+        Assert.Equal(
+            [new DateOnly(2026, 12, 25), new DateOnly(2027, 1, 25)],
+            response.Forecast.Cycles.SelectMany(cycle => cycle.Lines).Select(line => line.Date).ToList());
+    }
+
+    [Fact]
     public async Task InterestOnlyLoan_ForecastsItsRemainingBalance_OnTheLastInstalment()
     {
         await using var context = Seed();
