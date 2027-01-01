@@ -66,6 +66,27 @@ public class TransactionTextSearchTests
         Assert.DoesNotContain("abs(", TransactionTermSearch.Apply(rows, true, "1500", false).ToQueryString());
     }
 
+    // Beside a condition no index covers, even one that could never hold, the word's own index was
+    // passed over and every row was read.
+    [Theory]
+    [InlineData("cafe rio")]
+    [InlineData("7-eleven")]
+    public void AWordThatIsNoDateOrAmountIsLookedForInTheTextAlone(string search)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=localhost;Database=translation-only;Username=none;Password=none")
+            .Options;
+        using var context = new AppDbContext(options);
+        context.SetCurrentUser(TestHelpers.DefaultUserId);
+
+        var sql = TransactionTermSearch.Apply(context.Transactions.AsNoTracking(), true, search, true).ToQueryString();
+
+        Assert.Contains("normalize", sql);
+        Assert.DoesNotContain(" OR ", sql);
+        Assert.DoesNotContain("date_part", sql);
+        Assert.DoesNotContain("abs(", sql);
+    }
+
     // The in-memory provider evaluates the whole-word predicate with .NET's regex engine, so only
     // an explicit check keeps the PostgreSQL spelling honest: `\p{L}` is not valid in POSIX ARE
     // and made the deployed all-cycles whole-word search fail with "invalid regular expression".
