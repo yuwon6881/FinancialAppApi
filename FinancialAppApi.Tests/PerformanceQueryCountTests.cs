@@ -453,6 +453,51 @@ public sealed class PerformanceQueryCountTests
                 .OrderBy(bar => bar.QuoteCurrency).ToList());
     }
 
+    [Fact]
+    public async Task BulkCreate_ReadsAsOftenForFortyEntriesAsForTwo()
+    {
+        await using var fixture = await SqliteFixture.CreateAsync();
+        fixture.Context.FinancialSettings.Add(new FinancialSetting
+        {
+            UserId = TestHelpers.DefaultUserId,
+            SelectedMonth = "Jul",
+            SelectedYear = 2026,
+            CycleDay = 1
+        });
+        fixture.Context.TransactionCategories.Add(new TransactionCategory { Id = "cat-food", Name = "Food" });
+        await fixture.Context.SaveChangesAsync();
+
+        async Task<int> ReadsForAsync(string prefix, int entryCount)
+        {
+            fixture.Context.ChangeTracker.Clear();
+            fixture.Counter.Reset();
+            var cycles = new CycleBalanceService(fixture.Context);
+            var service = new TransactionPersistenceService(
+                fixture.Context,
+                cycles,
+                new RecurringOccurrenceService(NullLogger<RecurringOccurrenceService>.Instance),
+                new Services.Stability.StabilityRecoveryService(fixture.Context, cycles));
+            var requests = Enumerable.Range(0, entryCount)
+                .Select(index => new TransactionMutationRequest(
+                    $"{prefix}-{index}", "2026-07-10", null, "Lunch", "Food", "Essentials",
+                    ObfuscationHelper.Obfuscate(-5m), null, null, AccountId: TestHelpers.AccountIdFor("Essentials")))
+                .ToList();
+
+            var result = await service.CreateTransactionsAsync(requests);
+
+            Assert.Equal(TransactionMutationStatus.Created, result.Status);
+            Assert.Equal(entryCount, result.Transactions.Count);
+            return fixture.Counter.Commands.Count(sql => sql.TrimStart().StartsWith("SELECT", StringComparison.Ordinal));
+        }
+
+        var readsForTwo = await ReadsForAsync("two", 2);
+        var readsForForty = await ReadsForAsync("forty", 40);
+
+        // Recorded ids, categories, accounts, detached documents and the settings.
+        Assert.Equal(5, readsForTwo);
+        Assert.Equal(readsForTwo, readsForForty);
+    }
+
     private sealed class SqliteFixture : IAsyncDisposable
     {
         private SqliteFixture(

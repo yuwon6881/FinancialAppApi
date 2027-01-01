@@ -143,15 +143,26 @@ public partial class TransactionPersistenceService
         DateTime date,
         CancellationToken cancellationToken)
     {
-        var setting = await _context.FinancialSettings.FirstOrDefaultAsync(cancellationToken);
+        var setting = await TrackSettingAsync(cancellationToken);
         if (setting == null) return;
 
         var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(TransactionDate.ToDateOnly(date), setting.CycleDay);
         await _cycleBalanceService.InvalidateFromAsync(year, monthIndex, cancellationToken);
     }
 
+    /// <summary>
+    /// The user's settings, tracked. Read before a ledger save rather than after it: the save asks a
+    /// tracked row whether spending alerts are on, and without one it records an alert check for
+    /// every expense, which then runs once more after the response. The balance invalidation that
+    /// follows uses the same row, so this costs no extra query.
+    /// </summary>
+    private async Task<FinancialSetting?> TrackSettingAsync(CancellationToken cancellationToken) =>
+        _context.FinancialSettings.Local.FirstOrDefault(setting => setting.UserId == _context.CurrentUserId)
+        ?? await _context.FinancialSettings.FirstOrDefaultAsync(cancellationToken);
+
     private async Task SaveWithBillEstimatesAsync(CancellationToken token)
     {
+        await TrackSettingAsync(token);
         // Read the new paid history inside the ledger transaction, including reversals.
         var ids = _context.ChangeTracker.Entries<RecurringPaymentOccurrence>()
             .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)

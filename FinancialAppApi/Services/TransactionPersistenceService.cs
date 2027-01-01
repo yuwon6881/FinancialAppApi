@@ -126,71 +126,24 @@ public partial class TransactionPersistenceService
             return InvalidCategory(request.Category);
         }
 
-        if (!TransactionDate.TryParseInputDate(request.Date, out var postDate))
-        {
-            return InvalidDate();
-        }
-
-        if (!ObfuscationHelper.TryDeobfuscate(request.Amount, out var decodedAmount)) return InvalidAmount();
-        if (request.StabilityRepaymentCycles is < 1 or > FinancialConstants.MaxStabilityRepaymentCycles)
-            return InvalidAmount("Choose a Stability repayment term from 1 to 24 months.");
-        var amount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
-        if (Math.Abs(amount) > FinancialConstants.MaxMoneyAmount)
-            return InvalidAmount($"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}.");
-        if (!TryDecodeRecoveryTopUp(request.StabilityRecoveryTopUpAmount, out var requestedRecoveryTopUp))
-            return InvalidAmount("The Stability reimbursement amount is invalid.");
-        var ledgerValidation = ValidateAndNormalizeLedgerCategory(request.Category, request.LedgerCategory, amount);
-        if (!ledgerValidation.IsValid)
-        {
-            return InvalidLedgerCategory(ledgerValidation.Message!);
-        }
-
-        var transaction = new Transaction
-        {
-            Id = string.IsNullOrWhiteSpace(request.Id) ? $"tx-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}" : request.Id,
-            Date = TransactionDate.FromInputDate(postDate),
-            PostedAt = ResolvePostedAt(request.PostedAt),
-            Description = request.Description,
-            Category = ledgerValidation.Category,
-            LedgerCategory = ledgerValidation.LedgerCategory,
-            Amount = amount,
-            StabilityRecoveryTopUpAmount = IsIncomeLedgerCategory(ledgerValidation.LedgerCategory)
-                ? requestedRecoveryTopUp
-                : null,
-            StabilityReloadIntent = StabilityReloadIntent.Normalize(request.StabilityReloadIntent),
-            RecurringPaymentId = request.RecurringPaymentId,
-            WishlistItemId = request.WishlistItemId,
-            AccountId = NormalizeOptionalId(request.AccountId),
-            CounterAccountId = NormalizeOptionalId(request.CounterAccountId),
-        };
+        var (transaction, postDate, invalid) = BuildTransaction(request);
+        if (transaction is null) return invalid!;
         if (transaction.WishlistItemId.HasValue)
         {
             return await RestoreWishlistPurchaseAsync(request, transaction, cancellationToken);
         }
-        if (IsIncomeLedgerCategory(transaction.LedgerCategory))
-        {
-            transaction.AccountId = null;
-            transaction.CounterAccountId = null;
-        }
-        transaction.IsAccountBalanceAdjustment = request.IsAccountBalanceAdjustment
-            && IsBalanceCorrectionShape(transaction);
-        transaction.ExcludeFromAutocomplete = transaction.IsAccountBalanceAdjustment
-            || TransactionAutocompletePolicy.ShouldExclude(transaction);
         // A real expense is still recordable when it crosses an earmark, but serialize it with
         // commitment funding/completion. Completion then either happens before this spend or sees
         // the resulting coverage shortfall; the two operations cannot both consume the same money.
         await using var poolLock = ReducesCommitmentBacking(transaction)
             ? await _sharedPoolMutationLock.AcquireAsync(cancellationToken)
             : NoOpPoolLock.Instance;
-        if (transaction.StabilityReloadIntent == StabilityReloadIntent.Required
-            && Stability.StabilityReloadLedger.CanCarryReloadStatus(transaction))
-            transaction.StabilityRepaymentCycles = request.StabilityRepaymentCycles;
 
-        var accountValidation = await ValidateAccountReferencesAsync(transaction, cancellationToken);
-        if (accountValidation is not null) return accountValidation;
-        transaction.PostsNextStatement = await ResolvePostsNextStatementAsync(
-            request.PostsNextStatement ?? false, transaction, cancellationToken);
-        var occurrence =await ResolveRecurringOccurrenceDateAsync(
+        var accounts = await LoadReferencedAccountsAsync([transaction], cancellationToken);
+        if (ValidateAccountReferences(transaction, accounts) is { } accountValidation) return accountValidation;
+        transaction.PostsNextStatement = ResolvePostsNextStatement(
+            request.PostsNextStatement ?? false, transaction, accounts);
+        var occurrence = await ResolveRecurringOccurrenceDateAsync(
             transaction,
             request.RecurringOccurrenceDate,
             request.OccurrenceAuthorizedByLoan,
@@ -324,24 +277,51 @@ public partial class TransactionPersistenceService
         return new TransactionMutationResult(TransactionMutationStatus.Created, transaction);
     }
 
-    public async Task<(TransactionMutationStatus Status, List<Transaction> Transactions, string? Message, string? Code, int? FailedIndex, IReadOnlyList<string>? MissingBuckets)> CreateTransactionsAsync(
-        IReadOnlyList<TransactionMutationRequest> requests,
-        CancellationToken cancellationToken = default)
+    /// <summary>
+    /// The entry a request describes, as far as the request alone can say. Reads nothing: whether its
+    /// category, accounts and links exist is the caller's to check.
+    /// </summary>
+    private static (Transaction? Transaction, DateOnly PostDate, TransactionMutationResult? Invalid) BuildTransaction(
+        TransactionMutationRequest request)
     {
-        var created = new List<Transaction>();
-        for (var i = 0; i < requests.Count; i++)
+        if (!TransactionDate.TryParseInputDate(request.Date, out var postDate)) return (null, default, InvalidDate());
+        if (!ObfuscationHelper.TryDeobfuscate(request.Amount, out var decodedAmount)) return (null, default, InvalidAmount());
+        if (request.StabilityRepaymentCycles is < 1 or > FinancialConstants.MaxStabilityRepaymentCycles)
+            return (null, default, InvalidAmount("Choose a Stability repayment term from 1 to 24 months."));
+        var amount = Math.Round(decodedAmount, 2, MidpointRounding.AwayFromZero);
+        if (Math.Abs(amount) > FinancialConstants.MaxMoneyAmount)
+            return (null, default, InvalidAmount($"Amount cannot exceed {FinancialConstants.MaxMoneyAmountLabel}."));
+        if (!TryDecodeRecoveryTopUp(request.StabilityRecoveryTopUpAmount, out var requestedRecoveryTopUp))
+            return (null, default, InvalidAmount("The Stability reimbursement amount is invalid."));
+        var ledgerValidation = ValidateAndNormalizeLedgerCategory(request.Category, request.LedgerCategory, amount);
+        if (!ledgerValidation.IsValid) return (null, default, InvalidLedgerCategory(ledgerValidation.Message!));
+
+        var isIncome = IsIncomeLedgerCategory(ledgerValidation.LedgerCategory);
+        var transaction = new Transaction
         {
-            var result = await CreateTransactionAsync(requests[i], cancellationToken);
-            if (result.Status is not (TransactionMutationStatus.Created or TransactionMutationStatus.Existing))
-            {
-                return (result.Status, [], result.Message, result.Code, i, result.MissingBuckets);
-            }
-            if (result.Transaction != null)
-            {
-                created.Add(result.Transaction);
-            }
-        }
-        return (TransactionMutationStatus.Created, created, null, null, null, null);
+            Id = string.IsNullOrWhiteSpace(request.Id) ? $"tx-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}" : request.Id,
+            Date = TransactionDate.FromInputDate(postDate),
+            PostedAt = ResolvePostedAt(request.PostedAt),
+            Description = request.Description,
+            Category = ledgerValidation.Category,
+            LedgerCategory = ledgerValidation.LedgerCategory,
+            Amount = amount,
+            StabilityRecoveryTopUpAmount = isIncome ? requestedRecoveryTopUp : null,
+            StabilityReloadIntent = StabilityReloadIntent.Normalize(request.StabilityReloadIntent),
+            RecurringPaymentId = request.RecurringPaymentId,
+            WishlistItemId = request.WishlistItemId,
+            // Income is paid into the accounts of its bucket rows, never into one of its own.
+            AccountId = isIncome ? null : NormalizeOptionalId(request.AccountId),
+            CounterAccountId = isIncome ? null : NormalizeOptionalId(request.CounterAccountId),
+        };
+        transaction.IsAccountBalanceAdjustment = request.IsAccountBalanceAdjustment
+            && IsBalanceCorrectionShape(transaction);
+        transaction.ExcludeFromAutocomplete = transaction.IsAccountBalanceAdjustment
+            || TransactionAutocompletePolicy.ShouldExclude(transaction);
+        if (transaction.StabilityReloadIntent == StabilityReloadIntent.Required
+            && Stability.StabilityReloadLedger.CanCarryReloadStatus(transaction))
+            transaction.StabilityRepaymentCycles = request.StabilityRepaymentCycles;
+        return (transaction, postDate, null);
     }
 
     public async Task<TransactionMutationResult> UpdateTransactionAsync(
@@ -532,10 +512,10 @@ public partial class TransactionPersistenceService
         await using var backingPoolLock = ReducesCommitmentBacking(transaction, accountProbe)
             ? await _sharedPoolMutationLock.AcquireAsync(cancellationToken)
             : NoOpPoolLock.Instance;
-        var accountValidation = await ValidateAccountReferencesAsync(accountProbe, cancellationToken);
-        if (accountValidation is not null) return accountValidation;
-        var postsNextStatement = await ResolvePostsNextStatementAsync(
-            request.PostsNextStatement ?? transaction.PostsNextStatement, accountProbe, cancellationToken);
+        var accounts = await LoadReferencedAccountsAsync([accountProbe], cancellationToken);
+        if (ValidateAccountReferences(accountProbe, accounts) is { } accountValidation) return accountValidation;
+        var postsNextStatement = ResolvePostsNextStatement(
+            request.PostsNextStatement ?? transaction.PostsNextStatement, accountProbe, accounts);
 
         var splitContext = await LoadIncomeSplitContextAsync(
             ledgerValidation.LedgerCategory, putDate, transaction.PostedAt, transaction.Id,
