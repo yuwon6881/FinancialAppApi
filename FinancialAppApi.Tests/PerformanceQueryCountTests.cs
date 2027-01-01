@@ -117,6 +117,33 @@ public sealed class PerformanceQueryCountTests
         Assert.Equal(7, fixture.Counter.CommandCount);
     }
 
+    // The cycle recap compares against one earlier cycle. It used to build that cycle's whole
+    // dashboard for it: accounts, balances, bills, guides and plan, all thrown away.
+    [Fact]
+    public async Task CycleComparison_ReadsTheSettingsAndThatCyclesTransactionsOnly()
+    {
+        await using var fixture = await SqliteFixture.CreateAsync();
+        fixture.Context.FinancialSettings.Add(new FinancialSetting
+        {
+            UserId = TestHelpers.DefaultUserId,
+            SelectedMonth = "Jul",
+            SelectedYear = 2026,
+            CycleDay = 1
+        });
+        await fixture.Context.SaveChangesAsync();
+        fixture.Counter.Reset();
+
+        var occurrenceService = new RecurringOccurrenceService(NullLogger<RecurringOccurrenceService>.Instance);
+        _ = await new FinancialService(
+                fixture.Context,
+                new CycleBalanceService(fixture.Context),
+                new RecurringPaymentAlertService(fixture.Context, occurrenceService),
+                occurrenceService)
+            .GetCycleComparisonAsync("Jun", 2026);
+
+        Assert.Equal(2, fixture.Counter.CommandCount);
+    }
+
     // The full dashboard reuses the snapshot's settings and active recurring payments when it
     // builds the pending-bill alerts. The alert service used to re-read both itself, which cost
     // /api/bootstrap two extra round trips on every cold start and every post-drain refresh.

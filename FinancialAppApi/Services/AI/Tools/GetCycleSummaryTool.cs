@@ -16,7 +16,9 @@ public sealed class GetCycleSummaryTool : IAiTool
     public string Description =>
         "Summarise one financial cycle: income, all money in, spending, net change, spending by category, " +
         "net change per ledger bucket, and progress insights (days elapsed/remaining, average daily spend, " +
-        "no-spend days, biggest spending day, largest expense, committed vs discretionary spend). " +
+        "no-spend days, biggest spending day, largest expense, committed vs discretionary spend). Committed spend is " +
+        "what is linked to a bill; discretionary is everything else, money taken from Stability and completed " +
+        "commitments included. " +
         "Use for 'how am I doing this cycle', 'how much did I spend last cycle', or a cycle recap.";
 
     public JsonObject ParametersSchema { get; } = AiToolSchema.Object(
