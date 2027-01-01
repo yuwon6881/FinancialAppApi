@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Text;
 using System.Text.RegularExpressions;
 using FinancialAppApi.Models;
@@ -38,33 +39,53 @@ internal static partial class TransactionTermSearch
         var monthIsNamed = tokens.Any(token => token.Length >= 3
             && Months.Any(month => month.StartsWith(token, StringComparison.OrdinalIgnoreCase)));
         foreach (var token in tokens)
-        {
-            var months = Enumerable.Range(1, 12)
-                .Where(month => Months[month - 1].Contains(token, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            var (day, monthOfYear, year, yearOfCentury) = DateParts(token, monthIsNamed);
-            var isDate = day.HasValue || monthOfYear.HasValue;
-            var canMatchYear = token.All(char.IsAsciiDigit);
-            var canMatchAmount = includeAmounts && token.All(character => char.IsAsciiDigit(character) || character == '.');
-
-            query = usePostgres
-                ? query.Where(row =>
-                    ReplaceRegexSql(NormalizeSql(row.Description + " " + row.Category + " " + row.LedgerCategory, "NFD"),
-                        CombiningMarks, "", "g").ToLower().Contains(token) ||
-                    months.Contains(row.Date.Month) ||
-                    (isDate && (day == null || row.Date.Day == day) && (monthOfYear == null || row.Date.Month == monthOfYear)
-                        && (year == null || row.Date.Year == year) && (yearOfCentury == null || row.Date.Year % 100 == yearOfCentury)) ||
-                    (canMatchYear && row.Date.Year.ToString().Contains(token)) ||
-                    (canMatchAmount && Math.Abs(row.Amount).ToString().Contains(token)))
-                : query.Where(row =>
-                    Fold(row.Description + " " + row.Category + " " + row.LedgerCategory).Contains(token) ||
-                    months.Contains(row.Date.Month) ||
-                    (isDate && (day == null || row.Date.Day == day) && (monthOfYear == null || row.Date.Month == monthOfYear)
-                        && (year == null || row.Date.Year == year) && (yearOfCentury == null || row.Date.Year % 100 == yearOfCentury)) ||
-                    (canMatchYear && row.Date.Year.ToString(CultureInfo.InvariantCulture).Contains(token)) ||
-                    (canMatchAmount && Math.Abs(row.Amount).ToString("0.00", CultureInfo.InvariantCulture).Contains(token)));
-        }
+            query = query.Where(Matches(token, monthIsNamed, usePostgres, includeAmounts));
         return query;
+    }
+
+    /// <summary>
+    /// What one word can match. A condition that cannot hold for the word is left out rather than
+    /// sent as false: no index covers a date's month or an amount's digits, so beside one of those
+    /// PostgreSQL reads every row, however plain the word. Alone, the text is found through
+    /// IX_Transactions_TermSearch_trgm, which indexes the same expression as here.
+    /// </summary>
+    private static Expression<Func<Transaction, bool>> Matches(
+        string token, bool monthIsNamed, bool usePostgres, bool includeAmounts)
+    {
+        Expression<Func<Transaction, bool>> matches = usePostgres
+            ? row => ReplaceRegexSql(
+                NormalizeSql(row.Description + " " + row.Category + " " + row.LedgerCategory, "NFD"),
+                CombiningMarks, "", "g").ToLower().Contains(token)
+            : row => Fold(row.Description + " " + row.Category + " " + row.LedgerCategory).Contains(token);
+
+        var months = Enumerable.Range(1, 12)
+            .Where(month => Months[month - 1].Contains(token, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (months.Length > 0)
+            matches = QueryPredicate.Or(matches, row => months.Contains(row.Date.Month));
+
+        var (day, monthOfYear, year, yearOfCentury) = DateParts(token, monthIsNamed);
+        if (day.HasValue || monthOfYear.HasValue)
+        {
+            matches = QueryPredicate.Or(matches, row =>
+                (day == null || row.Date.Day == day) && (monthOfYear == null || row.Date.Month == monthOfYear)
+                && (year == null || row.Date.Year == year) && (yearOfCentury == null || row.Date.Year % 100 == yearOfCentury));
+        }
+
+        if (token.All(char.IsAsciiDigit))
+        {
+            matches = QueryPredicate.Or(matches, usePostgres
+                ? row => row.Date.Year.ToString().Contains(token)
+                : row => row.Date.Year.ToString(CultureInfo.InvariantCulture).Contains(token));
+        }
+
+        if (includeAmounts && token.All(character => char.IsAsciiDigit(character) || character == '.'))
+        {
+            matches = QueryPredicate.Or(matches, usePostgres
+                ? row => Math.Abs(row.Amount).ToString().Contains(token)
+                : row => Math.Abs(row.Amount).ToString("0.00", CultureInfo.InvariantCulture).Contains(token));
+        }
+        return matches;
     }
 
     /// <summary>

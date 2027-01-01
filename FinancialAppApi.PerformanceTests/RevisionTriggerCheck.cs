@@ -82,6 +82,8 @@ internal static class RevisionTriggerCheck
 
         await FreshnessCheck.VerifyChangesAsync(migratedConnection, userId);
 
+        await TermSearchCheck.VerifyAsync(options);
+
         await VaultDocumentCheck.VerifyAsync(options);
 
         await using (var context = new AppDbContext(options))
