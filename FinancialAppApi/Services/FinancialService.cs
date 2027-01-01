@@ -144,21 +144,25 @@ public partial class FinancialService
         int? queryYear = null,
         bool persistSelection = true,
         bool summaryOnly = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeRecovery = false)
     {
+        // Today's account balances only feed the shortfall warnings, which a summary leaves out.
         var snapshot = await CreateBootstrapSnapshotAsync(
             queryMonth,
             queryYear,
             persistSelection,
-            cancellationToken);
-        return await GetDashboardDataAsync(snapshot, summaryOnly, cancellationToken);
+            cancellationToken,
+            includeCurrentAccountBalances: !summaryOnly);
+        return await GetDashboardDataAsync(snapshot, summaryOnly, cancellationToken, includeRecovery);
     }
 
     internal async Task<FinancialBootstrapSnapshot> CreateBootstrapSnapshotAsync(
         string? queryMonth,
         int? queryYear,
         bool persistSelection,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeCurrentAccountBalances = true)
     {
         var cycle = await ResolveCycleContextAsync(
             queryMonth,
@@ -201,7 +205,8 @@ public partial class FinancialService
             ledgerAccounts,
             activeRangeEndExclusive,
             cancellationToken,
-            cycle.CycleDay);
+            cycle.CycleDay,
+            includeCurrentAccountBalances);
 
         return new FinancialBootstrapSnapshot(
             cycle,
@@ -215,7 +220,8 @@ public partial class FinancialService
     internal async Task<object> GetDashboardDataAsync(
         FinancialBootstrapSnapshot snapshot,
         bool summaryOnly,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeRecovery = false)
     {
         var stopwatch = Stopwatch.StartNew();
         using var activity = Telemetry.ActivitySource.StartActivity("FinancialService.GetDashboardData");
@@ -336,25 +342,17 @@ public partial class FinancialService
             .Where(payment => IsActiveInRange(payment, activeRange.start, activeRange.end))
             .Sum(payment => Math.Abs(MonthlyEquivalent(payment)));
         var growthPercentAchieved = selectedNetGrowth / (targetGrowth > 0 ? targetGrowth : 1m);
-        var stabilityPercentReached = setting.TargetStabilityFund > 0m
-            ? selectedRemStability / setting.TargetStabilityFund
-            : 0m;
-
         // The client previews a re-saved salary's split with the plan of its own time, as the server splits it.
         var planHistory = Stability.StabilityPlanRevisionService.ToHistoryDto(planRevisions);
 
-        decimal? stabilityTargetAtCycleClose = null;
-        if (activeRangeEndOnly < _financialClock.Today)
-        {
-            var nextCycleStartUtc = _financialClock.UtcAtStartOfDay(activeRangeEndOnly.AddDays(1));
-            stabilityTargetAtCycleClose = await _context.StabilityPlanRevisions
-                .AsNoTracking()
-                .Where(revision => revision.EffectiveAt < nextCycleStartUtc)
-                .OrderByDescending(revision => revision.EffectiveAt)
-                .ThenByDescending(revision => revision.Id)
-                .Select(revision => (decimal?)revision.TargetStabilityFund)
-                .FirstOrDefaultAsync(cancellationToken) ?? setting.TargetStabilityFund;
-        }
+        decimal? stabilityTargetAtCycleClose = activeRangeEndOnly < _financialClock.Today
+            ? Stability.StabilityPlanRevisionService.At(
+                planRevisions,
+                _financialClock.UtcAtStartOfDay(activeRangeEndOnly.AddDays(1)).AddTicks(-1)).TargetStabilityFund
+            : null;
+        // A closed cycle is measured against the target it closed with, not one chosen since.
+        var stabilityTarget = stabilityTargetAtCycleClose ?? setting.TargetStabilityFund;
+        var stabilityPercentReached = stabilityTarget > 0m ? selectedRemStability / stabilityTarget : 0m;
 
         var activePaymentIds = allRecurring.Select(payment => payment.Id).ToHashSet(StringComparer.Ordinal);
         var activeRecurringList = BuildActiveRecurringList(snapshot.RecurringOccurrences, activePaymentIds, snapshot.CycleRelevantTransactions);
@@ -389,8 +387,9 @@ public partial class FinancialService
                 cycleDay, allRecurring, DateOnly.FromDateTime(activeRange.start), cancellationToken);
 
         // Null under summaryOnly: that path deliberately skips EnsureComputedThroughAsync, and the
-        // reload obligation is only trustworthy once the cache is complete.
-        var stabilityRecovery = summaryOnly
+        // reload obligation is only trustworthy once the cache is complete. The cycle recap asks for
+        // it by name, and BuildAsync completes the cache before it reads the obligation.
+        var stabilityRecovery = summaryOnly && !includeRecovery
             ? null
             : await _stabilityRecoveryService.BuildAsync(
                 setting,

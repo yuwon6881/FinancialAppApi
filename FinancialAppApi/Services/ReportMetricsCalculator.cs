@@ -17,8 +17,22 @@ public sealed record ReportSummaryInsights(
     int NoSpendDays,
     int ExpenseEntryCount,
     decimal CommittedSpend,
-    decimal DiscretionarySpend);
+    decimal DiscretionarySpend,
+    int ElapsedDays,
+    // The row behind the two largest-expense figures, for a caller that links to it.
+    Transaction? LargestExpense = null);
 
+/// <summary>
+/// The figures a cycle's reports and recap are built from. Insights, the cycle summary and Ask AI all
+/// read them from here, and the app's own copy is held to them by the <c>cycle-report</c> parity
+/// fixture, so the same cycle can never be described two ways:
+/// <list type="bullet">
+/// <item>A cycle with an odd number of days gives its first half the extra day.</item>
+/// <item>The daily average is what was spent so far over the days so far. Nothing spent is an average
+/// of zero; only a cycle that has not started has none.</item>
+/// <item>Of two equal expenses, or two equal days, the more recent one is named.</item>
+/// </list>
+/// </summary>
 public static class ReportMetricsCalculator
 {
     public static List<ReportBreakdownItem> BuildBreakdown(IEnumerable<Transaction> transactions) =>
@@ -39,11 +53,16 @@ public static class ReportMetricsCalculator
         DateOnly? asOfDate = null)
     {
         var expenses = transactions.Where(TransactionReportSemantics.IsReportableOutflow).ToList();
-        var largest = expenses.OrderBy(transaction => transaction.Amount).FirstOrDefault();
+        var largest = expenses
+            .OrderBy(transaction => transaction.Amount)
+            .ThenByDescending(transaction => TransactionDate.ToDateOnly(transaction.Date))
+            .ThenBy(transaction => transaction.Id, StringComparer.Ordinal)
+            .FirstOrDefault();
         var biggestDay = expenses
             .GroupBy(transaction => TransactionDate.ToDateOnly(transaction.Date))
             .Select(group => new { Date = group.Key, Total = Math.Abs(group.Sum(item => item.Amount)) })
             .OrderByDescending(day => day.Total)
+            .ThenByDescending(day => day.Date)
             .FirstOrDefault();
 
         var startDate = DateOnly.FromDateTime(start);
@@ -80,14 +99,16 @@ public static class ReportMetricsCalculator
             biggestDay?.Date.ToString("yyyy-MM-dd"),
             biggestDay?.Total,
             // Future-dated ledger entries belong to the cycle totals but do not affect elapsed pacing.
-            distinctExpenseDays > 0 ? Math.Abs(elapsedExpenses.Sum(transaction => transaction.Amount)) / elapsedDays : null,
+            elapsedDays > 0 ? Math.Abs(elapsedExpenses.Sum(transaction => transaction.Amount)) / elapsedDays : null,
             cycleLengthDays,
             expenses.Count > 0 ? firstHalf : null,
             expenses.Count > 0 ? secondHalf : null,
             Math.Max(0, elapsedDays - distinctExpenseDays),
             expenses.Count,
             Math.Abs(expenses.Where(transaction => !string.IsNullOrEmpty(transaction.RecurringPaymentId)).Sum(transaction => transaction.Amount)),
-            Math.Abs(expenses.Where(transaction => string.IsNullOrEmpty(transaction.RecurringPaymentId)).Sum(transaction => transaction.Amount)));
+            Math.Abs(expenses.Where(transaction => string.IsNullOrEmpty(transaction.RecurringPaymentId)).Sum(transaction => transaction.Amount)),
+            elapsedDays,
+            largest);
     }
 
     public static decimal IncomeAllocatedTo(IEnumerable<Transaction> transactions, string bucket) =>

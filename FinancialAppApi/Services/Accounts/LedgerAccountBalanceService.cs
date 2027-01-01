@@ -64,17 +64,31 @@ public sealed class LedgerAccountBalanceService
         return Project(balances, accountRows);
     }
 
+    /// <summary>
+    /// Every account today and at a cutoff. With <c>includeCurrent: false</c>, for a caller that only
+    /// reads the cutoff, <c>Current</c> comes back empty and a closed cycle is not followed by a
+    /// second replay of everything since.
+    /// </summary>
     public async Task<LedgerAccountBalanceSnapshot> GetBalanceSnapshotAsync(
         IReadOnlyCollection<LedgerAccount> accounts,
         DateTime throughExclusive,
         CancellationToken cancellationToken = default,
-        int? cycleDay = null)
+        int? cycleDay = null,
+        bool includeCurrent = true)
     {
         var accountRows = accounts.ToList();
         if (accountRows.Count == 0)
         {
             var empty = EmptyBalances(accountRows);
             return new LedgerAccountBalanceSnapshot(empty, empty);
+        }
+
+        if (!includeCurrent)
+        {
+            _cycleDay ??= cycleDay;
+            return new LedgerAccountBalanceSnapshot(
+                new Dictionary<string, decimal>(StringComparer.Ordinal),
+                await GetBalancesAsync(accountRows, cancellationToken, throughExclusive));
         }
 
         var accountsById = accountRows.ToDictionary(account => account.Id, StringComparer.Ordinal);

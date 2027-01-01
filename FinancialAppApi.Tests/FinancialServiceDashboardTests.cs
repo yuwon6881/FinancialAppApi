@@ -1188,6 +1188,132 @@ public class FinancialServiceDashboardTests
         Assert.Null(response.GetType().GetProperty("stabilityRecovery")!.GetValue(response));
     }
 
+    /// <summary>
+    /// The cycle recap has to say what left the fund and what is still owed, closed cycles included.
+    /// It asks for the block, which completes the cache before reading the obligation.
+    /// </summary>
+    [Fact]
+    public async Task GetDashboardDataAsync_SummaryCarriesAClosedCyclesRecoveryWhenAskedFor()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting
+        {
+            CycleDay = 1,
+            SelectedMonth = "Jul",
+            SelectedYear = 2026,
+            TargetStabilityFund = 10000m
+        });
+        context.Transactions.AddRange(
+            Tx("built-up", 2026, 4, 10, "Other", 3000m, "Stability"),
+            Tx("spent", 2026, 5, 10, "Other", -900m, "Stability"),
+            Tx("put-back", 2026, 6, 12, "Other", 400m, "Stability"),
+            Tx("later", 2026, 7, 3, "Other", 500m, "Stability"));
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context, new DateTimeOffset(2026, 7, 15, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Jun", 2026, persistSelection: false, summaryOnly: true, includeRecovery: true);
+
+        var recovery = response.GetType().GetProperty("stabilityRecovery")!.GetValue(response)!;
+        Assert.Equal("2026-06", recovery.GetType().GetProperty("CycleKey")!.GetValue(recovery));
+        Assert.Equal(400m, GetAmount(recovery, "PutBackThisCycle"));
+        // As June closed: July's put-back has not happened yet.
+        Assert.Equal(500m, GetAmount(recovery, "OutstandingShortfall"));
+        Assert.Equal(300m, GetAmount(recovery, "PaymentNextCycle"));
+        Assert.Empty(GetObjects(response, "pendingNotifications"));
+    }
+
+    [Fact]
+    public async Task GetDashboardDataAsync_MeasuresAClosedCyclesStabilityAgainstTheTargetItClosedWith()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1, TargetStabilityFund = 4000m });
+        context.StabilityPlanRevisions.AddRange(
+            new StabilityPlanRevision { EffectiveAt = DateTime.UnixEpoch, TargetStabilityFund = 1000m },
+            new StabilityPlanRevision { EffectiveAt = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc), TargetStabilityFund = 4000m });
+        context.Transactions.Add(Tx("built-up", 2026, 5, 10, "Other", 500m, "Stability"));
+        await context.SaveChangesAsync();
+        var service = NewService(context, new DateTimeOffset(2026, 7, 15, 0, 0, 0, TimeSpan.Zero));
+
+        var june = await service.GetDashboardDataAsync("Jun", 2026, persistSelection: false, summaryOnly: true);
+        var july = await service.GetDashboardDataAsync("Jul", 2026, persistSelection: false, summaryOnly: true);
+
+        Assert.Equal(1000m, GetStat(june, "stabilityTargetAtCycleClose"));
+        Assert.Equal(0.5, PercentReached(june));
+        Assert.Equal(0.125, PercentReached(july));
+
+        static double PercentReached(object response)
+        {
+            var stats = response.GetType().GetProperty("stats")!.GetValue(response)!;
+            return (double)stats.GetType().GetProperty("stabilityPercentReached")!.GetValue(stats)!;
+        }
+    }
+
+    /// <summary>
+    /// A recap leaves out today's account balances, so the closing ones must not depend on them.
+    /// </summary>
+    [Fact]
+    public async Task GetDashboardDataAsync_SummaryKeepsTheClosingAccountBalances()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
+        context.LedgerAccounts.Add(new LedgerAccount { Id = "bank", Name = "Bank", Bucket = "Essentials", Kind = "Bank" });
+        var may = Tx("may", 2026, 5, 10, "Other", 500m);
+        var june = Tx("june", 2026, 6, 10, "Food", -120m);
+        var july = Tx("july", 2026, 7, 2, "Food", -50m);
+        foreach (var transaction in new[] { may, june, july }) transaction.AccountId = "bank";
+        context.Transactions.AddRange(may, june, july);
+        await context.SaveChangesAsync();
+        var service = NewService(context, new DateTimeOffset(2026, 7, 15, 0, 0, 0, TimeSpan.Zero));
+
+        foreach (var summaryOnly in new[] { true, false })
+        {
+            var response = await service.GetDashboardDataAsync("Jun", 2026, persistSelection: false, summaryOnly: summaryOnly);
+            var essentials = GetObjects(response, "categories")
+                .Single(category => (string)category.GetType().GetProperty("name")!.GetValue(category)! == "Essentials");
+            var account = Assert.Single(GetObjects(essentials, "accounts"));
+            Assert.Equal(380m, GetAmount(account, "remaining"));
+        }
+    }
+
+    /// <summary>
+    /// The light previous-cycle answer repeats fields the dashboard already has, so it must never
+    /// say anything else about the same cycle.
+    /// </summary>
+    [Fact]
+    public async Task GetCycleComparisonAsync_AgreesWithTheDashboardForTheSameCycle()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1, SelectedMonth = "Jul", SelectedYear = 2026 });
+        context.Transactions.AddRange(
+            Tx("before", 2026, 5, 31, "Food", -999m),
+            Tx("salary", 2026, 6, 1, "Salary", 2000m, "IncomeSplit:50,20,20,10"),
+            Tx("food", 2026, 6, 2, "Food", -40m),
+            Tx("snack", 2026, 6, 3, "food", -10m),
+            Tx("refund", 2026, 6, 4, "Food", 5m),
+            Tx("move", 2026, 6, 5, "Transfer", 75m, "Transfer:Essentials->Growth"),
+            Tx("fix", 2026, 6, 6, "Adjustment", -3m, "Rewards"),
+            Tx("doctor", 2026, 6, 30, "Health", -60m, "Stability"),
+            Tx("after", 2026, 7, 1, "Food", -888m));
+        await context.SaveChangesAsync();
+        var service = NewService(context, new DateTimeOffset(2026, 7, 15, 0, 0, 0, TimeSpan.Zero));
+
+        var comparison = await service.GetCycleComparisonAsync("Jun", 2026);
+        var dashboard = await service.GetDashboardDataAsync("Jun", 2026, persistSelection: false);
+
+        foreach (var stat in new[] { "monthlyIncome", "monthlyInflow", "monthlyExpenses" })
+            Assert.Equal(GetStat(dashboard, stat), GetStat(comparison, stat));
+        Assert.Equal(110m, GetStat(comparison, "monthlyExpenses"));
+        Assert.Equal(GetBreakdown(dashboard, "monthlyCategoryBreakdown"), GetBreakdown(comparison, "monthlyCategoryBreakdown"));
+        foreach (var bucket in new[] { "Essentials", "Growth", "Stability", "Rewards" })
+            foreach (var figure in new[] { "incomeAllocated", "netChange", "spent" })
+                Assert.Equal(
+                    GetCategoryAmount(GetObjects(dashboard, "categories"), bucket, figure),
+                    GetCategoryAmount(GetObjects(comparison, "categories"), bucket, figure));
+
+        var setting = Assert.Single(context.FinancialSettings);
+        Assert.Equal("Jul", setting.SelectedMonth);
+    }
+
     private static (string category, decimal amount)[] GetBreakdown(object response, string propertyName)
     {
         var raw = (System.Collections.IEnumerable)response.GetType().GetProperty(propertyName)!.GetValue(response)!;

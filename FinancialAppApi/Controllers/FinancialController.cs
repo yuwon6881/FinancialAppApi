@@ -35,16 +35,23 @@ public class FinancialController : ControllerBase
         [FromQuery(Name = "month")] string? queryMonth = null,
         [FromQuery(Name = "year")] int? queryYear = null,
         [FromQuery(Name = "persistSelection")] bool persistSelection = true,
-        [FromQuery(Name = "summaryOnly")] bool summaryOnly = false)
+        [FromQuery(Name = "summaryOnly")] bool summaryOnly = false,
+        [FromQuery(Name = "includeRecovery")] bool includeRecovery = false,
+        [FromQuery(Name = "comparisonOnly")] bool comparisonOnly = false)
     {
         if (!IsValidPeriod(queryMonth, queryYear))
             return BadRequest(new { message = "Month must be a valid three-letter abbreviation and include a year." });
+        // The recap's "since last cycle" figures. A client that talks to an older server gets the whole
+        // summary instead, which holds the same fields.
+        if (comparisonOnly)
+            return Ok(await _financialService.GetCycleComparisonAsync(queryMonth, queryYear, HttpContext.RequestAborted));
         return Ok(await _financialService.GetDashboardDataAsync(
             queryMonth,
             queryYear,
             persistSelection && !HttpContext.Items.ContainsKey(AllowPersonalApiTokenAttribute.TokenIdKey),
             summaryOnly,
-            HttpContext.RequestAborted));
+            HttpContext.RequestAborted,
+            includeRecovery));
     }
 
     // GET: api/financial/dashboard/insights

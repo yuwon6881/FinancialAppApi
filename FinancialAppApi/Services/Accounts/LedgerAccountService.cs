@@ -118,8 +118,9 @@ public sealed partial class LedgerAccountService
         IReadOnlyCollection<LedgerAccount> accounts,
         DateTime throughExclusive,
         CancellationToken cancellationToken = default,
-        int? cycleDay = null) =>
-        _balanceService.GetBalanceSnapshotAsync(accounts, throughExclusive, cancellationToken, cycleDay);
+        int? cycleDay = null,
+        bool includeCurrent = true) =>
+        _balanceService.GetBalanceSnapshotAsync(accounts, throughExclusive, cancellationToken, cycleDay, includeCurrent);
 
     public async Task<LedgerAccountMutationResult> CreateAsync(
         LedgerAccountMutation mutation,

@@ -1,10 +1,10 @@
 {
   "domain": "cycle-report",
-  "version": 1,
+  "version": 2,
   "cases": [
     {
       "id": "financial-cycle-with-future-expense",
-      "why": "Daily spend and no-spend days measure the elapsed part of the cycle. The expense entry count covers the whole selected cycle.",
+      "why": "Daily spend and no-spend days measure the elapsed part of the cycle. The expense entry count, the halves and the largest expense cover the whole selected cycle.",
       "input": {
         "start": "2026-07-28",
         "end": "2026-08-27",
@@ -15,7 +15,90 @@
           { "date": "2026-08-27", "amount": 50 }
         ]
       },
-      "expected": { "averageDailySpend": 4.5, "noSpendDays": 9, "expenseEntryCount": 3 }
+      "expected": {
+        "averageDailySpend": 4.5, "noSpendDays": 9, "expenseEntryCount": 3,
+        "spendFirstHalf": 45, "spendSecondHalf": 50,
+        "largestExpense": "Expense 2026-08-27", "biggestDay": "2026-08-27"
+      }
+    },
+    {
+      "id": "middle-day-of-31-belongs-to-the-first-half",
+      "why": "An odd number of days gives the first half the extra one: 16 days, then 15.",
+      "input": {
+        "start": "2026-08-01",
+        "end": "2026-08-31",
+        "today": "2026-09-05",
+        "expenses": [
+          { "date": "2026-08-16", "amount": 248 },
+          { "date": "2026-08-17", "amount": 62 }
+        ]
+      },
+      "expected": {
+        "averageDailySpend": 10, "noSpendDays": 29, "expenseEntryCount": 2,
+        "spendFirstHalf": 248, "spendSecondHalf": 62,
+        "largestExpense": "Expense 2026-08-16", "biggestDay": "2026-08-16"
+      }
+    },
+    {
+      "id": "middle-day-of-29-belongs-to-the-first-half",
+      "why": "The same rule in a leap-year February: 15 days, then 14.",
+      "input": {
+        "start": "2028-02-01",
+        "end": "2028-02-29",
+        "today": "2028-03-01",
+        "expenses": [
+          { "date": "2028-02-15", "amount": 200 },
+          { "date": "2028-02-16", "amount": 90 }
+        ]
+      },
+      "expected": {
+        "averageDailySpend": 10, "noSpendDays": 27, "expenseEntryCount": 2,
+        "spendFirstHalf": 200, "spendSecondHalf": 90,
+        "largestExpense": "Expense 2028-02-15", "biggestDay": "2028-02-15"
+      }
+    },
+    {
+      "id": "nothing-spent-averages-zero",
+      "why": "A cycle that ran and cost nothing has a known average of zero. There is no half, day or expense to name.",
+      "input": { "start": "2026-08-01", "end": "2026-08-31", "today": "2026-09-05", "expenses": [] },
+      "expected": {
+        "averageDailySpend": 0, "noSpendDays": 31, "expenseEntryCount": 0,
+        "spendFirstHalf": null, "spendSecondHalf": null, "largestExpense": null, "biggestDay": null
+      }
+    },
+    {
+      "id": "not-started-has-no-average",
+      "why": "Before the first day there are no days to average over, whatever is already entered for later.",
+      "input": {
+        "start": "2026-08-01",
+        "end": "2026-08-31",
+        "today": "2026-07-20",
+        "expenses": [{ "date": "2026-08-02", "amount": 100 }]
+      },
+      "expected": {
+        "averageDailySpend": null, "noSpendDays": 0, "expenseEntryCount": 1,
+        "spendFirstHalf": 100, "spendSecondHalf": 0,
+        "largestExpense": "Expense 2026-08-02", "biggestDay": "2026-08-02"
+      }
+    },
+    {
+      "id": "equal-amounts-name-the-most-recent",
+      "why": "Two equal expenses and two equal days: the later one is named, in whatever order the rows arrive.",
+      "input": {
+        "start": "2026-08-01",
+        "end": "2026-08-31",
+        "today": "2026-08-10",
+        "expenses": [
+          { "date": "2026-08-03", "amount": 50 },
+          { "date": "2026-08-09", "amount": 50 },
+          { "date": "2026-08-06", "amount": 50 }
+        ]
+      },
+      "expected": {
+        "averageDailySpend": 15, "noSpendDays": 7, "expenseEntryCount": 3,
+        "spendFirstHalf": 150, "spendSecondHalf": 0,
+        "largestExpense": "Expense 2026-08-09", "biggestDay": "2026-08-09"
+      }
     }
   ]
 }

@@ -1,3 +1,4 @@
+using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 
 namespace FinancialAppApi.Services.AI;
@@ -104,44 +105,52 @@ public static class AiCycleSummaryCalculator
     }
 
     private static List<AiNamedAmount> Group(IReadOnlyList<AiTransactionRecord> rows, int top) =>
-        rows.GroupBy(row => row.Category, StringComparer.OrdinalIgnoreCase)
-            .Select(group => new AiNamedAmount(group.First().Category, Math.Abs(group.Sum(row => row.Amount)), group.Count()))
+        // Grouped as the category breakdown groups it, a blank category included.
+        rows.GroupBy(
+                row => string.IsNullOrWhiteSpace(row.Category) ? "Other" : row.Category.Trim(),
+                StringComparer.OrdinalIgnoreCase)
+            .Select(group => new AiNamedAmount(group.Key, Math.Abs(group.Sum(row => row.Amount)), group.Count()))
             .OrderByDescending(entry => entry.Amount)
             .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .Take(top)
             .ToList();
 
+    // The same calculator Insights and the cycle summary use, so the assistant cannot name another
+    // average, half or largest expense for a cycle the user is looking at.
     private static AiCycleInsights Insights(AiDateRange range, DateOnly today, IReadOnlyList<AiTransactionRecord> expenses)
     {
-        var totalDays = range.LastDate.DayNumber - range.FirstDate.DayNumber + 1;
-        var elapsed = today < range.FirstDate ? 0 : today > range.LastDate ? totalDays : today.DayNumber - range.FirstDate.DayNumber + 1;
-        var observedThrough = today < range.LastDate ? today : range.LastDate;
-        var spendDays = expenses
-            .Where(row => row.Date >= range.FirstDate && row.Date <= observedThrough)
-            .Select(row => row.Date)
-            .Distinct()
-            .Count();
-        var biggestDay = expenses
-            .GroupBy(row => row.Date)
-            .Select(group => new AiDayAmount(group.Key.ToString("yyyy-MM-dd"), Math.Abs(group.Sum(row => row.Amount))))
-            .OrderByDescending(day => day.Total)
-            .FirstOrDefault();
-        var largest = expenses.OrderBy(row => row.Amount).ThenByDescending(row => row.Date).FirstOrDefault();
-        var total = Math.Abs(expenses.Sum(row => row.Amount));
-        var committed = Math.Abs(expenses.Where(row => row.RecurringPaymentId != null).Sum(row => row.Amount));
-        var midpoint = range.FirstDate.AddDays(totalDays / 2);
+        var insights = ReportMetricsCalculator.BuildSummaryInsights(
+            expenses.Select(row => new Transaction
+            {
+                Id = row.Id,
+                Date = TransactionDate.StartOfDate(row.Date),
+                Description = row.Description,
+                Category = row.Category,
+                LedgerCategory = row.LedgerCategory,
+                Amount = row.Amount,
+                RecurringPaymentId = row.RecurringPaymentId,
+            }),
+            TransactionDate.StartOfDate(range.FirstDate),
+            TransactionDate.ExclusiveEndOfDate(range.LastDate),
+            today);
 
         return new AiCycleInsights(
-            totalDays,
-            elapsed,
-            Math.Max(0, totalDays - elapsed),
-            Math.Max(0, elapsed - spendDays),
-            elapsed > 0 ? Math.Round(total / elapsed, 2) : null,
-            biggestDay,
-            largest == null ? null : new AiLargestExpense(largest.Id, largest.Date.ToString("yyyy-MM-dd"), largest.Description, Math.Abs(largest.Amount)),
-            committed,
-            Math.Max(0, total - committed),
-            Math.Abs(expenses.Where(row => row.Date < midpoint).Sum(row => row.Amount)),
-            Math.Abs(expenses.Where(row => row.Date >= midpoint).Sum(row => row.Amount)));
+            insights.CycleLengthDays,
+            insights.ElapsedDays,
+            Math.Max(0, insights.CycleLengthDays - insights.ElapsedDays),
+            insights.NoSpendDays,
+            insights.AverageDailySpend is { } average ? Math.Round(average, 2) : null,
+            insights is { BiggestDayDate: { } date, BiggestDayTotal: { } total } ? new AiDayAmount(date, total) : null,
+            insights.LargestExpense is { } largest
+                ? new AiLargestExpense(
+                    largest.Id,
+                    TransactionDate.ToDateOnly(largest.Date).ToString("yyyy-MM-dd"),
+                    largest.Description,
+                    Math.Abs(largest.Amount))
+                : null,
+            insights.CommittedSpend,
+            insights.DiscretionarySpend,
+            insights.VelocityFirstHalf ?? 0m,
+            insights.VelocitySecondHalf ?? 0m);
     }
 }
