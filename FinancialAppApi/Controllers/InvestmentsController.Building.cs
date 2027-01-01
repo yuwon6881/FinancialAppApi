@@ -17,8 +17,9 @@ public partial class InvestmentsController
             .SingleOrDefaultAsync(value => value.Id == dto.AccountId, HttpContext.RequestAborted);
         if (account is null || account.IsArchived) return (null, "Select an active investment account.");
         if (!ValidCurrency(dto.Currency)) return (null, "Select a supported currency from the list.");
-        if (dto.Amount <= 0) return (null, "Enter a positive amount.");
-        if (dto.Amount > FinancialConstants.MaxInvestmentAmount)
+        var storedAmount = AsStored(dto.Amount);
+        if (storedAmount <= 0) return (null, "Enter a positive amount.");
+        if (storedAmount > FinancialConstants.MaxInvestmentAmount)
             return (null, $"Amount cannot exceed {FinancialConstants.MaxInvestmentAmount:N2}.");
         if (dto.Date == default || dto.Date > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)))
             return (null, "Enter a valid date.");
@@ -32,7 +33,7 @@ public partial class InvestmentsController
         decimal? toAmount = null;
         // Store the net effect signed: withdrawals and the sold leg of a
         // conversion reduce the balance.
-        var signed = type is "Deposit" ? dto.Amount : -dto.Amount;
+        var signed = type is "Deposit" ? storedAmount : -storedAmount;
 
         if (isConversion)
         {
@@ -41,15 +42,16 @@ public partial class InvestmentsController
             toCurrency = dto.ToCurrency.Trim().ToUpperInvariant();
             if (toCurrency == from)
                 return (null, "A conversion must use two different currencies.");
-            if (dto.ToAmount is not > 0)
+            var storedToAmount = AsStored(dto.ToAmount);
+            if (storedToAmount is not > 0)
                 return (null, "Enter a positive converted amount.");
-            if (dto.ToAmount.Value > FinancialConstants.MaxInvestmentAmount)
+            if (storedToAmount.Value > FinancialConstants.MaxInvestmentAmount)
                 return (null, $"Converted amount cannot exceed {FinancialConstants.MaxInvestmentAmount:N2}.");
-            toAmount = dto.ToAmount.Value;
+            toAmount = storedToAmount.Value;
         }
 
         var flow = existing ?? new InvestmentCashFlow();
-        if (existing is null && dto.CreatedAt.HasValue) flow.CreatedAt = dto.CreatedAt.Value.ToUniversalTime();
+        if (existing is null && dto.CreatedAt.HasValue) flow.CreatedAt = NormalizeUtc(dto.CreatedAt.Value);
         flow.AccountId = dto.AccountId;
         flow.Currency = from;
         flow.Type = type;
@@ -180,7 +182,7 @@ public partial class InvestmentsController
             cash = null;
         }
         var value = existing ?? new InvestmentTransaction();
-        if (existing is null && dto.CreatedAt.HasValue) value.CreatedAt = dto.CreatedAt.Value.ToUniversalTime();
+        if (existing is null && dto.CreatedAt.HasValue) value.CreatedAt = NormalizeUtc(dto.CreatedAt.Value);
         value.AccountId = dto.AccountId;
         value.InstrumentId = dto.InstrumentId;
         value.Instrument = instrument;
@@ -191,11 +193,18 @@ public partial class InvestmentsController
         value.CashAmount = cash;
         value.Fees = AsStored(dto.Fees);
         value.Taxes = AsStored(dto.Taxes);
-        value.SplitFrom = type == "Split" ? dto.SplitFrom : null;
-        value.SplitTo = type == "Split" ? dto.SplitTo : null;
+        value.SplitFrom = type == "Split" ? AsStored(dto.SplitFrom) : null;
+        value.SplitTo = type == "Split" ? AsStored(dto.SplitTo) : null;
         value.UpdatedAt = DateTime.UtcNow;
         return (value, null);
     }
+
+    private static DateTime NormalizeUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
 
     /// <summary>
     /// A figure at the precision the columns keep. History is checked against these values, so an
@@ -220,26 +229,53 @@ public partial class InvestmentsController
             return "A split records only its ratio; leave units, price, and amount empty.";
         if (dto.Fees != 0 || dto.Taxes != 0)
             return "A split has no fees or taxes.";
-        if (dto.SplitFrom is not > 0 || dto.SplitTo is not > 0)
+        var splitFrom = AsStored(dto.SplitFrom);
+        var splitTo = AsStored(dto.SplitTo);
+        if (splitFrom is not > 0 || splitTo is not > 0)
             return "Enter how many units became how many in this split.";
-        if (dto.SplitFrom > MaxSplitRatioPart || dto.SplitTo > MaxSplitRatioPart)
+        if (splitFrom > MaxSplitRatioPart || splitTo > MaxSplitRatioPart)
             return "This split ratio is larger than any supported split.";
-        return dto.SplitFrom == dto.SplitTo ? "A split must change the number of units." : null;
+        return splitFrom == splitTo ? "A split must change the number of units." : null;
     }
 
     internal static string? ValidateTransactionSnapshot(IReadOnlyList<InvestmentTransactionDto> items)
     {
-        if (items.Any(item =>
-                InvestmentKinds.CanonicalTransactionType(item.Type) is null ||
+        foreach (var item in items)
+        {
+            var type = InvestmentKinds.CanonicalTransactionType(item.Type);
+            if (type is null ||
                 item.TradeDate == default ||
                 item.TradeDate > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)) ||
-                item.Fees < 0 ||
-                item.Taxes < 0 ||
-                (InvestmentKinds.CanonicalTransactionType(item.Type) == "Split"
-                    ? item.SplitFrom is not > 0 || item.SplitTo is not > 0
-                    : item.SplitFrom is not null || item.SplitTo is not null)))
-        {
-            return "The activity snapshot contains invalid values.";
+                item.Fees < 0 || item.Taxes < 0 ||
+                AsStored(item.Fees) > FinancialConstants.MaxInvestmentAmount ||
+                AsStored(item.Taxes) > FinancialConstants.MaxInvestmentAmount ||
+                AsStored(item.Units) < 0 || AsStored(item.Units) > FinancialConstants.MaxInvestmentAmount ||
+                (item.UnitPrice is { } price && (AsStored(price) < 0 || AsStored(price) > FinancialConstants.MaxInvestmentAmount)) ||
+                (item.CashAmount is { } cash && (AsStored(cash) < 0 || AsStored(cash) > FinancialConstants.MaxInvestmentAmount)))
+            {
+                return "The activity snapshot contains invalid values.";
+            }
+
+            if (type == "Split")
+            {
+                var splitFrom = AsStored(item.SplitFrom);
+                var splitTo = AsStored(item.SplitTo);
+                if (item.Units != 0 || item.UnitPrice is not null || item.CashAmount is not null ||
+                    item.Fees != 0 || item.Taxes != 0 ||
+                    splitFrom is not > 0 || splitTo is not > 0 ||
+                    splitFrom > MaxSplitRatioPart || splitTo > MaxSplitRatioPart ||
+                    splitFrom == splitTo)
+                    return "The activity snapshot contains invalid values.";
+            }
+            else
+            {
+                if (item.SplitFrom is not null || item.SplitTo is not null)
+                    return "The activity snapshot contains invalid values.";
+                if (type == "Dividend" && AsStored(item.CashAmount) is not > 0)
+                    return "The activity snapshot contains invalid values.";
+                if (type == "FeeTax" && (AsStored(item.CashAmount) ?? 0) + AsStored(item.Fees) + AsStored(item.Taxes) <= 0)
+                    return "The activity snapshot contains invalid values.";
+            }
         }
 
         return null;
@@ -288,10 +324,11 @@ public partial class InvestmentsController
     private async Task<bool> HasHistoricalProviderReferenceChange(Guid instrumentId, InstrumentMutationDto dto)
     {
         if (dto.IsCustom || dto.MarketDataReference is null) return false;
+        var providerId = marketDataProvider.Descriptor.Id;
         var existing = await context.InvestmentInstrumentMarketMappings.AsNoTracking()
             .FirstOrDefaultAsync(value =>
                 value.InvestmentInstrumentId == instrumentId &&
-                value.ProviderId == dto.MarketDataReference.ProviderId,
+                value.ProviderId == providerId,
                 HttpContext.RequestAborted);
         return existing is not null &&
                !existing.ExternalInstrumentId.Equals(dto.MarketDataReference.ExternalId, StringComparison.Ordinal);
@@ -303,17 +340,21 @@ public partial class InvestmentsController
         var reference = dto.MarketDataReference ?? marketDataProvider.TryResolveLegacyReference(
             dto.ProviderSymbol, dto.ProviderMic);
         if (reference is null) return;
+        // Canonicalise the validated provider id so lookups and duplicate checks stay case-consistent.
+        var providerId = reference.ProviderId.Equals(marketDataProvider.Descriptor.Id, StringComparison.OrdinalIgnoreCase)
+            ? marketDataProvider.Descriptor.Id
+            : reference.ProviderId;
         var mapping = context.InvestmentInstrumentMarketMappings.Local.FirstOrDefault(value =>
-                          value.InvestmentInstrumentId == instrument.Id && value.ProviderId == reference.ProviderId)
+                          value.InvestmentInstrumentId == instrument.Id && value.ProviderId == providerId)
                       ?? await context.InvestmentInstrumentMarketMappings.FirstOrDefaultAsync(value =>
-                          value.InvestmentInstrumentId == instrument.Id && value.ProviderId == reference.ProviderId,
+                          value.InvestmentInstrumentId == instrument.Id && value.ProviderId == providerId,
                           HttpContext.RequestAborted);
         if (mapping is null)
         {
             context.InvestmentInstrumentMarketMappings.Add(new InvestmentInstrumentMarketMapping
             {
                 InvestmentInstrumentId = instrument.Id,
-                ProviderId = reference.ProviderId,
+                ProviderId = providerId,
                 ExternalInstrumentId = reference.ExternalId,
                 DisplaySymbol = Clean(dto.ProviderSymbol) ?? dto.Symbol.Trim().ToUpperInvariant(),
                 DisplayMic = Clean(dto.ProviderMic)?.ToUpperInvariant()
@@ -344,12 +385,33 @@ public partial class InvestmentsController
     private static bool ValidPage(int page, int pageSize)
         => page > 0 && pageSize is 10 or 25 or 50;
 
-    private async Task<string?> AccountArchiveUnavailableReason(Guid accountId)
+    // An archived account or investment holds nothing. Undoing a delete made while it was archived only
+    // puts it back as it was, so that stays possible. Undoing one made before it was archived would
+    // leave money or units in something closed, so that is the one refused.
+    private async Task<bool> ReopensArchivedAccount(
+        Guid accountId, InvestmentTransaction? restored = null, InvestmentCashFlow? restoredFlow = null)
+        => await AccountArchiveUnavailableReason(accountId) is null
+           && await AccountArchiveUnavailableReason(accountId, restored, restoredFlow) is not null;
+
+    private async Task<bool> ReopensArchivedInstrument(InvestmentTransaction restored)
+    {
+        var history = await context.InvestmentTransactions.AsNoTracking()
+            .Include(value => value.Instrument)
+            .Where(value => value.InstrumentId == restored.InstrumentId)
+            .ToListAsync(HttpContext.RequestAborted);
+        bool HoldsUnits(IReadOnlyList<InvestmentTransaction> activity)
+            => accountingService.Calculate(activity).Positions.Any(value => value.Units != 0);
+        return !HoldsUnits(history) && HoldsUnits([.. history, restored]);
+    }
+
+    private async Task<string?> AccountArchiveUnavailableReason(
+        Guid accountId, InvestmentTransaction? restored = null, InvestmentCashFlow? restoredFlow = null)
     {
         var transactions = await context.InvestmentTransactions.AsNoTracking()
             .Include(value => value.Instrument)
             .Where(value => value.AccountId == accountId)
             .ToListAsync(HttpContext.RequestAborted);
+        if (restored is not null) transactions.Add(restored);
         if (transactions.Count > 0)
         {
             var calculation = accountingService.Calculate(transactions);
@@ -358,7 +420,8 @@ public partial class InvestmentsController
         }
         var flows = await context.InvestmentCashFlows.AsNoTracking()
             .Where(value => value.AccountId == accountId).ToListAsync(HttpContext.RequestAborted);
-        var cash = new Dictionary<string, decimal>();
+        if (restoredFlow is not null) flows.Add(restoredFlow);
+        var cash = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         foreach (var flow in flows)
         {
             cash[flow.Currency] = cash.GetValueOrDefault(flow.Currency) + flow.Amount;
@@ -368,15 +431,10 @@ public partial class InvestmentsController
         }
         foreach (var transaction in transactions)
         {
+            var delta = InvestmentAccountingService.CashDelta(transaction);
+            if (delta == 0) continue;
             var currency = transaction.Instrument.Currency;
-            var effect = transaction.Type switch
-            {
-                "Buy" => -((transaction.CashAmount ?? 0) + transaction.Fees + transaction.Taxes),
-                "Sell" or "Dividend" => (transaction.CashAmount ?? 0) - transaction.Fees - transaction.Taxes,
-                "FeeTax" => -((transaction.CashAmount ?? 0) + transaction.Fees + transaction.Taxes),
-                _ => 0
-            };
-            cash[currency] = cash.GetValueOrDefault(currency) + effect;
+            cash[currency] = cash.GetValueOrDefault(currency) + delta;
         }
         return cash.Values.Any(value => value != 0)
             ? "Bring every cash balance to zero before archiving this account."

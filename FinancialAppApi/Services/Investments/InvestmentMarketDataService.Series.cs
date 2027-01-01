@@ -16,6 +16,25 @@ public sealed partial class InvestmentMarketDataService
 
     private TimeSpan Freshness => TimeSpan.FromMinutes(Math.Max(1, _options.FreshnessMinutes));
 
+    /// <summary>
+    /// A first trade dated on a weekend or market holiday still needs the preceding trading close
+    /// so that month-end valuations and charts are never left unpriced. Once the provider has
+    /// returned bars starting within a weekend/holiday gap (1-4 days) after the first trade, step
+    /// the lookback back 7 days to fetch that preceding session without issuing extra requests for
+    /// normal weekday trades or unrelated legacy series.
+    /// </summary>
+    internal const int PriceBackfillLookbackDays = 7;
+    private const int WeekendHolidayGapDays = 4;
+
+    internal static DateOnly PriceNeedFrom(DateOnly firstTradeDate, DateOnly? earliestStored, DateOnly? coveredFrom)
+        => coveredFrom is { } covered
+           && covered >= firstTradeDate
+           && earliestStored is { } earliest
+           && earliest > firstTradeDate
+           && earliest <= firstTradeDate.AddDays(WeekendHolidayGapDays)
+            ? DateOnly.FromDayNumber(Math.Max(0, firstTradeDate.DayNumber - PriceBackfillLookbackDays))
+            : firstTradeDate;
+
     internal static string FxSeriesKey(string baseCurrency, string quoteCurrency)
         => $"{baseCurrency.ToUpperInvariant()}/{quoteCurrency.ToUpperInvariant()}";
 
@@ -35,7 +54,8 @@ public sealed partial class InvestmentMarketDataService
             .Select(value => (DateOnly?)value.MarketDate).FirstOrDefaultAsync(cancellationToken);
         var coverage = await LoadCoverageAsync(MarketSeriesKinds.Price, reference.ExternalId, cancellationToken);
         var state = new MarketSeriesState(earliest, latest?.MarketDate, latest?.FetchedAt, coverage?.CoveredFrom, coverage?.CheckedAt);
-        var needFrom = transactions.Where(value => value.InstrumentId == instrument.Id).Min(value => value.TradeDate);
+        var firstTradeDate = transactions.Where(value => value.InstrumentId == instrument.Id).Min(value => value.TradeDate);
+        var needFrom = PriceNeedFrom(firstTradeDate, earliest, coverage?.CoveredFrom);
         var request = MarketSeriesFetchPlanner.Next(
             needFrom, state, Today, _clock.UtcNow, Freshness, provider.MaxSeriesDaysPerRequest);
         if (request is null) return new(null, false, CalledProvider: false);
@@ -73,17 +93,27 @@ public sealed partial class InvestmentMarketDataService
                         Symbol = instrument.ProviderSymbol ?? instrument.Symbol,
                         Mic = instrument.ProviderMic ?? "",
                         MarketDate = bar.Date,
-                        Close = bar.Close
+                        Close = bar.Close,
+                        FetchedAt = _clock.UtcNow
                     }).Entity;
                 }
-                else
+                // A refresh reads the last week again. A close that came back the same keeps its time, so
+                // the month-end snapshots built on it stay; the newest one says when prices were checked.
+                else if (existing.Close != bar.Close || bar.Date == lastDate)
                 {
                     existing.Close = bar.Close;
                     existing.FetchedAt = _clock.UtcNow;
                 }
             }
         }
-        return new(warning, RecordAnswer(MarketSeriesKinds.Price, reference.ExternalId, coverage, state, request, fetched.Select(bar => bar.Date), needFrom));
+        var earliestAfter = fetched.Count == 0
+            ? earliest
+            : earliest is { } existingEarliest && existingEarliest < fetched.Min(bar => bar.Date)
+                ? existingEarliest
+                : fetched.Min(bar => bar.Date);
+        var coveredAfter = MarketSeriesFetchPlanner.CoveredFromAfter(request, state);
+        var needFromAfter = PriceNeedFrom(firstTradeDate, earliestAfter, coveredAfter);
+        return new(warning, RecordAnswer(MarketSeriesKinds.Price, reference.ExternalId, coverage, state, request, fetched.Select(bar => bar.Date), needFromAfter));
     }
 
     private async Task<SeriesRefreshOutcome> RefreshFxAsync(

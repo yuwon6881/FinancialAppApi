@@ -183,6 +183,10 @@ public sealed class TwelveDataMarketDataProvider(
         {
             throw new MarketDataProviderException("The market data request timed out.", MarketDataFailure.Timeout, innerException: exception);
         }
+        catch (HttpRequestException exception)
+        {
+            throw new MarketDataProviderException("Market data is temporarily unavailable.", MarketDataFailure.Provider, innerException: exception);
+        }
         catch (JsonException exception)
         {
             throw new MarketDataProviderException("The market data response could not be read.", MarketDataFailure.MalformedResponse, innerException: exception);

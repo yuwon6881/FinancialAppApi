@@ -51,13 +51,14 @@ public sealed class InstrumentHistoryService(
             .ToListAsync(cancellationToken);
 
         var from = InvestmentChartRange.StartFor(range, today);
-        // Splits in any account: the same split recorded in two brokers adjusts the price once.
+        // Splits in any account: the same split recorded in two brokers adjusts the price once,
+        // even when entered as equivalent unreduced ratios (e.g. 1->2 and 2->4).
         var splits = await context.InvestmentTransactions.AsNoTracking()
             .Where(value => value.InstrumentId == instrumentId && value.Type == "Split" && value.TradeDate <= today)
             .Select(value => new { value.TradeDate, value.SplitFrom, value.SplitTo })
-            .Distinct()
             .ToListAsync(cancellationToken);
-        var splitRatios = splits.Select(value => new SplitRatio(value.TradeDate, value.SplitFrom ?? 1, value.SplitTo ?? 1)).ToList();
+        var splitRatios = InvestmentSplitPriceAdjuster.Deduplicate(
+            splits.Select(value => (value.TradeDate, value.SplitFrom, value.SplitTo)));
         var (points, low, high) = await LoadPointsAsync(instrument, from, today, splitRatios, cancellationToken);
 
         var positions = accounting
@@ -86,7 +87,7 @@ public sealed class InstrumentHistoryService(
         InvestmentInstrument instrument,
         DateOnly? from,
         DateOnly today,
-        IReadOnlyList<SplitRatio> splits,
+        IReadOnlyList<InvestmentSplitPriceAdjuster.SplitEvent> splits,
         CancellationToken cancellationToken)
     {
         if (instrument.IsCustom) return ([], null, null);
@@ -104,28 +105,13 @@ public sealed class InstrumentHistoryService(
             .GroupBy(value => value.MarketDate)
             .Select(group => group.OrderByDescending(value => value.FetchedAt).First())
             .OrderBy(value => value.MarketDate)
-            .Select(value => new InstrumentHistoryPointDto(value.MarketDate, value.Close * SplitFactorAfter(value.MarketDate, splits)))
+            .Select(value => new InstrumentHistoryPointDto(
+                value.MarketDate,
+                InvestmentSplitPriceAdjuster.Adjust(value.Close, value.MarketDate, today, splits)))
             .ToList();
         return (
             InvestmentChartRange.SampleByDate(points, point => point.Date),
             points.Count > 0 ? points.Min(point => point.Price) : null,
             points.Count > 0 ? points.Max(point => point.Price) : null);
-    }
-
-    private sealed record SplitRatio(DateOnly Date, decimal From, decimal To);
-
-    /// <summary>
-    /// Stored closes are as traded, so a split shows as a cliff. The fund's own chart reads in
-    /// today's units instead: each close is scaled by every split after it, which keeps it
-    /// comparable with the average price paid, already in post-split units.
-    /// </summary>
-    private static decimal SplitFactorAfter(DateOnly date, IReadOnlyList<SplitRatio> splits)
-    {
-        var factor = 1m;
-        foreach (var split in splits)
-        {
-            if (split.Date > date && split.To > 0) factor = factor * split.From / split.To;
-        }
-        return factor;
     }
 }

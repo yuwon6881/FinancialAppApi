@@ -257,25 +257,6 @@ public sealed partial class InvestmentPortfolioService(
             .Where(value => value.Reference is not null)
             .ToDictionary(value => value.Id, value => value.Reference!);
         var externalIds = references.Values.Select(value => value.ExternalId).Distinct().ToArray();
-        // Holdings need only the two newest closes. The chart needs the closes inside its range plus
-        // the last one before it, so a short range on an old account no longer loads every bar
-        // ever stored (years of daily closes and decades of month-ends) for every fund.
-        var priceBars = externalIds.Length == 0
-            ? []
-            : await MarketPriceHistory.ReadTrailingAsync(context, providerId, externalIds, DateOnly.MaxValue, 2, cancellationToken);
-        if (includeChart && externalIds.Length > 0 &&
-            (InvestmentChartRange.StartFor(range, financialClock.Today)
-                ?? transactions.Select(value => (DateOnly?)value.TradeDate)
-                    .Concat(cashFlows.Select(value => (DateOnly?)value.Date))
-                    .Min()) is { } chartFrom)
-        {
-            priceBars.AddRange(await context.MarketPriceBars.AsNoTracking()
-                .Where(value => value.Provider == providerId && externalIds.Contains(value.ExternalInstrumentId) &&
-                                value.MarketDate >= chartFrom)
-                .ToListAsync(cancellationToken));
-            priceBars.AddRange(await MarketPriceHistory.ReadTrailingAsync(
-                context, providerId, externalIds, chartFrom.AddDays(-1), 1, cancellationToken));
-        }
         var currencies = instruments.Select(value => value.Currency)
             .Concat(cashFlows.SelectMany(value => InvestmentConstantCurrency.ContributionLegs(value).Select(leg => leg.Currency)))
             .Append(appCurrency)
@@ -296,7 +277,40 @@ public sealed partial class InvestmentPortfolioService(
         decimal? ToApp(string currency, decimal? amount)
             => amount is null ? null : amount == 0 ? 0m : TodayFx(currency) is { } fx ? amount * fx.Rate : null;
 
+        var settledChartSnapshots = await LoadSettledChartSnapshotsAsync(
+            includeChart, range, transactions, cashFlows, TodayFx, appCurrency, cancellationToken);
+        var resumePeriodEnd = settledChartSnapshots.Count > 0 &&
+                              InvestmentCarryState.TryParse(settledChartSnapshots[^1].CarryState) is not null
+            ? settledChartSnapshots[^1].PeriodEnd
+            : (DateOnly?)null;
+
+        // Holdings need only the two newest closes. The chart needs the closes inside its range plus
+        // the last one before it; when settled month-end snapshots supply the past, only the unsettled
+        // tail after the newest snapshot (plus one trailing bar on or before it) is loaded.
+        var priceBars = externalIds.Length == 0
+            ? []
+            : await MarketPriceHistory.ReadTrailingAsync(context, providerId, externalIds, DateOnly.MaxValue, 2, cancellationToken);
+        if (includeChart && externalIds.Length > 0)
+        {
+            var barFrom = resumePeriodEnd is { } snapshotEnd
+                ? snapshotEnd.AddDays(1)
+                : InvestmentChartRange.StartFor(range, financialClock.Today)
+                  ?? transactions.Select(value => (DateOnly?)value.TradeDate)
+                      .Concat(cashFlows.Select(value => (DateOnly?)value.Date))
+                      .Min();
+            if (barFrom is { } chartFrom)
+            {
+                priceBars.AddRange(await context.MarketPriceBars.AsNoTracking()
+                    .Where(value => value.Provider == providerId && externalIds.Contains(value.ExternalInstrumentId) &&
+                                    value.MarketDate >= chartFrom)
+                    .ToListAsync(cancellationToken));
+                priceBars.AddRange(await MarketPriceHistory.ReadTrailingAsync(
+                    context, providerId, externalIds, chartFrom.AddDays(-1), 1, cancellationToken));
+            }
+        }
+
         var calculation = accounting.Calculate(transactions);
+        var splitsByInstrument = InvestmentSplitPriceAdjuster.GroupByInstrument(transactions);
         var accountById = accounts.ToDictionary(value => value.Id);
         var instrumentById = instruments.ToDictionary(value => value.Id);
         var holdings = new List<InvestmentHoldingDto>();
@@ -313,12 +327,20 @@ public sealed partial class InvestmentPortfolioService(
             var prices = seriesResolver.ResolvePrices(references.GetValueOrDefault(instrument.Id), priceBars);
             var latest = prices.LastOrDefault();
             var previous = prices.Count > 1 ? prices[^2] : null;
+            var instrumentSplits = splitsByInstrument.GetValueOrDefault(instrument.Id);
+            // Stored closes are as traded; scale any close predating a split into today's post-split units.
+            decimal? latestPrice = latest is null
+                ? null
+                : InvestmentSplitPriceAdjuster.Adjust(latest.Price, latest.Date, today, instrumentSplits);
+            decimal? previousPrice = previous is null
+                ? null
+                : InvestmentSplitPriceAdjuster.Adjust(previous.Price, previous.Date, today, instrumentSplits);
             var fx = TodayFx(instrument.Currency);
-            decimal? valueNative = latest is null ? null : latest.Price * position.Units;
+            decimal? valueNative = latestPrice is null ? null : latestPrice.Value * position.Units;
             decimal? unrealisedNative = valueNative - position.CostBasisNative;
             // The move between the two latest closes, in the fund's own currency: the price alone.
-            decimal? dailyNative = latest is not null && previous is not null
-                ? (latest.Price - previous.Price) * position.Units
+            decimal? dailyNative = latestPrice is not null && previousPrice is not null
+                ? (latestPrice.Value - previousPrice.Value) * position.Units
                 : null;
             var incomplete = fx is null;
             if (incomplete)
@@ -334,7 +356,7 @@ public sealed partial class InvestmentPortfolioService(
                 instrument.Currency,
                 position.Units,
                 position.Units == 0 ? 0 : position.CostBasisNative / position.Units,
-                latest?.Price,
+                latestPrice,
                 position.CostBasisNative,
                 valueNative,
                 dailyNative,
@@ -366,8 +388,12 @@ public sealed partial class InvestmentPortfolioService(
             .Select(value => (Position: value, Currency: instrumentById[value.InstrumentId].Currency.ToUpperInvariant()))
             .ToList();
         var openPositions = positionCurrency.Where(value => value.Position.Units != 0).ToList();
+        // Net each currency in its own terms before reading today's rate so opposing flows that
+        // cancel to zero never need an exchange rate.
         decimal? SumApp<T>(IEnumerable<T> rows, Func<T, string> currency, Func<T, decimal?> amount)
-            => rows.Aggregate((decimal?)0, (sum, row) => sum + ToApp(currency(row), amount(row)));
+            => rows.GroupBy(currency, StringComparer.OrdinalIgnoreCase)
+                .Aggregate((decimal?)0, (sum, group) =>
+                    sum + ToApp(group.Key, group.Aggregate((decimal?)0, (native, row) => native + amount(row))));
         decimal? marketValue = holdings.All(value => value.ValueApp is not null) ? holdings.Sum(value => value.ValueApp ?? 0) : null;
         var costBasis = SumApp(openPositions, value => value.Currency, value => value.Position.CostBasisNative);
         var realised = SumApp(positionCurrency, value => value.Currency, value => value.Position.RealisedNative);
@@ -441,8 +467,9 @@ public sealed partial class InvestmentPortfolioService(
             .ToList();
         var annualReturn = CalculateAnnualReturn(contributionLegs, today, totalValue, ToApp);
 
-        var chart = await BuildChartIfRequestedAsync(
-            includeChart, range, transactions, cashFlows, instruments, references, priceBars, TodayFx, appCurrency, cancellationToken);
+        var chart = includeChart
+            ? BuildChart(range, transactions, cashFlows, instruments, references, priceBars, TodayFx, settledChartSnapshots, splitsByInstrument)
+            : [];
         var latestFetchedAt = holdings.Where(value => value.PriceFetchedAt is not null)
             .Select(value => value.PriceFetchedAt)
             .Max();

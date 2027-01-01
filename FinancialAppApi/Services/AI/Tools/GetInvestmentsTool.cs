@@ -16,7 +16,7 @@ public sealed class GetInvestmentsTool : IAiTool
     public string Name => "get_investments";
 
     public string Description =>
-        "The user's stored investment portfolio for a time range: totals (latest value, on paper, already banked, " +
+        "The user's stored cumulative investment portfolio: all-time totals (latest value, on paper, already banked, " +
         "dividends received, you paid, sent to broker), allocation, and the largest holdings with price and valuation " +
         "dates, plus each currency's own figures. Every app-currency figure is the fund's own-currency figure at today's " +
         "exchange rate, so gains reflect market prices and never currency moves. Explains stored calculations only: never " +
@@ -24,8 +24,8 @@ public sealed class GetInvestmentsTool : IAiTool
 
     public JsonObject ParametersSchema { get; } = AiToolSchema.Object(
     [
-        ("range", AiToolSchema.Enum("Performance window. Default 1y.", Ranges)),
-        ("instrumentId", AiToolSchema.String("Return only this holding's instrument id."))
+        ("range", AiToolSchema.Enum("Optional range hint (totals returned are cumulative/all-time). Default 1y.", Ranges)),
+        ("instrumentId", AiToolSchema.String("Return only holdings for this instrument id (across all accounts)."))
     ]);
 
     // The whole answer is money; there is nothing honest to show with the figures removed.
@@ -46,12 +46,17 @@ public sealed class GetInvestmentsTool : IAiTool
         }
 
         var portfolio = await _portfolio.GetPortfolioAsync(range, cancellationToken, includeChart: false);
-        var holdings = portfolio.Holdings
+        var matching = portfolio.Holdings
             .Where(holding => instrumentId == null || holding.InstrumentId == instrumentId)
             .OrderByDescending(holding => holding.ValueApp.HasValue)
             .ThenByDescending(holding => holding.ValueApp)
             .ThenBy(holding => holding.Symbol, StringComparer.OrdinalIgnoreCase)
-            .Take(instrumentId == null ? 10 : 1)
+            .ThenBy(holding => holding.AccountName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var incompleteCount = matching.Count(holding =>
+            holding.LatestPriceNative is null || holding.FxIncomplete || holding.ValueApp is null);
+        var sliced = instrumentId == null ? matching.Take(10) : matching;
+        var holdings = sliced
             .Select(holding => new
             {
                 id = holding.InstrumentId,
@@ -76,6 +81,7 @@ public sealed class GetInvestmentsTool : IAiTool
         if (instrumentId != null && holdings.Count == 0)
             throw new AiToolArgumentException("No holding has that instrumentId. Call get_investments without it to list holdings.");
 
+        var truncated = matching.Count > holdings.Count;
         context.Evidence.RecordAll(AiEvidenceLedger.Instrument, holdings.Select(holding => holding.id.ToString()));
         return AiToolResult.Of(new
         {
@@ -87,7 +93,7 @@ public sealed class GetInvestmentsTool : IAiTool
                 pricesUpdatedAt = portfolio.PricesUpdatedAt,
                 marketDataConfigured = portfolio.MarketDataConfigured,
                 warnings = portfolio.Warnings,
-                incompleteHoldings = holdings.Count(holding => holding.incomplete)
+                incompleteHoldings = incompleteCount
             },
             summary = new
             {
@@ -112,7 +118,7 @@ public sealed class GetInvestmentsTool : IAiTool
             }),
             allocation = instrumentId == null ? portfolio.Allocation : null,
             holdings,
-            totalHoldings = portfolio.Holdings.Count
-        });
+            totalHoldings = matching.Count
+        }, truncated: truncated);
     }
 }

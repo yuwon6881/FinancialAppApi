@@ -76,7 +76,14 @@ public static class InvestmentScanReview
         }
 
         if (gross is null && net is { } total && !(isTrade && read.Units is not null && unitPrice is not null))
+        {
             gross = total - direction * ((fees ?? 0) + (taxes ?? 0));
+            if (gross <= 0)
+            {
+                gross = null;
+                checks.Add(InvestmentScanCheck.FiguresDisagree);
+            }
+        }
 
         var known = gross ?? (isTrade && read.Units is { } held && unitPrice is { } each ? held * each : null);
         if (known is { } amount && net is { } settled && !checks.Contains(InvestmentScanCheck.FiguresDisagree))

@@ -119,6 +119,7 @@ public sealed partial class InvestmentsController(
     [HttpPut("accounts/{id:guid}")]
     public async Task<IActionResult> UpdateAccount(Guid id, AccountMutationDto dto)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var error = ValidateAccount(dto);
         if (error is not null) return BadRequest(new { message = error });
         var account = await context.InvestmentAccounts
@@ -147,6 +148,7 @@ public sealed partial class InvestmentsController(
     [HttpDelete("accounts/{id:guid}")]
     public async Task<ActionResult<InvestmentAccount>> DeleteAccount(Guid id)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var account = await context.InvestmentAccounts
             .SingleOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
         if (account is null) return NotFound();
@@ -213,6 +215,7 @@ public sealed partial class InvestmentsController(
     [HttpPut("instruments/{id:guid}")]
     public async Task<IActionResult> UpdateInstrument(Guid id, InstrumentMutationDto dto)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var error = ValidateInstrument(dto);
         if (error is not null) return BadRequest(new { message = error });
         var instrument = await context.InvestmentInstruments
@@ -255,6 +258,7 @@ public sealed partial class InvestmentsController(
     [HttpDelete("instruments/{id:guid}")]
     public async Task<ActionResult<InvestmentInstrument>> DeleteInstrument(Guid id)
     {
+        await using var activityLock = await LockInvestmentActivityAsync();
         var instrument = await context.InvestmentInstruments
             .SingleOrDefaultAsync(value => value.Id == id, HttpContext.RequestAborted);
         if (instrument is null) return NotFound();

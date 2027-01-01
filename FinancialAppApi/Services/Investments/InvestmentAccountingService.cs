@@ -1,3 +1,4 @@
+using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 
 namespace FinancialAppApi.Services.Investments;
@@ -152,7 +153,20 @@ public sealed class InvestmentAccountingService
     {
         if (split.SplitFrom is not > 0 || split.SplitTo is not > 0)
             throw new InvestmentValidationException("A split needs a positive ratio.");
-        return Math.Round(units * split.SplitTo.Value / split.SplitFrom.Value, 10);
+        decimal next;
+        try
+        {
+            next = Math.Round(checked(units * split.SplitTo.Value) / split.SplitFrom.Value, 10);
+        }
+        catch (OverflowException)
+        {
+            throw new InvestmentValidationException("This split produces more units than can be recorded.");
+        }
+        if (next > FinancialConstants.MaxInvestmentAmount)
+            throw new InvestmentValidationException("This split produces more units than can be recorded.");
+        if (units > 0 && next <= 0)
+            throw new InvestmentValidationException("This reverse split reduces the holding below the smallest unit precision.");
+        return next;
     }
 
     internal static decimal CashDelta(InvestmentTransaction transaction)

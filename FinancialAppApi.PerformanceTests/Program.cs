@@ -39,6 +39,7 @@ await using (var setup = new AppDbContext(optionsBuilder.Options))
     await setup.Database.EnsureDeletedAsync();
     await setup.Database.EnsureCreatedAsync();
     await MarketPriceQueryCheck.VerifyAsync(setup);
+    await using (var investments = new AppDbContext(optionsBuilder.Options)) await InvestmentSnapshotQueryCheck.VerifyAsync(investments);
     foreach (var selectedProfile in profiles)
     {
         await PerformanceSeed.SeedAsync(setup, selectedProfile);

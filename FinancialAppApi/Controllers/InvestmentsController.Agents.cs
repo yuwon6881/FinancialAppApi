@@ -27,7 +27,7 @@ public partial class InvestmentsController
             return false;
 
         if (existing.Type == "Split")
-            return existing.SplitFrom == dto.SplitFrom && existing.SplitTo == dto.SplitTo;
+            return SameRecordedAmount(existing.SplitFrom, dto.SplitFrom) && SameRecordedAmount(existing.SplitTo, dto.SplitTo);
         if (existing.Type is not ("Buy" or "Sell"))
             return SameRecordedAmount(existing.CashAmount, dto.CashAmount);
 
@@ -102,8 +102,11 @@ public partial class InvestmentsController
     {
         if (dto.MarketDataReference is { } reference)
         {
+            var providerId = reference.ProviderId.Equals(marketDataProvider.Descriptor.Id, StringComparison.OrdinalIgnoreCase)
+                ? marketDataProvider.Descriptor.Id
+                : reference.ProviderId;
             var mapped = await context.InvestmentInstrumentMarketMappings.AsNoTracking()
-                .Where(value => value.ProviderId == reference.ProviderId && value.ExternalInstrumentId == reference.ExternalId)
+                .Where(value => value.ProviderId == providerId && value.ExternalInstrumentId == reference.ExternalId)
                 .Select(value => value.InvestmentInstrument)
                 .FirstOrDefaultAsync(HttpContext.RequestAborted);
             if (mapped is not null) return mapped;

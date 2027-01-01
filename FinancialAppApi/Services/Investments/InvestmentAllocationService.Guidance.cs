@@ -99,7 +99,8 @@ public sealed partial class InvestmentAllocationService
                 Cycle = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(value.Date, cycleDay),
                 value.AmountApp
             })
-            .Where(value => value.Cycle != currentCycle)
+            .Where(value => value.Cycle.year < currentCycle.year
+                            || (value.Cycle.year == currentCycle.year && value.Cycle.monthIndex < currentCycle.monthIndex))
             .GroupBy(value => value.Cycle)
             .Select(group => group.Sum(value => value.AmountApp))
             .OrderBy(value => value)

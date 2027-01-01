@@ -186,7 +186,9 @@ public sealed class InvestmentPeriodCalculator(InvestmentAccountingService accou
             var parts = segments.Where(pair => pair.Key.Currency == currency).Select(pair => pair.Value).ToList();
             var missing = new SortedSet<string>(totalMissing, StringComparer.Ordinal);
             foreach (var part in parts) missing.UnionWith(part.Missing);
-            var market = parts.Aggregate((decimal?)0, (sum, value) => sum + value.Value);
+            var market = totalMissing.Count > 0
+                ? null
+                : parts.Aggregate((decimal?)0, (sum, value) => sum + value.Value);
             var cashValue = cash.Where(pair => pair.Key.Currency == currency).Sum(pair => pair.Value);
             rows.Add(new InvestmentPeriodFigures(
                 monthEnd,

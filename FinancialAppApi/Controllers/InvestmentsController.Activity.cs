@@ -1,3 +1,4 @@
+using FinancialAppApi.Database;
 using FinancialAppApi.Filters;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services;
@@ -128,11 +129,13 @@ public partial class InvestmentsController
             return BadRequest(new { message = snapshotError });
         var accountIds = snapshot.Transactions.Select(value => value.AccountId).Distinct().ToList();
         var instrumentIds = snapshot.Transactions.Select(value => value.InstrumentId).Distinct().ToList();
+        var restoredAccounts = await context.InvestmentAccounts.AsNoTracking()
+            .Where(value => accountIds.Contains(value.Id))
+            .ToDictionaryAsync(value => value.Id, HttpContext.RequestAborted);
         var restoredInstruments = await context.InvestmentInstruments
             .Where(value => instrumentIds.Contains(value.Id))
             .ToDictionaryAsync(value => value.Id, HttpContext.RequestAborted);
-        if (await context.InvestmentAccounts.CountAsync(value => accountIds.Contains(value.Id), HttpContext.RequestAborted) != accountIds.Count ||
-            restoredInstruments.Count != instrumentIds.Count)
+        if (restoredAccounts.Count != accountIds.Count || restoredInstruments.Count != instrumentIds.Count)
             return Conflict(new { message = "The account or investment required by this activity no longer exists." });
         var snapshotIds = snapshot.Transactions.Select(item => item.Id).ToList();
         var existingCount = await context.InvestmentTransactions.CountAsync(value =>
@@ -145,22 +148,23 @@ public partial class InvestmentsController
         var restored = new List<InvestmentTransaction>();
         foreach (var item in snapshot.Transactions)
         {
+            var type = InvestmentKinds.CanonicalTransactionType(item.Type)!;
             var transaction = new InvestmentTransaction
             {
                 Id = item.Id,
                 AccountId = item.AccountId,
                 InstrumentId = item.InstrumentId,
                 Instrument = restoredInstruments[item.InstrumentId],
-                Type = InvestmentKinds.CanonicalTransactionType(item.Type)!,
+                Type = type,
                 TradeDate = item.TradeDate,
-                Units = item.Units,
-                UnitPrice = item.UnitPrice,
-                CashAmount = item.CashAmount,
-                Fees = item.Fees,
-                Taxes = item.Taxes,
-                SplitFrom = item.SplitFrom,
-                SplitTo = item.SplitTo,
-                CreatedAt = item.CreatedAt
+                Units = type == "Split" ? 0 : AsStored(item.Units),
+                UnitPrice = type is "Buy" or "Sell" ? AsStored(item.UnitPrice) : null,
+                CashAmount = type == "Split" ? null : AsStored(item.CashAmount),
+                Fees = type == "Split" ? 0 : AsStored(item.Fees),
+                Taxes = type == "Split" ? 0 : AsStored(item.Taxes),
+                SplitFrom = type == "Split" ? AsStored(item.SplitFrom) : null,
+                SplitTo = type == "Split" ? AsStored(item.SplitTo) : null,
+                CreatedAt = NormalizeUtc(item.CreatedAt)
             };
             restored.Add(transaction);
             context.InvestmentTransactions.Add(transaction);
@@ -171,6 +175,15 @@ public partial class InvestmentsController
         {
             foreach (var transaction in restored) context.Entry(transaction).State = EntityState.Detached;
             return Conflict(new { message = $"This activity can no longer be restored: {historyError}" });
+        }
+        foreach (var transaction in restored)
+        {
+            if (!(restoredAccounts[transaction.AccountId].IsArchived
+                    && await ReopensArchivedAccount(transaction.AccountId, restored: transaction))
+                && !(transaction.Instrument.IsArchived && await ReopensArchivedInstrument(transaction)))
+                continue;
+            foreach (var value in restored) context.Entry(value).State = EntityState.Detached;
+            return Conflict(new { message = "Unarchive the account and investment before restoring this activity." });
         }
         await context.SaveChangesAsync(HttpContext.RequestAborted);
         return NoContent();
@@ -255,26 +268,33 @@ public partial class InvestmentsController
     {
         await using var activityLock = await LockInvestmentActivityAsync();
         var restoringConversion = snapshot.Type.Equals("Conversion", StringComparison.OrdinalIgnoreCase);
+        var storedAmount = AsStored(snapshot.Amount);
+        var storedToAmount = AsStored(snapshot.ToAmount);
         if (!CurrencyCatalog.Contains(snapshot.Currency) ||
             !InvestmentKinds.CashFlowTypes.Contains(snapshot.Type) ||
-            (snapshot.Type.Equals("Deposit", StringComparison.OrdinalIgnoreCase) && snapshot.Amount <= 0) ||
-            (snapshot.Type.Equals("Withdrawal", StringComparison.OrdinalIgnoreCase) && snapshot.Amount >= 0) ||
+            Math.Abs(storedAmount) > FinancialConstants.MaxInvestmentAmount ||
+            (snapshot.Type.Equals("Deposit", StringComparison.OrdinalIgnoreCase) && storedAmount <= 0) ||
+            (snapshot.Type.Equals("Withdrawal", StringComparison.OrdinalIgnoreCase) && storedAmount >= 0) ||
             (restoringConversion && (
-                snapshot.Amount >= 0 ||
+                storedAmount >= 0 ||
                 snapshot.ToCurrency is null ||
                 !CurrencyCatalog.Contains(snapshot.ToCurrency) ||
                 snapshot.ToCurrency.Equals(snapshot.Currency, StringComparison.OrdinalIgnoreCase) ||
-                snapshot.ToAmount is not > 0)) ||
+                storedToAmount is not > 0 ||
+                storedToAmount.Value > FinancialConstants.MaxInvestmentAmount)) ||
             (!restoringConversion && (
                 snapshot.ToCurrency is not null ||
                 snapshot.ToAmount is not null)) ||
             snapshot.Date == default ||
-            snapshot.Date > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)) ||
-            !await context.InvestmentAccounts.AnyAsync(value => value.Id == snapshot.AccountId, HttpContext.RequestAborted))
+            snapshot.Date > DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)))
+            return BadRequest(new { message = "The cash-flow snapshot is invalid." });
+        var account = await context.InvestmentAccounts.AsNoTracking()
+            .FirstOrDefaultAsync(value => value.Id == snapshot.AccountId, HttpContext.RequestAborted);
+        if (account is null)
             return BadRequest(new { message = "The cash-flow snapshot is invalid." });
         if (await context.InvestmentCashFlows.AnyAsync(value => value.Id == snapshot.Id, HttpContext.RequestAborted))
             return NoContent();
-        context.InvestmentCashFlows.Add(new InvestmentCashFlow
+        var restored = new InvestmentCashFlow
         {
             Id = snapshot.Id,
             AccountId = snapshot.AccountId,
@@ -284,12 +304,15 @@ public partial class InvestmentsController
                 : snapshot.Type.Equals("Withdrawal", StringComparison.OrdinalIgnoreCase)
                     ? "Withdrawal"
                     : "Deposit",
-            Amount = snapshot.Amount,
+            Amount = storedAmount,
             ToCurrency = snapshot.ToCurrency?.ToUpperInvariant(),
-            ToAmount = snapshot.ToAmount,
+            ToAmount = storedToAmount,
             Date = snapshot.Date,
-            CreatedAt = snapshot.CreatedAt?.ToUniversalTime() ?? DateTime.UtcNow
-        });
+            CreatedAt = snapshot.CreatedAt.HasValue ? NormalizeUtc(snapshot.CreatedAt.Value) : DateTime.UtcNow
+        };
+        if (account.IsArchived && await ReopensArchivedAccount(account.Id, restoredFlow: restored))
+            return Conflict(new { message = "Unarchive the account before restoring this cash movement." });
+        context.InvestmentCashFlows.Add(restored);
         var validation = await historyValidationService.ValidateCashHistoryAsync(HttpContext.RequestAborted);
         if (validation is not null) return Conflict(new { message = validation });
         await context.SaveChangesAsync(HttpContext.RequestAborted);

@@ -293,15 +293,29 @@ public sealed partial class InvestmentMarketDataService(
             var reference = await MarketDataReferenceResolver.ResolveAsync(
                 context, instrument, provider, cancellationToken);
             if (reference is null) continue;
-            var fetchedAt = await context.MarketPriceBars.AsNoTracking()
+            var saved = await context.MarketPriceBars.AsNoTracking()
                 .Where(value => value.Provider == ProviderId &&
                                 value.ExternalInstrumentId == reference.ExternalId)
-                .MaxAsync(value => (DateTime?)value.FetchedAt, cancellationToken);
-            if ((fetchedAt is null || fetchedAt < cutoff)
-                && !await WasSeriesCheckedRecentlyAsync(MarketSeriesKinds.Price, reference.ExternalId, cutoff, cancellationToken))
+                .GroupBy(value => value.ExternalInstrumentId)
+                .Select(group => new
+                {
+                    FetchedAt = group.Max(value => value.FetchedAt),
+                    Earliest = group.Min(value => value.MarketDate)
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+            var coverage = await context.MarketSeriesCoverages.AsNoTracking()
+                .Where(value => value.Provider == ProviderId &&
+                                value.Kind == MarketSeriesKinds.Price &&
+                                value.SeriesKey == reference.ExternalId)
+                .Select(value => new { value.CoveredFrom, value.CheckedAt })
+                .FirstOrDefaultAsync(cancellationToken);
+            if ((saved is null || saved.FetchedAt < cutoff) && (coverage is null || coverage.CheckedAt < cutoff))
                 return true;
             series.Add((MarketSeriesKinds.Price, reference.ExternalId,
-                firstTrades.First(value => value.InstrumentId == instrument.Id).TradeDate));
+                PriceNeedFrom(
+                    firstTrades.First(value => value.InstrumentId == instrument.Id).TradeDate,
+                    saved?.Earliest,
+                    coverage?.CoveredFrom)));
         }
 
         var currencies = instruments.Select(value => value.Currency)

@@ -34,11 +34,14 @@ public sealed class InvestmentQueryService(AppDbContext context)
         if (to is not null) query = query.Where(value => value.TradeDate <= to);
 
         var total = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        if (offset > int.MaxValue || offset >= total)
+            return new PagedResult<InvestmentTransactionDto>([], total, page, pageSize);
         var rows = await query
             .OrderByDescending(value => value.TradeDate)
             .ThenByDescending(value => value.CreatedAt)
             .ThenByDescending(value => value.Id)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
         return new PagedResult<InvestmentTransactionDto>(
@@ -64,11 +67,14 @@ public sealed class InvestmentQueryService(AppDbContext context)
         if (to is not null) query = query.Where(value => value.Date <= to);
 
         var total = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        if (offset > int.MaxValue || offset >= total)
+            return new PagedResult<InvestmentCashFlowDto>([], total, page, pageSize);
         var rows = await query
             .OrderByDescending(value => value.Date)
             .ThenByDescending(value => value.CreatedAt)
             .ThenByDescending(value => value.Id)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
         return new PagedResult<InvestmentCashFlowDto>(

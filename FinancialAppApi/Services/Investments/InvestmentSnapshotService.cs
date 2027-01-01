@@ -18,7 +18,7 @@ public sealed class InvestmentSnapshotService(
     ILogger<InvestmentSnapshotService> logger)
 {
     /// <summary>Bump when a stored figure's meaning changes: every row is then rebuilt.</summary>
-    public const int SchemaVersion = 4;
+    public const int SchemaVersion = 5;
 
     /// <summary>
     /// A month is stored only once its end is this far behind: a refresh re-reads the last week of
@@ -114,17 +114,22 @@ public sealed class InvestmentSnapshotService(
         CancellationToken cancellationToken)
     {
         // Coverage is checked whenever the provider answers for any series; an incomplete month is
-        // retried only after some answer arrived since it was computed.
+        // retried only after some answer arrived since it was computed. A complete one is rebuilt
+        // when a close it could rest on arrived or changed after it was built.
         var lastAnswer = await context.MarketSeriesCoverages.AsNoTracking()
             .Where(value => value.Provider == provider.Descriptor.Id)
             .MaxAsync(value => (DateTime?)value.CheckedAt, cancellationToken);
+        var closesFetchedAt = await LoadNewerClosesByMonthAsync(stored, cancellationToken);
         var byMonth = stored.GroupBy(value => value.PeriodEnd).ToDictionary(group => group.Key, group => group.ToList());
         var usable = new List<InvestmentPeriodSnapshot>();
         foreach (var monthEnd in monthEnds)
         {
             if (!byMonth.TryGetValue(monthEnd, out var rows)) break;
             var total = rows.FirstOrDefault(value => value.Segment == InvestmentSnapshotSegments.Total && value.CarryState is not null);
+            var monthComputedAt = rows.Min(value => value.ComputedAt);
+            var hasNewerClose = closesFetchedAt.Any(month => month.PeriodEnd <= monthEnd && month.FetchedAt > monthComputedAt);
             var trusted = total is not null &&
+                          !hasNewerClose &&
                           rows.All(value => value.SchemaVersion == SchemaVersion &&
                                             value.Provider == provider.Descriptor.Id) &&
                           InvestmentCarryState.TryParse(total.CarryState) is not null &&
@@ -180,6 +185,17 @@ public sealed class InvestmentSnapshotService(
         var prices = instruments.Keys.ToDictionary(
             id => id,
             id => seriesResolver.ResolvePrices(references.GetValueOrDefault(id), priceBars));
+        // Load all splits (lightweight) so any trailing bar predating a split is scaled to the month-end unit basis.
+        var allSplits = await context.InvestmentTransactions.AsNoTracking()
+            .Where(value => value.Type == "Split" && value.SplitFrom > 0 && value.SplitTo > 0)
+            .Select(value => new { value.InstrumentId, value.TradeDate, value.SplitFrom, value.SplitTo })
+            .ToListAsync(cancellationToken);
+        var splitsByInstrument = allSplits
+            .GroupBy(value => value.InstrumentId)
+            .ToDictionary(
+                group => group.Key,
+                group => InvestmentSplitPriceAdjuster.Deduplicate(
+                    group.Select(value => (value.TradeDate, value.SplitFrom, value.SplitTo))));
         decimal? Price(Guid instrumentId, DateOnly date)
         {
             if (!prices.TryGetValue(instrumentId, out var series) || series.Count == 0) return null;
@@ -192,7 +208,10 @@ public sealed class InvestmentSnapshotService(
                 if (series[middle].Date <= date) { found = middle; low = middle + 1; }
                 else high = middle - 1;
             }
-            return found < 0 ? null : series[found].Price;
+            if (found < 0) return null;
+            var bar = series[found];
+            return InvestmentSplitPriceAdjuster.Adjust(
+                bar.Price, bar.Date, date, splitsByInstrument.GetValueOrDefault(instrumentId));
         }
         IReadOnlyList<InvestmentPeriodResult> results;
         try
@@ -234,12 +253,59 @@ public sealed class InvestmentSnapshotService(
             .ToList();
     }
 
-    /// <summary>Changes whenever any activity or cash movement is added, edited, or removed.</summary>
-    private async Task<(int, DateTime?, int, DateTime?)> SourceFingerprintAsync(CancellationToken cancellationToken)
+    /// <summary>Changes whenever any activity, cash movement, instrument, or mapping changes.</summary>
+    private async Task<(int, DateTime?, int, DateTime?, int, DateTime?, int, DateTime?)> SourceFingerprintAsync(
+        CancellationToken cancellationToken)
         => (await context.InvestmentTransactions.CountAsync(cancellationToken),
             await context.InvestmentTransactions.MaxAsync(value => (DateTime?)value.UpdatedAt, cancellationToken),
             await context.InvestmentCashFlows.CountAsync(cancellationToken),
-            await context.InvestmentCashFlows.MaxAsync(value => (DateTime?)value.UpdatedAt, cancellationToken));
+            await context.InvestmentCashFlows.MaxAsync(value => (DateTime?)value.UpdatedAt, cancellationToken),
+            await context.InvestmentInstruments.CountAsync(cancellationToken),
+            await context.InvestmentInstruments.MaxAsync(value => (DateTime?)value.UpdatedAt, cancellationToken),
+            await context.InvestmentInstrumentMarketMappings.CountAsync(cancellationToken),
+            await context.InvestmentInstrumentMarketMappings.MaxAsync(value => (DateTime?)value.UpdatedAt, cancellationToken));
+
+    /// <summary>
+    /// When the closes of each month were last fetched, for months with one fetched after the oldest
+    /// stored row was built. One row a month, and never a close from after the newest stored month:
+    /// every daily close since then is newer than the oldest row, so reading those would cost more
+    /// with each year the account is open.
+    /// </summary>
+    private async Task<List<(DateOnly PeriodEnd, DateTime FetchedAt)>> LoadNewerClosesByMonthAsync(
+        List<InvestmentPeriodSnapshot> stored,
+        CancellationToken cancellationToken)
+    {
+        if (stored.Count == 0) return [];
+        var providerId = provider.Descriptor.Id;
+        var oldestComputedAt = stored.Min(value => value.ComputedAt);
+        var newestPeriodEnd = stored.Max(value => value.PeriodEnd);
+        var instruments = await context.InvestmentInstruments.AsNoTracking()
+            .Where(value => !value.IsCustom)
+            .ToListAsync(cancellationToken);
+        if (instruments.Count == 0) return [];
+        var savedMappings = await context.InvestmentInstrumentMarketMappings.AsNoTracking()
+            .Where(value => value.ProviderId == providerId)
+            .ToListAsync(cancellationToken);
+        var externalIds = instruments
+            .Select(value => savedMappings.FirstOrDefault(mapping => mapping.InvestmentInstrumentId == value.Id)?.ExternalInstrumentId
+                             ?? provider.TryResolveLegacyReference(value.ProviderSymbol, value.ProviderMic)?.ExternalId)
+            .Where(id => id is not null)
+            .Select(id => id!)
+            .Distinct()
+            .ToArray();
+        if (externalIds.Length == 0) return [];
+        var rows = await context.MarketPriceBars.AsNoTracking()
+            .Where(value => value.Provider == providerId &&
+                            externalIds.Contains(value.ExternalInstrumentId) &&
+                            value.MarketDate <= newestPeriodEnd &&
+                            value.FetchedAt > oldestComputedAt)
+            .GroupBy(value => new { value.MarketDate.Year, value.MarketDate.Month })
+            .Select(month => new { month.Key.Year, month.Key.Month, FetchedAt = month.Max(value => value.FetchedAt) })
+            .ToListAsync(cancellationToken);
+        return rows
+            .Select(value => (InvestmentPeriodCalculator.MonthEnd(new DateOnly(value.Year, value.Month, 1)), value.FetchedAt))
+            .ToList();
+    }
 
     private async Task RemoveAsync(IReadOnlyCollection<InvestmentPeriodSnapshot> rows, CancellationToken cancellationToken)
     {

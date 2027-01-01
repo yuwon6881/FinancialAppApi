@@ -101,7 +101,7 @@ public static class InvestmentHistorySummarizer
                 month.Total.NetContributions,
                 cumulative,
                 ToPercent(MonthFactor(month.Total) - 1),
-                month.Total.IsComplete));
+                month.Total.IsComplete && month.Total.OpeningValue is not null && month.Total.ClosingValue is not null && month.Total.NetContributions is not null));
         }
 
         var segmentNames = byMonth.SelectMany(month => month.Segments.Keys)
@@ -128,6 +128,8 @@ public static class InvestmentHistorySummarizer
             .Distinct(StringComparer.Ordinal)
             .Take(MaxReasons)
             .ToList();
+        if (period.Opening is null && reasons.Count == 0)
+            reasons.Add("The previous month's closing value is unavailable.");
         var last = months[^1].PeriodEnd;
         return new InvestmentHistoryYearDto(
             year,
@@ -199,7 +201,11 @@ public static class InvestmentHistorySummarizer
         decimal? returnPercent = null;
         if (growth is { } known && atStake is { } stake)
             returnPercent = stake > 0 ? ToPercent(known / stake) : known == 0 ? 0 : null;
-        return new PeriodFigures(opening, closing, contributions, growth, returnPercent, rows.All(value => value.IsComplete));
+        var isComplete = rows.All(value => value.IsComplete)
+                         && opening is not null
+                         && closing is not null
+                         && contributions is not null;
+        return new PeriodFigures(opening, closing, contributions, growth, returnPercent, isComplete);
     }
 
     /// <summary>One plus the month's Modified Dietz return, or null when it cannot be known.</summary>

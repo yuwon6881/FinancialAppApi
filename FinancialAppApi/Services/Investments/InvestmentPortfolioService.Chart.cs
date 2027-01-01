@@ -17,7 +17,8 @@ public partial class InvestmentPortfolioService
         IReadOnlyDictionary<Guid, MarketInstrumentReference> references,
         IReadOnlyList<MarketPriceBar> priceBars,
         Func<string, ResolvedMarketFx?> todayFx,
-        IReadOnlyList<InvestmentPeriodSnapshot> settled)
+        IReadOnlyList<InvestmentPeriodSnapshot> settled,
+        IReadOnlyDictionary<Guid, IReadOnlyList<InvestmentSplitPriceAdjuster.SplitEvent>> splitsByInstrument)
     {
         if (transactions.Count == 0 && cashFlows.Count == 0) return [];
         var today = financialClock.Today;
@@ -36,10 +37,11 @@ public partial class InvestmentPortfolioService
         {
             foreach (var month in settled)
             {
-                // A month the cache could not value in full (a holding it no longer knows) still
-                // carries a partial sum; drawing it would show an understated figure as known.
+                // CombineMonth guarantees ClosingValue is null whenever any native row was incomplete
+                // or any currency with non-zero closing value lacked today's rate, while preserving
+                // a known ClosingValue when an unrated zero-balance currency only affected other fields.
                 if (month.PeriodEnd >= from)
-                    points.Add(new InvestmentChartPointDto(month.PeriodEnd, month.IsComplete ? month.ClosingValue : null, null));
+                    points.Add(new InvestmentChartPointDto(month.PeriodEnd, month.ClosingValue, null));
             }
             opening = new ChartOpening(settled[^1].PeriodEnd, resume);
         }
@@ -109,14 +111,16 @@ public partial class InvestmentPortfolioService
                     continue;
                 }
                 if (position.Units == 0) continue;
-                var price = PriceOn(pricesByInstrument[instrument.Id], date);
+                var bar = PriceBarOn(pricesByInstrument[instrument.Id], date);
                 var fx = todayFx(instrument.Currency);
-                if (price is null || fx is null)
+                if (bar is null || fx is null)
                 {
                     complete = false;
                     continue;
                 }
-                market += price.Value * position.Units * fx.Rate;
+                var price = InvestmentSplitPriceAdjuster.Adjust(
+                    bar.Price, bar.Date, date, splitsByInstrument.GetValueOrDefault(instrument.Id));
+                market += price * position.Units * fx.Rate;
             }
             foreach (var balance in cashNative)
             {
@@ -136,6 +140,9 @@ public partial class InvestmentPortfolioService
 
     /// <summary>The latest close on or before <paramref name="date"/>, from a date-ordered series.</summary>
     internal static decimal? PriceOn(IReadOnlyList<ResolvedMarketPrice> series, DateOnly date)
+        => PriceBarOn(series, date)?.Price;
+
+    private static ResolvedMarketPrice? PriceBarOn(IReadOnlyList<ResolvedMarketPrice> series, DateOnly date)
     {
         int low = 0, high = series.Count - 1, found = -1;
         while (low <= high)
@@ -144,7 +151,7 @@ public partial class InvestmentPortfolioService
             if (series[middle].Date <= date) { found = middle; low = middle + 1; }
             else high = middle - 1;
         }
-        return found < 0 ? null : series[found].Price;
+        return found < 0 ? null : series[found];
     }
 
     private static IReadOnlyList<InvestmentChartPointDto> WithNetDeposits(
