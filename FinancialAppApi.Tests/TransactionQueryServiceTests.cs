@@ -330,6 +330,89 @@ public class TransactionQueryServiceTests
     }
 
     [Fact]
+    public async Task WriteTransactionsCsvAsync_IncludesSourceAndDestinationAccountsForTransfersAndCardPayments()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.LedgerAccounts.AddRange(
+            new LedgerAccount { Id = "acc-bank", UserId = TestHelpers.DefaultUserId, Name = "Main Bank", Bucket = "Essentials", Kind = LedgerAccountKind.Bank },
+            new LedgerAccount { Id = "acc-card", UserId = TestHelpers.DefaultUserId, Name = "Visa Card", Bucket = "Essentials", Kind = LedgerAccountKind.CreditCard },
+            new LedgerAccount { Id = "acc-old", UserId = TestHelpers.DefaultUserId, Name = "Old Savings", Bucket = "Growth", Kind = LedgerAccountKind.Bank, IsArchived = true });
+
+        var cardPayment = NewTransaction("pay-card", "Pay Visa", "Transfer", "AccountMove", 320m, date: new DateOnly(2026, 7, 10));
+        cardPayment.AccountId = "acc-bank";
+        cardPayment.CounterAccountId = "acc-card";
+
+        var crossBucket = NewTransaction("move-growth", "Save", "Transfer", "Transfer:Essentials->Growth", 500m, date: new DateOnly(2026, 7, 9));
+        crossBucket.AccountId = "acc-bank";
+        crossBucket.CounterAccountId = "acc-old";
+
+        var purchase = NewTransaction("buy-coffee", "Coffee", "Food", "Essentials", -12m, date: new DateOnly(2026, 7, 8));
+        purchase.AccountId = "acc-card";
+
+        context.Transactions.AddRange(cardPayment, crossBucket, purchase);
+        await context.SaveChangesAsync();
+
+        await using var destination = new MemoryStream();
+        await new TransactionQueryService(context).WriteTransactionsCsvAsync(destination);
+        destination.Position = 0;
+        using var reader = new StreamReader(destination);
+        var lines = (await reader.ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+        Assert.Equal("2026-07-10,Pay Visa,Transfer,Between accounts,,,320.00,Main Bank -> Visa Card", lines[1]);
+        Assert.Equal("2026-07-09,Save,Transfer,Essentials -> Growth,,,500.00,Main Bank -> Old Savings", lines[2]);
+        Assert.Equal("2026-07-08,Coffee,Food,Essentials,12.00,,,Visa Card", lines[3]);
+    }
+
+    [Fact]
+    public async Task WriteTransactionsCsvAsync_MatchesReportTransferSemanticsAndFiltersReloadAndAccountLegs()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting
+        {
+            TargetStabilityFund = 1000m,
+            StabilityAlloc = 0.15m,
+            CycleDay = 1,
+            SelectedMonth = "Jul",
+            SelectedYear = 2026,
+        });
+        context.LedgerAccounts.AddRange(
+            new LedgerAccount { Id = "acc-stab", UserId = TestHelpers.DefaultUserId, Name = "Reserve", Bucket = "Stability", Kind = LedgerAccountKind.Bank },
+            new LedgerAccount { Id = "acc-ess", UserId = TestHelpers.DefaultUserId, Name = "Everyday", Bucket = "Essentials", Kind = LedgerAccountKind.Bank });
+
+        var salary = NewTransaction("inc", "Salary", "Salary", "IncomeSplit:50,25,15,10", 4000m, date: new DateOnly(2026, 7, 1));
+        var legacyTransfer = NewTransaction("legacy-tx", "Manual move", "transfer", "Essentials", -50m, date: new DateOnly(2026, 7, 2));
+        legacyTransfer.AccountId = "acc-ess";
+        var drawdown = NewTransaction("draw", "Car repair", "Emergency", "Stability", -300m, date: new DateOnly(2026, 7, 3));
+        drawdown.AccountId = "acc-stab";
+        drawdown.StabilityReloadIntent = StabilityReloadIntent.Required;
+        var discarded = NewTransaction("skip", "Skipped bill", "Bills", "Discarded", 0m, date: new DateOnly(2026, 7, 4));
+        var spacedFormula = NewTransaction("formula", " =SUM(A1)", "Food", "Essentials", -5m, date: new DateOnly(2026, 7, 5));
+        spacedFormula.AccountId = "acc-ess";
+
+        context.Transactions.AddRange(salary, legacyTransfer, drawdown, discarded, spacedFormula);
+        await context.SaveChangesAsync();
+
+        var service = new TransactionQueryService(context);
+        await using var allStream = new MemoryStream();
+        await service.WriteTransactionsCsvAsync(allStream, sort: "date-asc");
+        allStream.Position = 0;
+        var allCsv = await new StreamReader(allStream).ReadToEndAsync();
+        Assert.DoesNotContain("\r\n", allCsv);
+        Assert.DoesNotContain("Skipped bill", allCsv);
+        Assert.Contains("2026-07-01,Salary,Salary,Income,,4000.00,,", allCsv);
+        Assert.Contains("2026-07-02,Manual move,transfer,Essentials,,,50.00,Everyday", allCsv);
+        Assert.Contains("2026-07-05,' =SUM(A1),Food,Essentials,5.00,,,Everyday", allCsv);
+
+        await using var filteredStream = new MemoryStream();
+        await service.WriteTransactionsCsvAsync(filteredStream, reloadFilter: "needs-put-back", accountId: "acc-stab");
+        filteredStream.Position = 0;
+        var filteredLines = (await new StreamReader(filteredStream).ReadToEndAsync())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, filteredLines.Length);
+        Assert.Contains("Car repair", filteredLines[1]);
+    }
+
+    [Fact]
     public async Task GetAutocompleteSuggestionsAsync_MatchesTheSharedSourceContract()
     {
         await using var context = TestHelpers.NewInMemoryContext();

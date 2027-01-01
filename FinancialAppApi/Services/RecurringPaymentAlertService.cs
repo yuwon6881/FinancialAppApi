@@ -8,6 +8,10 @@ public class RecurringPaymentAlertService
 {
     private static readonly string[] Months = FinancialConstants.MonthAbbreviations;
 
+    // How long a skipped bill stays on the review list to be undone from there. Plan keeps offering it
+    // on the bill itself after that.
+    private const int SkippedBillDays = 30;
+
     private readonly AppDbContext _context;
     private readonly FinancialClock _financialClock;
     private readonly RecurringOccurrenceLedgerService _occurrenceLedger;
@@ -48,14 +52,16 @@ public class RecurringPaymentAlertService
         CancellationToken cancellationToken = default) =>
         (await GetDashboardAlertsAsync(cycleDay, activeRecurringPayments, DateOnly.MinValue, cancellationToken)).Alerts;
 
-    internal async Task<(List<object> Alerts, decimal Essentials, decimal Growth, decimal Rewards)> GetDashboardAlertsAsync(
+    internal async Task<(List<object> Alerts, List<object> Skipped, decimal Essentials, decimal Growth, decimal Rewards)> GetDashboardAlertsAsync(
         int cycleDay,
         List<RecurringPayment> activeRecurring,
         DateOnly cycleStart,
         CancellationToken cancellationToken)
     {
         var occurrences = await _occurrenceLedger.GetPendingDueAsync(activeRecurring, cancellationToken);
-        if (occurrences.Count == 0) return ([], 0m, 0m, 0m);
+        var recentlySkipped = await _occurrenceLedger.GetRecentlySkippedAsync(
+            activeRecurring, _financialClock.Today.AddDays(-SkippedBillDays), cancellationToken);
+        if (occurrences.Count == 0 && recentlySkipped.Count == 0) return ([], [], 0m, 0m, 0m);
 
         var partiallyPaid = occurrences.Where(o => o.Status == RecurringOccurrenceStatus.PartiallyPaid).ToList();
         var transactionsByOcc = new Dictionary<(string PaymentId, DateOnly Date), List<Transaction>>();
@@ -83,6 +89,9 @@ public class RecurringPaymentAlertService
             payment => Math.Abs(payment.Amount),
             StringComparer.Ordinal);
 
+        decimal ScheduledFor(RecurringPaymentOccurrence occurrence) =>
+            Math.Abs(occurrence.ScheduledAmount ?? parentAmounts.GetValueOrDefault(occurrence.RecurringPaymentId));
+
         decimal essentials = 0m, growth = 0m, rewards = 0m;
         var alerts = occurrences.Select(occurrence =>
         {
@@ -90,7 +99,7 @@ public class RecurringPaymentAlertService
             // The shared helper, not a local copy: the discarded-marker rule and the compare-by-
             // magnitude rule have to be the same ones settlement and the shortfall surfaces apply.
             var paidSoFar = RecurringOccurrenceAmounts.PaidSoFar(txs);
-            var scheduled = Math.Abs(occurrence.ScheduledAmount ?? parentAmounts.GetValueOrDefault(occurrence.RecurringPaymentId));
+            var scheduled = ScheduledFor(occurrence);
             var remaining = RecurringOccurrenceAmounts.Remaining(scheduled, paidSoFar);
 
             // Current occurrences already contribute through the dashboard cycle snapshot.
@@ -102,10 +111,7 @@ public class RecurringPaymentAlertService
                 if (string.Equals(occurrence.LedgerCategory, "Rewards", StringComparison.OrdinalIgnoreCase)) rewards += owed;
             }
 
-            var (month, year) = CategoryAttributionService.GetCycleMonthAndYearForDate(
-                occurrence.OccurrenceDate.ToDateTime(TimeOnly.MinValue), cycleDay);
-            var monthIndex = Array.IndexOf(Months, month) + 1;
-            var (_, _, cycleLabel) = CategoryAttributionService.GetCycleRange(year, monthIndex, cycleDay);
+            var (year, monthIndex, cycleLabel) = CycleOf(occurrence, cycleDay);
             return (object)new
             {
                 id = occurrence.Id,
@@ -131,7 +137,42 @@ public class RecurringPaymentAlertService
                 cycleLabel
             };
         }).ToList();
-        return (alerts, essentials, growth, rewards);
+
+        // The same shape as an alert, so undoing a skip can put the bill straight back on the list.
+        var skipped = recentlySkipped.Select(item =>
+        {
+            var occurrence = item.Occurrence;
+            var scheduled = ObfuscationHelper.Obfuscate(ScheduledFor(occurrence));
+            var (year, monthIndex, cycleLabel) = CycleOf(occurrence, cycleDay);
+            return (object)new
+            {
+                id = occurrence.Id,
+                recurringPaymentId = occurrence.RecurringPaymentId,
+                name = occurrence.Name,
+                amount = scheduled,
+                scheduledAmount = scheduled,
+                paidAmount = ObfuscationHelper.Obfuscate(0m),
+                remainingAmount = scheduled,
+                status = occurrence.Status,
+                paymentMode = occurrence.PaymentMode,
+                category = occurrence.Category ?? string.Empty,
+                ledgerCategory = occurrence.LedgerCategory ?? string.Empty,
+                accountId = occurrence.AccountId,
+                billingDate = occurrence.OccurrenceDate.ToString("yyyy-MM-dd"),
+                year,
+                month = monthIndex,
+                cycleLabel,
+                transactionId = item.Marker.Id
+            };
+        }).ToList();
+        return (alerts, skipped, essentials, growth, rewards);
     }
 
+    private static (int Year, int MonthIndex, string Label) CycleOf(RecurringPaymentOccurrence occurrence, int cycleDay)
+    {
+        var (month, year) = CategoryAttributionService.GetCycleMonthAndYearForDate(
+            occurrence.OccurrenceDate.ToDateTime(TimeOnly.MinValue), cycleDay);
+        var monthIndex = Array.IndexOf(Months, month) + 1;
+        return (year, monthIndex, CategoryAttributionService.GetCycleRange(year, monthIndex, cycleDay).label);
+    }
 }

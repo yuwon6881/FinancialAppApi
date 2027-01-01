@@ -329,6 +329,39 @@ public partial class TransactionQueryService
         return suggestions;
     }
 
+    internal sealed record TransactionCsvExportRow(
+        DateTime Date,
+        string Description,
+        string Category,
+        string LedgerCategory,
+        decimal Amount,
+        string? AccountName,
+        string? CounterAccountName);
+
+    internal IQueryable<TransactionCsvExportRow> ProjectCsvExportRows(
+        IQueryable<Transaction> query,
+        string? sort,
+        bool isNpgsql) =>
+        ApplySort(query, sort, isNpgsql)
+            .Select(t => new TransactionCsvExportRow(
+                t.Date,
+                t.Description,
+                t.Category,
+                t.LedgerCategory,
+                t.Amount,
+                t.AccountId == null
+                    ? null
+                    : _context.LedgerAccounts
+                        .Where(account => account.Id == t.AccountId)
+                        .Select(account => account.Name)
+                        .FirstOrDefault(),
+                t.CounterAccountId == null
+                    ? null
+                    : _context.LedgerAccounts
+                        .Where(account => account.Id == t.CounterAccountId)
+                        .Select(account => account.Name)
+                        .FirstOrDefault()));
+
     public async Task WriteTransactionsCsvAsync(
         Stream destination,
         string? search = null,
@@ -349,9 +382,10 @@ public partial class TransactionQueryService
         string? accountId = null,
         CancellationToken cancellationToken = default)
     {
+        var isNpgsql = _context.Database.IsNpgsql();
         var query = ApplyAllFilters(
             _context.Transactions.AsNoTracking(),
-            _context.Database.IsNpgsql(),
+            isNpgsql,
             search,
             searchMode,
             ledgerCategory,
@@ -369,25 +403,18 @@ public partial class TransactionQueryService
             accountId,
             _context.LedgerAccounts.AsNoTracking());
         query = await ApplyDerivedReloadStatusFilterAsync(query, reloadFilter, cancellationToken);
-        var rows = ApplySort(query, sort, _context.Database.IsNpgsql())
-            .Select(t => new
-            {
-                t.Date,
-                t.Description,
-                t.Category,
-                t.LedgerCategory,
-                t.Amount,
-                AccountName = _context.LedgerAccounts
-                    .Where(account => account.Id == t.AccountId)
-                    .Select(account => account.Name)
-                    .FirstOrDefault()
-            });
+        var rows = ProjectCsvExportRows(query, sort, isNpgsql);
 
         await using var writer = new StreamWriter(
             destination,
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: true),
             bufferSize: 16 * 1024,
-            leaveOpen: true);
+            leaveOpen: true)
+        {
+            // Keep LF line endings across platforms so Windows dev/tests match Linux Cloud Run
+            // and the client-side CSV export byte-for-byte.
+            NewLine = "\n"
+        };
         await writer.WriteLineAsync(
             "Date,Description,Category,Ledger Allocation,Debit (Outflow),Credit (Inflow),Internal Movement,Account");
 
@@ -395,8 +422,7 @@ public partial class TransactionQueryService
                            .AsAsyncEnumerable()
                            .WithCancellation(cancellationToken))
         {
-            var isTransfer = t.LedgerCategory.StartsWith("Transfer:", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(t.LedgerCategory, "AccountMove", StringComparison.OrdinalIgnoreCase);
+            var isTransfer = TransactionReportSemantics.IsTransfer(t.Category, t.LedgerCategory);
             var isOutflow = t.Amount < 0;
             var debit = !isTransfer && isOutflow ? FormatAmount(Math.Abs(t.Amount)) : "";
             var credit = !isTransfer && !isOutflow ? FormatAmount(t.Amount) : "";
@@ -411,7 +437,7 @@ public partial class TransactionQueryService
                 EscapeCsvField(debit),
                 EscapeCsvField(credit),
                 EscapeCsvField(movement),
-                EscapeCsvTextField(t.AccountName ?? string.Empty)
+                EscapeCsvTextField(FormatCsvAccount(t.AccountName, t.CounterAccountName))
             }));
         }
         await writer.FlushAsync(cancellationToken);

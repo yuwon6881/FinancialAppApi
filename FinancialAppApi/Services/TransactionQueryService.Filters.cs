@@ -317,11 +317,22 @@ public partial class TransactionQueryService
 
     private static string EscapeCsvTextField(string value)
     {
-        if (!string.IsNullOrEmpty(value) && "=+-@\t\r".Contains(value[0]))
+        if (!string.IsNullOrEmpty(value))
         {
-            value = $"'{value}";
+            var trimmed = value.TrimStart(' ');
+            if ("=+-@\t\r".Contains(value[0]) || (trimmed.Length > 0 && "=+-@".Contains(trimmed[0])))
+            {
+                value = $"'{value}";
+            }
         }
         return EscapeCsvField(value);
+    }
+
+    private static string FormatCsvAccount(string? accountName, string? counterAccountName)
+    {
+        if (!string.IsNullOrEmpty(accountName) && !string.IsNullOrEmpty(counterAccountName))
+            return $"{accountName} -> {counterAccountName}";
+        return accountName ?? counterAccountName ?? string.Empty;
     }
 
     private static string FormatAmount(decimal amount)

@@ -139,6 +139,10 @@ public partial class FinancialService
             .Where(t => t.RecurringPaymentId != null && t.RecurringOccurrenceDate != null && !string.Equals(t.LedgerCategory, "Discarded", StringComparison.OrdinalIgnoreCase))
             .GroupBy(t => (PaymentId: t.RecurringPaymentId!, Date: t.RecurringOccurrenceDate!.Value))
             .ToDictionary(g => g.Key, g => g.Sum(t => Math.Abs(t.Amount))) ?? new();
+        var skipMarkers = (transactions ?? [])
+            .Where(t => t.RecurringPaymentId != null && t.RecurringOccurrenceDate != null && RecurringOccurrenceAmounts.IsDiscardedMarker(t))
+            .GroupBy(t => (PaymentId: t.RecurringPaymentId!, Date: t.RecurringOccurrenceDate!.Value))
+            .ToDictionary(g => g.Key, g => g.MaxBy(t => t.PostedAt)!.Id);
 
         return occurrences.Select(occurrence =>
         {
@@ -169,7 +173,11 @@ public partial class FinancialService
                 scheduledAmount: scheduled.HasValue ? ObfuscationHelper.Obfuscate(scheduled.Value) : null,
                 paidAmount: ObfuscationHelper.Obfuscate(paid),
                 remainingAmount: remaining.HasValue ? ObfuscationHelper.Obfuscate(remaining.Value) : null,
-                reconstructed: occurrence.Reconstructed);
+                reconstructed: occurrence.Reconstructed,
+                // Deleting this row is how the app undoes the skip, from any cycle it is looking at.
+                skipTransactionId: occurrence.Status == RecurringOccurrenceStatus.Discarded
+                    ? skipMarkers.GetValueOrDefault((occurrence.RecurringPaymentId, occurrence.OccurrenceDate))
+                    : null);
         }).ToList();
     }
 
@@ -286,7 +294,15 @@ public partial class FinancialService
         {
             cycleKey = point.CycleKey,
             month = point.Month,
-            balance = ObfuscationHelper.Obfuscate(point.Balance)
+            // Growth alone, for an app version from before every bucket was sent.
+            balance = ObfuscationHelper.Obfuscate(point.Growth),
+            balances = new Dictionary<string, string>
+            {
+                ["Essentials"] = ObfuscationHelper.Obfuscate(point.Essentials),
+                ["Growth"] = ObfuscationHelper.Obfuscate(point.Growth),
+                ["Stability"] = ObfuscationHelper.Obfuscate(point.Stability),
+                ["Rewards"] = ObfuscationHelper.Obfuscate(point.Rewards)
+            }
         }).ToList();
 
     private static List<object> ObfuscateBreakdown(IEnumerable<ReportBreakdownItem> breakdown) =>

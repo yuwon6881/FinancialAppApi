@@ -55,9 +55,10 @@ public partial class FinancialService
         string? scheduledAmount = null,
         string? paidAmount = null,
         string? remainingAmount = null,
-        bool reconstructed = false);
+        bool reconstructed = false,
+        string? skipTransactionId = null);
 
-    private sealed record ReportTrendPoint(string CycleKey, string Month, decimal Balance);
+    private sealed record ReportTrendPoint(string CycleKey, string Month, decimal Essentials, decimal Growth, decimal Stability, decimal Rewards);
     private sealed record ReportCategoryTotal(string Category, decimal Total);
 
     private readonly AppDbContext _context;
@@ -288,9 +289,9 @@ public partial class FinancialService
         var selectedRemStability = selectedBudgetStability + selectedNetStability;
         var selectedRemRewards = selectedBudgetRewards + selectedNetRewards;
 
-        var growthTrends = summaryOnly
-            ? new GrowthTrends([], [], [], [])
-            : await BuildGrowthTrendsAsync(activeYear, activeMonthIndex, cycleDay, cancellationToken);
+        var bucketTrends = summaryOnly
+            ? new BucketTrends([], [], [], [])
+            : await BuildBucketTrendsAsync(activeYear, activeMonthIndex, cycleDay, cancellationToken);
 
         var selectedCycleIncome = activeCycleTxs
             .Where(TransactionReportSemantics.IsReportableIncome)
@@ -381,8 +382,8 @@ public partial class FinancialService
             activeRange.start,
             activeRange.end);
 
-        var (pendingNotifications, earlierEssentials, earlierGrowth, earlierRewards) = summaryOnly
-            ? (new List<object>(), 0m, 0m, 0m)
+        var (pendingNotifications, skippedBills, earlierEssentials, earlierGrowth, earlierRewards) = summaryOnly
+            ? (new List<object>(), new List<object>(), 0m, 0m, 0m)
             : await _recurringPaymentAlertService.GetDashboardAlertsAsync(
                 cycleDay, allRecurring, DateOnly.FromDateTime(activeRange.start), cancellationToken);
 
@@ -418,25 +419,9 @@ public partial class FinancialService
         var cycleSummaryInsights = ReportResponseMapper.ObfuscateSummaryInsights(
             ReportMetricsCalculator.BuildSummaryInsights(activeCycleTxs, activeRangeStartDate, activeRangeEndExclusive, _financialClock.Today));
 
-        var recurringAccountShortfalls = new List<object>();
-        if (!summaryOnly)
-        {
-            var today = _financialClock.Today;
-            var upcomingEnd = today.AddDays(31);
-            // The warning follows today's due dates even when the dashboard is viewing an older
-            // cycle. Use the same tagged payments for occurrence backfill and the remaining amount.
-            var upcomingTransactions = await _recurringOccurrenceLedger.LoadTaggedTransactionsAsync(
-                today, upcomingEnd, cancellationToken);
-            var upcomingOccurrences = await _recurringOccurrenceLedger.GetRangeAsync(
-                allRecurring, today, upcomingEnd, upcomingTransactions, cancellationToken);
-            recurringAccountShortfalls = RecurringAccountShortfallEvaluator.EvaluateShortfalls(
-                upcomingOccurrences,
-                allRecurring,
-                snapshot.LedgerAccounts,
-                snapshot.LedgerAccountBalances.Current,
-                today,
-                upcomingTransactions);
-        }
+        var recurringAccountShortfalls = summaryOnly
+            ? []
+            : await BuildAccountShortfallsAsync(snapshot, cancellationToken);
 
         var result = new
         {
@@ -473,11 +458,12 @@ public partial class FinancialService
                     : null
             },
             activeRecurringPayments = selectedMonthRecurring,
-            trendPoints = ObfuscateTrendPoints(growthTrends.Year),
-            last3TrendPoints = ObfuscateTrendPoints(growthTrends.Last3),
-            last6TrendPoints = ObfuscateTrendPoints(growthTrends.Last6),
-            allTimeTrendPoints = ObfuscateTrendPoints(growthTrends.AllTime),
+            trendPoints = ObfuscateTrendPoints(bucketTrends.Year),
+            last3TrendPoints = ObfuscateTrendPoints(bucketTrends.Last3),
+            last6TrendPoints = ObfuscateTrendPoints(bucketTrends.Last6),
+            allTimeTrendPoints = ObfuscateTrendPoints(bucketTrends.AllTime),
             pendingNotifications,
+            skippedBills,
             monthlyCategoryBreakdown = ObfuscateBreakdown(monthlyCategoryBreakdown),
             todayPlanInsights,
             stabilityRecovery,

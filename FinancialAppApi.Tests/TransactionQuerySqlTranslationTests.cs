@@ -182,4 +182,35 @@ public class TransactionQuerySqlTranslationTests
 
         Assert.Contains("WHERE", sql, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void CsvExportProjectionTranslatesWithBothAccountLookupsAndCollatedSort()
+    {
+        using var context = NewNpgsqlContext();
+        var service = new TransactionQueryService(context);
+        var filtered = TransactionQueryService.ApplyAllFilters(
+            context.Transactions.AsNoTracking(),
+            useIlike: true,
+            search: "coffee",
+            searchMode: "terms",
+            ledgerCategory: "Essentials,Stability",
+            category: "Food",
+            txType: "outflow,transfer",
+            startDate: "2026-01-01",
+            endDate: "2026-12-31",
+            minAmount: 5m,
+            maxAmount: 500m,
+            recurringOnly: false,
+            wishlistOnly: false,
+            recurringFilter: "all",
+            wishlistFilter: "exclude",
+            reloadFilter: "all",
+            accountId: "acct-a,acct-b");
+
+        var sql = service.ProjectCsvExportRows(filtered, "date-desc", isNpgsql: true).ToQueryString();
+
+        Assert.Contains("LedgerAccounts", sql, StringComparison.Ordinal);
+        Assert.Contains("CounterAccountId", sql, StringComparison.Ordinal);
+        Assert.Contains("COLLATE \"C\"", sql, StringComparison.Ordinal);
+    }
 }

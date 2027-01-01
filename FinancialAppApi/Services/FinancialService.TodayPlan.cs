@@ -6,6 +6,35 @@ namespace FinancialAppApi.Services;
 
 public partial class FinancialService
 {
+    private const int ShortfallLookaheadDays = 7;
+
+    // The warning follows today's due dates even when the dashboard is viewing an older cycle. It
+    // stops at the end of today's own cycle, because the next one's bills are paid from income that
+    // has still to arrive, unless one of those is due within the week.
+    private async Task<List<object>> BuildAccountShortfallsAsync(
+        FinancialBootstrapSnapshot snapshot,
+        CancellationToken cancellationToken)
+    {
+        var today = _financialClock.Today;
+        var cycleDay = snapshot.Cycle.CycleDay;
+        var (year, monthIndex) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(today, cycleDay);
+        var cycleEnd = DateOnly.FromDateTime(CategoryAttributionService.GetCycleRange(year, monthIndex, cycleDay).end);
+        var lookahead = today.AddDays(ShortfallLookaheadDays);
+        var end = cycleEnd > lookahead ? cycleEnd : lookahead;
+
+        // Use the same tagged payments for occurrence backfill and the remaining amount.
+        var transactions = await _recurringOccurrenceLedger.LoadTaggedTransactionsAsync(today, end, cancellationToken);
+        var occurrences = await _recurringOccurrenceLedger.GetRangeAsync(
+            snapshot.ActiveRecurringPayments, today, end, transactions, cancellationToken);
+        return RecurringAccountShortfallEvaluator.EvaluateShortfalls(
+            occurrences,
+            snapshot.ActiveRecurringPayments,
+            snapshot.LedgerAccounts,
+            snapshot.LedgerAccountBalances.Current,
+            today,
+            transactions);
+    }
+
     private sealed record PendingRecurringItem(
         string RecurringPaymentId,
         string Category,

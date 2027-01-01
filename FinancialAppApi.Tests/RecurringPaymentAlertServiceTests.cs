@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FinancialAppApi.Database;
 using FinancialAppApi.Models;
 using FinancialAppApi.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -179,6 +180,84 @@ public class RecurringPaymentAlertServiceTests
             .GetSubscriptionAlertsAsync();
 
         Assert.Single(alerts);
+    }
+
+    [Fact]
+    public async Task GetDashboardAlertsAsync_ListsRecentlySkippedBillsWithTheMarkerThatUndoesThem()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var payment = MonthlyHousehold();
+        context.RecurringPayments.Add(payment);
+        // Due long before it was skipped: what makes a skip recent is when it was made.
+        AddSkipped(context, payment, new DateOnly(2026, 7, 28), skippedOn: new DateTime(2026, 9, 20));
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context, new DateTimeOffset(2026, 9, 28, 12, 0, 0, TimeSpan.Zero))
+            .GetDashboardAlertsAsync(28, [payment], DateOnly.MinValue, default);
+
+        var skipped = JsonSerializer.SerializeToElement(Assert.Single(result.Skipped));
+        Assert.Equal("household", skipped.GetProperty("recurringPaymentId").GetString());
+        Assert.Equal("2026-07-28", skipped.GetProperty("billingDate").GetString());
+        Assert.Equal("skip-household-20260728", skipped.GetProperty("transactionId").GetString());
+        Assert.Equal(RecurringOccurrenceStatus.Discarded, skipped.GetProperty("status").GetString());
+        // What the bill asks for again once the skip is undone, not the zero its marker carries.
+        Assert.Equal(870m, ObfuscationHelper.Deobfuscate(skipped.GetProperty("amount").GetString()!));
+        Assert.DoesNotContain(result.Alerts, alert =>
+            JsonSerializer.SerializeToElement(alert).GetProperty("billingDate").GetString() == "2026-07-28");
+    }
+
+    [Fact]
+    public async Task GetDashboardAlertsAsync_ListsASkippedBillWhenNothingElseIsWaiting()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var payment = MonthlyHousehold();
+        context.RecurringPayments.Add(payment);
+        AddSkipped(context, payment, new DateOnly(2026, 7, 28), skippedOn: new DateTime(2026, 7, 28));
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context, new DateTimeOffset(2026, 7, 29, 12, 0, 0, TimeSpan.Zero))
+            .GetDashboardAlertsAsync(28, [payment], DateOnly.MinValue, default);
+
+        Assert.Empty(result.Alerts);
+        Assert.Single(result.Skipped);
+    }
+
+    [Theory]
+    [InlineData(27, true)]
+    [InlineData(26, false)]
+    public async Task GetDashboardAlertsAsync_ForgetsASkipAfterThirtyDays(int skippedOnAugust, bool listed)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        var payment = MonthlyHousehold();
+        context.RecurringPayments.Add(payment);
+        AddSkipped(context, payment, new DateOnly(2026, 7, 28), new DateTime(2026, 8, skippedOnAugust));
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context, new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero))
+            .GetDashboardAlertsAsync(28, [payment], DateOnly.MinValue, default);
+
+        Assert.Equal(listed ? 1 : 0, result.Skipped.Count);
+    }
+
+    private static void AddSkipped(
+        Database.AppDbContext context, RecurringPayment payment, DateOnly date, DateTime skippedOn)
+    {
+        var marker = new Transaction
+        {
+            Id = $"skip-{payment.Id}-{date:yyyyMMdd}",
+            Date = skippedOn,
+            Description = payment.Name,
+            Amount = 0m,
+            Category = payment.Category,
+            LedgerCategory = RecurringOccurrenceAmounts.DiscardedLedgerCategory,
+            RecurringPaymentId = payment.Id,
+            RecurringOccurrenceDate = date
+        };
+        context.Transactions.Add(marker);
+        var occurrence = PaidOccurrence(payment, date, marker);
+        occurrence.Status = RecurringOccurrenceStatus.Discarded;
+        occurrence.PaidDate = null;
+        context.RecurringPaymentOccurrences.Add(occurrence);
     }
 
     // Settling a bill writes the occurrence row in the same save as the transaction

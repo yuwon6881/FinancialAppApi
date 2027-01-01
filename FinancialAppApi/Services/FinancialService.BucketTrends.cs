@@ -9,16 +9,16 @@ public partial class FinancialService
     // so it stays a couple of dozen points however long the history is.
     internal const int AllTimeMonthlyCycleLimit = 24;
 
-    private sealed record GrowthTrends(
+    private sealed record BucketTrends(
         List<ReportTrendPoint> Year,
         List<ReportTrendPoint> Last3,
         List<ReportTrendPoint> Last6,
         List<ReportTrendPoint> AllTime);
 
-    private sealed record TrendRow(int Year, int MonthIndex, decimal GrowthBalance);
+    private sealed record TrendRow(int Year, int MonthIndex, decimal Essentials, decimal Growth, decimal Stability, decimal Rewards);
 
     /// <summary>
-    /// The Growth balance series behind the Insights trend, read only from <c>CycleBalance</c>
+    /// The bucket balance series behind the Insights trend, read only from <c>CycleBalance</c>
     /// snapshots (one narrow row per cycle, never a transaction replay).
     /// </summary>
     /// <remarks>
@@ -28,13 +28,13 @@ public partial class FinancialService
     /// the start of the line wander. Before any activity there is no history to show, so it is left
     /// out rather than drawn as a run of zeros. No series reaches past today's cycle.
     /// </remarks>
-    private async Task<GrowthTrends> BuildGrowthTrendsAsync(
+    private async Task<BucketTrends> BuildBucketTrendsAsync(
         int activeYear,
         int activeMonthIndex,
         int cycleDay,
         CancellationToken cancellationToken)
     {
-        var empty = new GrowthTrends([], [], [], []);
+        var empty = new BucketTrends([], [], [], []);
         var firstDate = await _context.Transactions
             .AsNoTracking()
             .OrderBy(transaction => transaction.Date)
@@ -82,7 +82,13 @@ public partial class FinancialService
             return await query
                 .OrderBy(balance => balance.Year)
                 .ThenBy(balance => balance.MonthIndex)
-                .Select(balance => new TrendRow(balance.Year, balance.MonthIndex, balance.GrowthBalance))
+                .Select(balance => new TrendRow(
+                    balance.Year,
+                    balance.MonthIndex,
+                    balance.EssentialsBalance,
+                    balance.GrowthBalance,
+                    balance.StabilityBalance,
+                    balance.RewardsBalance))
                 .ToListAsync(cancellationToken);
         }
 
@@ -96,7 +102,7 @@ public partial class FinancialService
             endOrdinal,
             yearEndsOnly: endOrdinal - firstOrdinal + 1 > AllTimeMonthlyCycleLimit);
 
-        return new GrowthTrends(
+        return new BucketTrends(
             year.Select(ToTrendPoint).ToList(),
             last3.Select(ToTrendPoint).ToList(),
             last6.Select(ToTrendPoint).ToList(),
@@ -111,5 +117,8 @@ public partial class FinancialService
     private static ReportTrendPoint ToTrendPoint(TrendRow row) => new(
         $"{row.Year:D4}-{row.MonthIndex:D2}",
         Months[row.MonthIndex - 1],
-        row.GrowthBalance);
+        row.Essentials,
+        row.Growth,
+        row.Stability,
+        row.Rewards);
 }

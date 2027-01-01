@@ -174,6 +174,34 @@ public sealed class RecurringPartialPaymentTests
         Assert.Equal(0m, SavingsGoalPacing.PendingAmount([occurrence], "Rewards"));
     }
 
+    [Fact]
+    public async Task UndoingASkip_AsksForTheBillAgainAndLetsItBePaid()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        await SeedAsync(context);
+        var harness = CreateHarness(context);
+
+        // The app undoes a skip by deleting the zero-amount marker it left behind. Doing so twice
+        // leaves nothing in the way of skipping it again, or of paying it.
+        foreach (var key in new[] { "skip-1", "skip-2" })
+        {
+            var skip = await harness.Settlement.SettleAsync(
+                "bill-1", DueDate, RecurringOccurrenceStatus.Discarded, null, key);
+            Assert.Equal(RecurringSettlementStatus.Success, skip.Status);
+            Assert.Equal(RecurringOccurrenceStatus.Discarded, await StatusAsync(context));
+
+            var undone = await harness.Persistence.DeleteTransactionAsync(skip.Transaction!.Id);
+            Assert.Equal(TransactionMutationStatus.Deleted, undone.Status);
+            Assert.Equal(RecurringOccurrenceStatus.Pending, await StatusAsync(context));
+            Assert.Empty(context.Transactions);
+        }
+
+        var paid = await harness.Settlement.SettleAsync(
+            "bill-1", DueDate, RecurringOccurrenceStatus.Paid, DueDate, "pay-key", accountId: "acc-main");
+        Assert.Equal(RecurringSettlementStatus.Success, paid.Status);
+        Assert.Equal(RecurringOccurrenceStatus.Paid, await StatusAsync(context));
+    }
+
     private static async Task<string> StatusAsync(AppDbContext context) =>
         (await context.RecurringPaymentOccurrences.AsNoTracking()
             .FirstAsync(o => o.RecurringPaymentId == "bill-1" && o.OccurrenceDate == DueDate)).Status;

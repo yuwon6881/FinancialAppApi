@@ -440,6 +440,38 @@ public class FinancialServiceDashboardTests
     }
 
     [Fact]
+    public async Task GetDashboardDataAsync_TrendPointsCarryEveryBucketsBalanceAtEachCyclesEnd()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
+        context.Transactions.AddRange(
+            Tx("essentials-in", 2026, 4, 2, "Deposit", 300m, "Essentials"),
+            Tx("growth-in", 2026, 4, 3, "Deposit", 100m, "Growth"),
+            Tx("stability-in", 2026, 5, 2, "Deposit", 80m, "Stability"),
+            Tx("rewards-in", 2026, 5, 3, "Deposit", 40m, "Rewards"),
+            Tx("food", 2026, 6, 4, "Food", -350m, "Essentials"));
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context, new DateTimeOffset(2026, 6, 15, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Jun", 2026);
+
+        foreach (var property in new[] { "trendPoints", "last3TrendPoints", "last6TrendPoints", "allTimeTrendPoints" })
+        {
+            var rows = GetObjects(response, property).Select(point =>
+            {
+                var balances = (IReadOnlyDictionary<string, string>)point.GetType().GetProperty("balances")!.GetValue(point)!;
+                Assert.Equal(new[] { "Essentials", "Growth", "Rewards", "Stability" }, balances.Keys.Order());
+                // `balance` stays the Growth one for an app that has not been updated yet.
+                Assert.Equal(balances["Growth"], (string)point.GetType().GetProperty("balance")!.GetValue(point)!);
+                return string.Join(" ", new[] { "Essentials", "Growth", "Stability", "Rewards" }
+                    .Select(bucket => ObfuscationHelper.Deobfuscate(balances[bucket]).ToString("0", System.Globalization.CultureInfo.InvariantCulture)));
+            });
+            // An overdrawn bucket keeps its real, negative balance.
+            Assert.Equal(new[] { "300 100 0 0", "300 100 80 40", "-50 100 80 40" }, rows);
+        }
+    }
+
+    [Fact]
     public async Task GetDashboardDataAsync_GrowthTrendIsEmptyBeforeAnyActivity()
     {
         await using var context = TestHelpers.NewInMemoryContext();
@@ -1005,6 +1037,70 @@ public class FinancialServiceDashboardTests
         Assert.Equal(900m, GetAmount(shortfall, "shortfall"));
         Assert.Equal("Checking Account", (string)shortfall.GetType().GetProperty("accountName")!.GetValue(shortfall)!);
         Assert.Equal(1, (int)shortfall.GetType().GetProperty("offsetDays")!.GetValue(shortfall)!);
+    }
+
+    [Fact]
+    public async Task GetDashboardDataAsync_SaysHowToUndoASkippedBill_EvenOneSkippedInALaterCycle()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1 });
+        context.RecurringPayments.Add(new RecurringPayment
+        {
+            Id = "gym", Name = "Gym", Amount = 172m, Frequency = "Monthly", Category = "Bills", LedgerCategory = "Essentials",
+            StartDate = "2026-06-20", EndDate = "2026-06-20", NextDueDate = "2026-06-20", DueDate = 20, Active = true,
+        });
+        context.RecurringPaymentOccurrences.Add(new RecurringPaymentOccurrence
+        {
+            Id = "occ-gym-20260620", RecurringPaymentId = "gym", OccurrenceDate = new DateOnly(2026, 6, 20), Name = "Gym",
+            ScheduledAmount = 172m, Category = "Bills", LedgerCategory = "Essentials", Status = RecurringOccurrenceStatus.Discarded,
+        });
+        var marker = Tx("skip-gym", 2026, 7, 3, "Bills", 0m, "Discarded");
+        marker.RecurringPaymentId = "gym";
+        marker.RecurringOccurrenceDate = new DateOnly(2026, 6, 20);
+        context.Transactions.Add(marker);
+        await context.SaveChangesAsync();
+
+        var june = await NewService(context, new DateTimeOffset(2026, 7, 5, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Jun", 2026, persistSelection: false);
+
+        var row = Assert.Single(GetObjects(june, "activeRecurringPayments"));
+        Assert.Equal("skip-gym", row.GetType().GetProperty("skipTransactionId")!.GetValue(row));
+        var skipped = Assert.Single(GetObjects(june, "skippedBills"));
+        Assert.Equal("skip-gym", skipped.GetType().GetProperty("transactionId")!.GetValue(skipped));
+        Assert.Empty(GetObjects(june, "pendingNotifications"));
+    }
+
+    // The cycle is 28 Dec to 27 Jan and the bill is next due 1 Feb. While the income that pays it has
+    // still to arrive, a warning asks for money that is not due; within a week of it, it is useful.
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(24, 0)]
+    [InlineData(25, 1)]
+    [InlineData(28, 1)]
+    public async Task GetDashboardDataAsync_WarnsOfAShortfallOnlyThisCycleOrWithinAWeek(int dayOfJanuary, int expected)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 28 });
+        var accountId = TestHelpers.AccountIdFor("Essentials");
+        context.LedgerAccounts.Add(new LedgerAccount
+        {
+            Id = accountId, Name = "Checking", Bucket = "Essentials", Kind = LedgerAccountKind.Bank,
+        });
+        var opening = Tx("opening", 2026, 12, 29, "Income", 75m);
+        opening.AccountId = accountId;
+        context.Transactions.Add(opening);
+        context.RecurringPayments.Add(new RecurringPayment
+        {
+            Id = "gym", Name = "Gym", Amount = 172m, Frequency = "Monthly", Category = "Bills",
+            LedgerCategory = "Essentials", AccountId = accountId, PaymentMode = RecurringPaymentMode.AutoDeduct,
+            StartDate = "2027-02-01", NextDueDate = "2027-02-01", DueDate = 1, Active = true,
+        });
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context, new DateTimeOffset(2027, 1, dayOfJanuary, 0, 0, 0, TimeSpan.Zero))
+            .GetDashboardDataAsync("Jan", 2027);
+
+        Assert.Equal(expected, GetObjects(response, "recurringAccountShortfalls").Length);
     }
 
     [Theory]
