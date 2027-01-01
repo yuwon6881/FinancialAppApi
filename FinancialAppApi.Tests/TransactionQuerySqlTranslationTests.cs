@@ -59,7 +59,8 @@ public class TransactionQuerySqlTranslationTests
             recurringFilter,
             wishlistFilter,
             reloadFilter,
-            accountId);
+            accountId,
+            context.LedgerAccounts.AsNoTracking());
         return TransactionQueryService.ApplySort(query, sort, useOrdinalCollation: true).ToQueryString();
     }
 
@@ -104,6 +105,16 @@ public class TransactionQuerySqlTranslationTests
 
         Assert.Contains("WHERE", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("Any(", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BucketFilterFindsAccountMovesInTheDatabase()
+    {
+        var sql = Sql(ledgerCategory: "Growth");
+
+        Assert.Contains("accountmove", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("EXISTS", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("accountmove", Sql(ledgerCategory: "Income"), StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]

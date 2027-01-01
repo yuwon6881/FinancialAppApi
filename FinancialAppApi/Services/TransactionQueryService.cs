@@ -107,7 +107,8 @@ public partial class TransactionQueryService
                 recurringFilter,
                 wishlistFilter,
                 reloadFilter,
-                accountId);
+                accountId,
+                _context.LedgerAccounts.AsNoTracking());
             query = await ApplyDerivedReloadStatusFilterAsync(query, reloadFilter, cancellationToken);
             var total = await query.CountAsync(cancellationToken);
 
@@ -173,7 +174,8 @@ public partial class TransactionQueryService
                 recurringFilter,
                 wishlistFilter,
                 reloadFilter,
-                accountId);
+                accountId,
+                _context.LedgerAccounts.AsNoTracking());
             unboundedQuery = await ApplyDerivedReloadStatusFilterAsync(unboundedQuery, reloadFilter, cancellationToken);
 
             var txs = await ApplySort(unboundedQuery, sort, isNpgsql)
@@ -364,7 +366,8 @@ public partial class TransactionQueryService
             recurringFilter,
             wishlistFilter,
             reloadFilter,
-            accountId);
+            accountId,
+            _context.LedgerAccounts.AsNoTracking());
         query = await ApplyDerivedReloadStatusFilterAsync(query, reloadFilter, cancellationToken);
         var rows = ApplySort(query, sort, _context.Database.IsNpgsql())
             .Select(t => new

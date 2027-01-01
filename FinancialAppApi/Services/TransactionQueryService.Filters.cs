@@ -25,7 +25,8 @@ public partial class TransactionQueryService
         string? recurringFilter,
         string? wishlistFilter,
         string? reloadFilter = null,
-        string? accountId = null)
+        string? accountId = null,
+        IQueryable<LedgerAccount>? accounts = null)
     {
         // Case-insensitive to match the writer-side OrdinalIgnoreCase checks in
         // TransactionPersistenceService: a row stored as "discarded" is soft-deleted there and
@@ -118,6 +119,16 @@ public partial class TransactionQueryService
                     ? t => t.LedgerCategory.ToLower() == "income"
                         || t.LedgerCategory.ToLower().StartsWith("incomesplit:")
                     : t => t.LedgerCategory.ToLower().Contains(token);
+                if (accounts is not null && token != "income")
+                {
+                    // Money moved between two accounts of one bucket names no bucket of its own. It
+                    // belongs to the bucket its accounts are in, and it changed their balances, so
+                    // the bucket's activity has to show it.
+                    clause = QueryPredicate.Or(clause, t =>
+                        t.LedgerCategory.ToLower() == "accountmove" &&
+                        accounts.Any(account => account.Bucket.ToLower() == token &&
+                            (account.Id == t.AccountId || account.Id == t.CounterAccountId)));
+                }
                 bucketPredicate = bucketPredicate == null
                     ? clause
                     : QueryPredicate.Or(bucketPredicate, clause);

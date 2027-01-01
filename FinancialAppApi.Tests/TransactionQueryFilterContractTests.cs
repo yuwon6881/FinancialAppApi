@@ -194,6 +194,31 @@ public class TransactionQueryFilterContractTests
     }
 
     [Fact]
+    public async Task BucketFilterIncludesMovesBetweenItsOwnAccounts()
+    {
+        // The row names no bucket, so the bucket's activity used to leave it out although it had
+        // changed the balances listed for that bucket's accounts.
+        await using var context = TestHelpers.NewInMemoryContext();
+        TestHelpers.SeedLedgerAccounts(context);
+        var growthMove = NewTransaction("tx-growth-move", "Fund to broker", "Transfer", "AccountMove", 200m);
+        growthMove.AccountId = TestHelpers.AccountIdFor("Growth");
+        var rewardsMove = NewTransaction("tx-rewards-move", "Bank to card", "Transfer", "AccountMove", 50m);
+        rewardsMove.AccountId = TestHelpers.AccountIdFor("Rewards");
+        context.Transactions.AddRange(
+            growthMove,
+            rewardsMove,
+            NewTransaction("tx-growth", "Invest", "Other", "Growth", -20m));
+        await context.SaveChangesAsync();
+        var service = new TransactionQueryService(context);
+
+        var growth = await service.GetTransactionsAsync(all: true, ledgerCategory: "Growth");
+        var income = await service.GetTransactionsAsync(all: true, ledgerCategory: "Income");
+
+        Assert.Equal(["tx-growth", "tx-growth-move"], growth.Items.Select(item => item.Id).OrderBy(id => id, StringComparer.Ordinal));
+        Assert.Empty(income.Items);
+    }
+
+    [Fact]
     public async Task UnknownTypeTokenCannotDisableTheFilter()
     {
         // Three tokens used to mean "every type selected", so inflow,foo,bar disabled the filter
