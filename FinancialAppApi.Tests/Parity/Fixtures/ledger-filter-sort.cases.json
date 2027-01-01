@@ -91,6 +91,42 @@
       "expected": { "matchingIds": ["tx-1"] }
     },
     {
+      "id": "bucket-claims-a-move-between-its-own-accounts",
+      "why": "A move between two accounts of one bucket names no bucket, yet it changed the balances of that bucket's accounts, so it is found by the bucket its accounts belong to and by no other.",
+      "input": {
+        "accounts": [
+          { "id": "acc-bank", "bucket": "Essentials" },
+          { "id": "acc-wallet", "bucket": "Essentials" },
+          { "id": "acc-fund", "bucket": "Growth" },
+          { "id": "acc-broker", "bucket": "Growth" }
+        ],
+        "rows": [
+          { "id": "tx-1", "date": "2026-08-01", "postedAt": "2026-08-01T12:00:00.000Z", "description": "Bank to wallet", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": 200.0, "accountId": "acc-bank", "counterAccountId": "acc-wallet" },
+          { "id": "tx-2", "date": "2026-08-02", "postedAt": "2026-08-02T12:00:00.000Z", "description": "Fund to broker", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": 300.0, "accountId": "acc-fund", "counterAccountId": "acc-broker" },
+          { "id": "tx-3", "date": "2026-08-03", "postedAt": "2026-08-03T12:00:00.000Z", "description": "Coffee", "category": "Food", "ledgerCategory": "Essentials", "amount": -10.0, "accountId": "acc-bank" },
+          { "id": "tx-4", "date": "2026-08-04", "postedAt": "2026-08-04T12:00:00.000Z", "description": "Old move", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": 50.0 }
+        ],
+        "criteria": { "buckets": ["essentials"] }
+      },
+      "expected": { "matchingIds": ["tx-1", "tx-3"] }
+    },
+    {
+      "id": "income-never-claims-a-move-between-accounts",
+      "why": "Income is not a bucket that holds accounts, so its chip stays with income rows only.",
+      "input": {
+        "accounts": [
+          { "id": "acc-bank", "bucket": "Essentials" },
+          { "id": "acc-wallet", "bucket": "Essentials" }
+        ],
+        "rows": [
+          { "id": "tx-1", "date": "2026-08-01", "postedAt": "2026-08-01T12:00:00.000Z", "description": "Bank to wallet", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": 200.0, "accountId": "acc-bank", "counterAccountId": "acc-wallet" },
+          { "id": "tx-2", "date": "2026-08-02", "postedAt": "2026-08-02T12:00:00.000Z", "description": "Salary", "category": "Salary", "ledgerCategory": "Income", "amount": 1000.0 }
+        ],
+        "criteria": { "buckets": ["Income"] }
+      },
+      "expected": { "matchingIds": ["tx-2"] }
+    },
+    {
       "id": "account-move-is-a-transfer-never-an-inflow",
       "why": "An account move is structural: it belongs to the transfer type and must never be counted as income, whichever of its two tokens a caller keys on.",
       "input": {

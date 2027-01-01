@@ -1,0 +1,84 @@
+{
+  "domain": "plan-targets",
+  "version": 1,
+  "cases": [
+    {
+      "id": "each-salary-counts-at-the-plan-it-was-posted-under",
+      "why": "A plan changed in the middle of a cycle must not rewrite what an earlier salary was meant to set aside. The shares shown are the targets over the income.",
+      "input": {
+        "setting": { "essentialsAlloc": 0.4, "growthAlloc": 0.3, "stabilityAlloc": 0.2, "rewardsAlloc": 0.1 },
+        "history": [
+          { "effectiveAt": "1970-01-01T00:00:00.000Z", "essentialsAlloc": 0.5, "growthAlloc": 0.25, "stabilityAlloc": 0.15, "rewardsAlloc": 0.1 },
+          { "effectiveAt": "2026-08-15T00:00:00.000Z", "essentialsAlloc": 0.4, "growthAlloc": 0.3, "stabilityAlloc": 0.2, "rewardsAlloc": 0.1 }
+        ],
+        "rows": [
+          { "amount": 1000, "category": "Salary", "ledgerCategory": "Income", "postedAt": "2026-08-01T04:00:00.000Z" },
+          { "amount": 1000, "category": "Salary", "ledgerCategory": "Income", "postedAt": "2026-08-20T04:00:00.000Z" }
+        ],
+        "closingAt": "2026-08-31T15:59:59.999Z"
+      },
+      "expected": {
+        "targets": { "Essentials": 900, "Growth": 550, "Stability": 350, "Rewards": 200 },
+        "shares": { "Essentials": 0.45, "Growth": 0.275, "Stability": 0.175, "Rewards": 0.1 }
+      }
+    },
+    {
+      "id": "without-income-the-plan-at-the-close-is-shown",
+      "why": "With nothing to divide, the shares are those of the plan in force when the cycle closed, and every target is zero.",
+      "input": {
+        "setting": { "essentialsAlloc": 0.4, "growthAlloc": 0.3, "stabilityAlloc": 0.2, "rewardsAlloc": 0.1 },
+        "history": [
+          { "effectiveAt": "1970-01-01T00:00:00.000Z", "essentialsAlloc": 0.5, "growthAlloc": 0.25, "stabilityAlloc": 0.15, "rewardsAlloc": 0.1 },
+          { "effectiveAt": "2026-09-10T00:00:00.000Z", "essentialsAlloc": 0.4, "growthAlloc": 0.3, "stabilityAlloc": 0.2, "rewardsAlloc": 0.1 }
+        ],
+        "rows": [],
+        "closingAt": "2026-08-31T15:59:59.999Z"
+      },
+      "expected": {
+        "targets": { "Essentials": 0, "Growth": 0, "Stability": 0, "Rewards": 0 },
+        "shares": { "Essentials": 0.5, "Growth": 0.25, "Stability": 0.15, "Rewards": 0.1 }
+      }
+    },
+    {
+      "id": "only-income-sets-a-target",
+      "why": "A refund, a transfer, a balance correction and the rows a salary generates all move a bucket without being income the plan divides.",
+      "input": {
+        "setting": { "essentialsAlloc": 0.5, "growthAlloc": 0.25, "stabilityAlloc": 0.15, "rewardsAlloc": 0.1 },
+        "history": [
+          { "effectiveAt": "1970-01-01T00:00:00.000Z", "essentialsAlloc": 0.5, "growthAlloc": 0.25, "stabilityAlloc": 0.15, "rewardsAlloc": 0.1 }
+        ],
+        "rows": [
+          { "amount": 2000, "category": "Salary", "ledgerCategory": "Income", "postedAt": "2026-08-01T04:00:00.000Z" },
+          { "amount": 500, "category": "Transfer", "ledgerCategory": "Transfer:Income->Growth", "postedAt": "2026-08-01T04:00:00.000Z" },
+          { "amount": 80, "category": "Shopping", "ledgerCategory": "Rewards", "postedAt": "2026-08-02T04:00:00.000Z" },
+          { "amount": 300, "category": "Transfer", "ledgerCategory": "Transfer:Essentials->Growth", "postedAt": "2026-08-03T04:00:00.000Z" },
+          { "amount": 40, "category": "Adjustment", "ledgerCategory": "Growth", "postedAt": "2026-08-04T04:00:00.000Z" }
+        ],
+        "closingAt": "2026-08-31T15:59:59.999Z"
+      },
+      "expected": {
+        "targets": { "Essentials": 1000, "Growth": 500, "Stability": 300, "Rewards": 200 },
+        "shares": { "Essentials": 0.5, "Growth": 0.25, "Stability": 0.15, "Rewards": 0.1 }
+      }
+    },
+    {
+      "id": "an-old-plan-that-kept-only-its-stability-share",
+      "why": "A plan recorded before the other shares were kept holds its Stability share exactly and scales today's other three into what is left.",
+      "input": {
+        "setting": { "essentialsAlloc": 0.4, "growthAlloc": 0.3, "stabilityAlloc": 0.2, "rewardsAlloc": 0.1 },
+        "history": [
+          { "effectiveAt": "1970-01-01T00:00:00.000Z", "essentialsAlloc": null, "growthAlloc": null, "stabilityAlloc": 0.6, "rewardsAlloc": null },
+          { "effectiveAt": "2026-08-15T00:00:00.000Z", "essentialsAlloc": 0.4, "growthAlloc": 0.3, "stabilityAlloc": 0.2, "rewardsAlloc": 0.1 }
+        ],
+        "rows": [
+          { "amount": 1000, "category": "Salary", "ledgerCategory": "Income", "postedAt": "2026-08-01T04:00:00.000Z" }
+        ],
+        "closingAt": "2026-08-31T15:59:59.999Z"
+      },
+      "expected": {
+        "targets": { "Essentials": 200, "Growth": 150, "Stability": 600, "Rewards": 50 },
+        "shares": { "Essentials": 0.2, "Growth": 0.15, "Stability": 0.6, "Rewards": 0.05 }
+      }
+    }
+  ]
+}

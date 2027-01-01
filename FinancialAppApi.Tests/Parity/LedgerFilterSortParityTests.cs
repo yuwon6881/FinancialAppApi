@@ -35,6 +35,19 @@ public sealed class LedgerFilterSortParityTests
         var expected = item.GetProperty("expected");
 
         await using var context = TestHelpers.NewInMemoryContext();
+        if (input.TryGetProperty("accounts", out var accounts))
+        {
+            foreach (var account in accounts.EnumerateArray())
+            {
+                context.LedgerAccounts.Add(new LedgerAccount
+                {
+                    Id = account.GetProperty("id").GetString()!,
+                    UserId = TestHelpers.DefaultUserId,
+                    Name = account.GetProperty("id").GetString()!,
+                    Bucket = account.GetProperty("bucket").GetString()!,
+                });
+            }
+        }
         foreach (var row in input.GetProperty("rows").EnumerateArray())
         {
             context.Transactions.Add(new Transaction
@@ -48,6 +61,8 @@ public sealed class LedgerFilterSortParityTests
                 Category = row.GetProperty("category").GetString()!,
                 LedgerCategory = row.GetProperty("ledgerCategory").GetString()!,
                 Amount = row.GetProperty("amount").GetDecimal(),
+                AccountId = StringOrNull(row, "accountId"),
+                CounterAccountId = StringOrNull(row, "counterAccountId"),
             });
         }
         await context.SaveChangesAsync();
@@ -67,7 +82,8 @@ public sealed class LedgerFilterSortParityTests
             recurringOnly: false,
             wishlistOnly: false,
             recurringFilter: null,
-            wishlistFilter: null);
+            wishlistFilter: null,
+            accounts: context.LedgerAccounts.AsNoTracking());
 
         var matched = await query.Select(transaction => transaction.Id).ToListAsync();
         var expectedMatching = expected.GetProperty("matchingIds")
