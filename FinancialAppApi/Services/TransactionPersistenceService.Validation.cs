@@ -83,32 +83,47 @@ public partial class TransactionPersistenceService
     /// "Posts on the next statement" only means something for a row on a card, so the flag is kept
     /// only when the row's account or counter account is one of this user's credit cards.
     /// </summary>
-    private async Task<bool> ResolvePostsNextStatementAsync(
+    private static bool ResolvePostsNextStatement(
         bool requested,
         Transaction transaction,
+        IReadOnlyCollection<LedgerAccount> accounts) =>
+        requested && AccountsOf(transaction, accounts).Any(account => LedgerAccountKind.IsCreditCard(account.Kind));
+
+    private static IEnumerable<LedgerAccount> AccountsOf(
+        Transaction transaction,
+        IReadOnlyCollection<LedgerAccount> accounts) =>
+        accounts.Where(account => account.Id == transaction.AccountId || account.Id == transaction.CounterAccountId);
+
+    /// <summary>The accounts these rows name, in one read. An id with no account is simply missing.</summary>
+    private async Task<IReadOnlyCollection<LedgerAccount>> LoadReferencedAccountsAsync(
+        IEnumerable<Transaction> transactions,
         CancellationToken cancellationToken)
     {
-        if (!requested) return false;
-        var accountIds = new[] { transaction.AccountId, transaction.CounterAccountId }
-            .Where(value => value is not null)
-            .Select(value => value!)
+        var accountIds = transactions
+            .SelectMany(transaction => new[] { transaction.AccountId, transaction.CounterAccountId })
+            .Select(NormalizeOptionalId)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
             .ToList();
-        if (accountIds.Count == 0) return false;
-        var kinds = await _context.LedgerAccounts.AsNoTracking()
+        if (accountIds.Count == 0) return [];
+        return await _context.LedgerAccounts
             .Where(account => accountIds.Contains(account.Id))
-            .Select(account => account.Kind)
             .ToListAsync(cancellationToken);
-        return kinds.Any(LedgerAccountKind.IsCreditCard);
     }
 
-    private async Task<TransactionMutationResult?> ValidateAccountReferencesAsync(
+    /// <summary>
+    /// Whether the accounts a row names can hold it. <paramref name="accounts"/> comes from
+    /// <see cref="LoadReferencedAccountsAsync"/> and may hold the accounts of other rows too.
+    /// </summary>
+    private static TransactionMutationResult? ValidateAccountReferences(
         Transaction transaction,
-        CancellationToken cancellationToken)
+        IReadOnlyCollection<LedgerAccount> accounts)
     {
         var accountId = NormalizeOptionalId(transaction.AccountId);
         var counterAccountId = NormalizeOptionalId(transaction.CounterAccountId);
         transaction.AccountId = accountId;
         transaction.CounterAccountId = counterAccountId;
+        var accountRows = AccountsOf(transaction, accounts).ToList();
 
         if (string.Equals(transaction.LedgerCategory, "AccountMove", StringComparison.OrdinalIgnoreCase))
         {
@@ -117,12 +132,9 @@ public partial class TransactionPersistenceService
                     "An account move needs two different accounts.",
                     "ledger_account_required");
 
-            var accountMoveRows = await _context.LedgerAccounts
-                .Where(account => account.Id == accountId || account.Id == counterAccountId)
-                .ToListAsync(cancellationToken);
-            if (accountMoveRows.Count != 2 || accountMoveRows.Any(account => account.IsArchived))
+            if (accountRows.Count != 2 || accountRows.Any(account => account.IsArchived))
                 return InvalidAccount("Both accounts must be open before money can be moved between them.");
-            if (!string.Equals(accountMoveRows[0].Bucket, accountMoveRows[1].Bucket, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(accountRows[0].Bucket, accountRows[1].Bucket, StringComparison.OrdinalIgnoreCase))
                 return InvalidAccount("Both accounts in an account move must belong to the same bucket.");
             return null;
         }
@@ -160,15 +172,9 @@ public partial class TransactionPersistenceService
         if (accountId is not null && counterAccountId is not null && accountId == counterAccountId)
             return InvalidAccount("The source and destination accounts must be different.");
 
-        var accountIds = new[] { accountId, counterAccountId }
-            .Where(value => value is not null)
-            .Select(value => value!)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-        var accountRows = await _context.LedgerAccounts
-            .Where(account => accountIds.Contains(account.Id))
-            .ToListAsync(cancellationToken);
-        if (accountRows.Count != accountIds.Count || accountRows.Any(account => account.IsArchived))
+        // The two ids differ by now, so each one named has to have brought back its own account.
+        var namedAccounts = (accountId is null ? 0 : 1) + (counterAccountId is null ? 0 : 1);
+        if (accountRows.Count != namedAccounts || accountRows.Any(account => account.IsArchived))
             return InvalidAccount("The selected account is not available.");
         if (LedgerAccountPlacement.IsBucket(transaction.LedgerCategory)
             && accountRows.Any(account => !account.Bucket.Equals(transaction.LedgerCategory, StringComparison.OrdinalIgnoreCase)))

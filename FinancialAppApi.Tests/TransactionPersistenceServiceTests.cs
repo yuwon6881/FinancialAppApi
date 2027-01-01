@@ -325,6 +325,170 @@ public class TransactionPersistenceServiceTests
         Assert.Equal(1, await context.Transactions.CountAsync());
     }
 
+    [Fact]
+    public async Task CreateTransactionsAsync_RecordsTheRestOfTheListWhenOneEntryLosesTheRace()
+    {
+        var databaseName = Guid.NewGuid().ToString();
+        var race = new SameIdRaceInterceptor(databaseName);
+        await using var context = RaceContext(databaseName, race);
+        SeedCategories(context);
+        await context.SaveChangesAsync();
+        race.Armed = true;
+
+        var result = await NewService(context).CreateTransactionsAsync(
+            [NewRequest("before"), NewRequest("raced"), NewRequest("after")]);
+
+        Assert.Equal(TransactionMutationStatus.Created, result.Status);
+        Assert.Equal(["before", "raced", "after"], result.Transactions.Select(transaction => transaction.Id));
+        Assert.Equal("Recorded first", result.Transactions[1].Description);
+        Assert.Equal(3, await context.Transactions.CountAsync());
+    }
+
+    [Fact]
+    public async Task CreateTransactionsAsync_KeepsWhatCameBeforeTheFirstRefusedEntry()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context).CreateTransactionsAsync(
+        [
+            NewRequest("first"),
+            NewRequest("second"),
+            NewRequest("unknown-category", category: "No such category"),
+            NewRequest("never-reached"),
+        ]);
+
+        Assert.Equal(TransactionMutationStatus.InvalidCategory, result.Status);
+        Assert.Equal(2, result.FailedIndex);
+        Assert.Equal(["first", "second"], context.Transactions.Select(transaction => transaction.Id).Order());
+    }
+
+    [Fact]
+    public async Task CreateTransactionsAsync_StopsAtTheEarliestRefusalWhicheverCheckFindsIt()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        context.LedgerAccounts.Add(new LedgerAccount
+        {
+            Id = "closed", Name = "Closed", Bucket = "Rewards", Kind = LedgerAccountKind.Bank, IsArchived = true,
+        });
+        await context.SaveChangesAsync();
+
+        // The accounts are checked after the categories, and the account is the earlier mistake.
+        var result = await NewService(context).CreateTransactionsAsync(
+        [
+            NewRequest("first"),
+            NewRequest("closed-account") with { AccountId = "closed" },
+            NewRequest("unknown-category", category: "No such category"),
+        ]);
+
+        Assert.Equal(TransactionMutationStatus.InvalidAccount, result.Status);
+        Assert.Equal(1, result.FailedIndex);
+        Assert.Equal("first", Assert.Single(context.Transactions).Id);
+    }
+
+    [Fact]
+    public async Task CreateTransactionsAsync_AnswersRepeatedAndRecordedIdsWithoutAddingThemAgain()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        context.Transactions.Add(NewTransaction("recorded"));
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context).CreateTransactionsAsync(
+            [NewRequest("recorded", amount: -99m), NewRequest("new"), NewRequest("new", amount: -50m)]);
+
+        Assert.Equal(TransactionMutationStatus.Created, result.Status);
+        Assert.Equal(["recorded", "new", "new"], result.Transactions.Select(transaction => transaction.Id));
+        Assert.Equal([-25m, -25m, -25m], result.Transactions.Select(transaction => transaction.Amount));
+        Assert.Equal(2, await context.Transactions.CountAsync());
+    }
+
+    [Fact]
+    public async Task CreateTransactionsAsync_RecordsASalaryInItsPlaceBetweenOrdinaryEntries()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        SeedSettings(context, targetStabilityFund: 1000m);
+        await context.SaveChangesAsync();
+
+        var result = await NewService(context, ClockAt(2026, 7, 9)).CreateTransactionsAsync(
+        [
+            NewRequest("put-aside", ledgerCategory: "Stability", amount: 900m),
+            NewRequest("lunch"),
+            NewRequest("salary", ledgerCategory: "Income", amount: 1000m),
+            NewRequest("taxi"),
+            NewRequest("bus"),
+        ]);
+
+        Assert.Equal(TransactionMutationStatus.Created, result.Status);
+        Assert.Equal(
+            ["put-aside", "lunch", "salary", "taxi", "bus"],
+            result.Transactions.Select(transaction => transaction.Id));
+        // The salary saw the 900 recorded just before it, so only 100 of its 150 share still fits.
+        Assert.Equal(100m, (await context.Transactions.SingleAsync(t => t.Id == "salary-split-Stability")).Amount);
+    }
+
+    [Fact]
+    public async Task CreateTransactionsAsync_TakesThePoolLockOnceAndKeepsEachEntrysOwnDetails()
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        context.LedgerAccounts.Add(new LedgerAccount
+        {
+            Id = "visa", Name = "Visa", Bucket = "Rewards", Kind = LedgerAccountKind.CreditCard,
+        });
+        context.Transactions.Add(NewTransaction("undone"));
+        context.VaultDocuments.Add(NewVaultDocument("undone"));
+        await context.SaveChangesAsync();
+        var mutationLock = new CountingSharedPoolMutationLock();
+        var service = NewService(context, sharedPoolMutationLock: mutationLock);
+        await service.DeleteTransactionAsync("undone");
+        var locksForTheDelete = mutationLock.AcquisitionCount;
+
+        var result = await service.CreateTransactionsAsync(
+        [
+            NewRequest("undone"),
+            NewRequest("on-card") with { AccountId = "visa", PostsNextStatement = true },
+            NewRequest("not-on-card") with { PostsNextStatement = true },
+        ]);
+
+        Assert.Equal(TransactionMutationStatus.Created, result.Status);
+        Assert.Equal(locksForTheDelete + 1, mutationLock.AcquisitionCount);
+        Assert.Equal([false, true, false], result.Transactions.Select(transaction => transaction.PostsNextStatement));
+        var document = await context.VaultDocuments.SingleAsync();
+        Assert.Equal("undone", document.TransactionId);
+        Assert.Null(document.DetachedFromTransactionId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LedgerWrites_QueueAnAlertCheckOnlyWhileSpendingAlertsAreOn(bool alertsEnabled)
+    {
+        await using var context = TestHelpers.NewInMemoryContext();
+        SeedCategories(context);
+        context.FinancialSettings.Add(new FinancialSetting { CycleDay = 1, CategoryLimitAlertsEnabled = alertsEnabled });
+        await context.SaveChangesAsync();
+        // As in a request: nothing is tracked until the service reads it.
+        context.ChangeTracker.Clear();
+        var service = NewService(context);
+
+        await service.CreateTransactionAsync(NewRequest("one"));
+        context.ChangeTracker.Clear();
+        await service.CreateTransactionsAsync([NewRequest("two"), NewRequest("three")]);
+        context.ChangeTracker.Clear();
+        await service.UpdateTransactionAsync("one", NewRequest("one", amount: -40m));
+        context.ChangeTracker.Clear();
+        await service.MoveTransactionsAsync([new TransactionMoveRequest("two", "2026-08-02")]);
+        context.ChangeTracker.Clear();
+        await service.DeleteTransactionAsync("three");
+
+        Assert.Equal(alertsEnabled ? 6 : 0, await context.CategoryLimitAlertEvaluations.CountAsync());
+        Assert.Equal(alertsEnabled, context.HasCapturedCategoryLimitEvaluations);
+    }
+
     private static AppDbContext RaceContext(string databaseName, params IInterceptor[] interceptors)
     {
         var context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()

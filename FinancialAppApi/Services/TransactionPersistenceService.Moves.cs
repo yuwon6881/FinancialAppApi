@@ -100,6 +100,7 @@ public partial class TransactionPersistenceService
                 }
             }
 
+            await TrackSettingAsync(cancellationToken);
             await _context.SaveChangesAsync(cancellationToken);
             var earliest = affectedDates.Min(StringComparer.Ordinal)!;
             await InvalidateCycleBalancesFromAsync(TransactionDate.FromInputDate(DateOnly.ParseExact(earliest, "yyyy-MM-dd")), cancellationToken);
