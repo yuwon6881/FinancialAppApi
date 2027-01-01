@@ -20,6 +20,12 @@ internal static class TermSearchCheck
         context.SetCurrentUser(userId);
         context.AppUsers.Add(new AppUser { Id = userId, Username = userId, PasswordHash = "performance-only" });
         await context.SaveChangesAsync();
+        const string accountId = $"{userId}-essentials";
+        context.LedgerAccounts.Add(new LedgerAccount
+        {
+            Id = accountId, UserId = userId, Name = "Essentials account", Bucket = "Essentials", Kind = LedgerAccountKind.Bank,
+        });
+        await context.SaveChangesAsync();
         context.Transactions.AddRange(new[] { "Caf\u00e9 Rio", "A\u00e7a\u00ed bowl", "Grab ride" }
             .Select((description, index) => new Transaction
             {
@@ -30,6 +36,7 @@ internal static class TermSearchCheck
                 Category = "Food",
                 LedgerCategory = "Essentials",
                 Amount = -12.5m,
+                AccountId = accountId,
             }));
         await context.SaveChangesAsync();
 
