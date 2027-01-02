@@ -12,11 +12,13 @@ public sealed class CashFlowForecastServiceTests
     // Cycle day 28: today sits in the cycle that ends on 27 November.
     private static readonly DateOnly Today = new(2026, 11, 23);
 
+    private static FinancialClock Clock() => new(
+        TestHelpers.NewConfiguration(("Financial:TimeZoneId", "UTC")),
+        new FixedTimeProvider(new DateTimeOffset(Today.ToDateTime(new TimeOnly(9, 0)), TimeSpan.Zero)));
+
     private static CashFlowForecastService NewService(AppDbContext context)
     {
-        var clock = new FinancialClock(
-            TestHelpers.NewConfiguration(("Financial:TimeZoneId", "UTC")),
-            new FixedTimeProvider(new DateTimeOffset(Today.ToDateTime(new TimeOnly(9, 0)), TimeSpan.Zero)));
+        var clock = Clock();
         var accounts = new LedgerAccountService(
             context, new LedgerAccountBalanceService(context), new CycleBalanceService(context), clock);
         return new CashFlowForecastService(
@@ -622,6 +624,57 @@ public sealed class CashFlowForecastServiceTests
         var response = await NewService(context).ForecastAsync(Scenario(), CancellationToken.None);
 
         Assert.Equal(new CashFlowLastCycle(4700m, 350m), response.LastCycle);
+    }
+
+    /// <summary>
+    /// One figure on two pages: what Insights projects for a bucket once its bills are paid, and where
+    /// the forecast's current cycle closes.
+    /// </summary>
+    [Fact]
+    public async Task TheEndOfThisCycle_IsWhatInsightsProjects()
+    {
+        await using var context = Seed();
+        var essentials = TestHelpers.AccountIdFor("Essentials");
+        var october = new DateOnly(2026, 10, 5);
+        context.RecurringPayments.Single().StartDate = "2026-10-05";
+        context.RecurringPaymentOccurrences.Add(new RecurringPaymentOccurrence
+        {
+            Id = "occ-oct",
+            UserId = TestHelpers.DefaultUserId,
+            RecurringPaymentId = "gym",
+            OccurrenceDate = october,
+            Name = "Gym",
+            Category = "Health",
+            LedgerCategory = "Essentials",
+            ScheduledAmount = 200m,
+            Status = RecurringOccurrenceStatus.PartiallyPaid,
+        });
+        var partial = Entry("partial", october, -50m, "Essentials", essentials, category: "Health");
+        partial.RecurringPaymentId = "gym";
+        partial.RecurringOccurrenceDate = october;
+        context.Transactions.AddRange(
+            partial,
+            Entry("groceries", new DateOnly(2026, 11, 20), -320m, "Essentials", essentials),
+            // Dated after today, still inside this cycle.
+            Entry("refund", new DateOnly(2026, 11, 26), 400m, "Essentials", essentials));
+        await context.SaveChangesAsync();
+        var occurrences = new RecurringOccurrenceService(NullLogger<RecurringOccurrenceService>.Instance);
+        var insights = System.Text.Json.JsonSerializer.SerializeToElement(await new FinancialService(
+                context,
+                new CycleBalanceService(context),
+                new RecurringPaymentAlertService(context, occurrences, Clock()),
+                occurrences,
+                Clock())
+            .GetDashboardDataAsync("Oct", 2026, persistSelection: false));
+
+        var current = (await NewService(context).ForecastAsync(Scenario(), CancellationToken.None)).Forecast.Cycles[0];
+
+        var balance = ObfuscationHelper.Deobfuscate(insights.GetProperty("categories")[0].GetProperty("remaining").GetString()!);
+        // This cycle's 170 on the 5th, and the 150 October still owes.
+        var bills = ObfuscationHelper.Deobfuscate(insights.GetProperty("stabilityRecovery").GetProperty("EssentialsCommitted").GetString()!);
+        Assert.Equal((3030m, 320m), (balance, bills));
+        Assert.Equal(balance - 400m, current.Opening["Essentials"]);
+        Assert.Equal(balance - bills, current.Closing["Essentials"]);
     }
 
     [Fact]
