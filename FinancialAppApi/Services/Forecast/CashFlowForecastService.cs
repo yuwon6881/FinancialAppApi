@@ -8,8 +8,18 @@ using Microsoft.EntityFrameworkCore;
 
 namespace FinancialAppApi.Services.Forecast;
 
-/// <summary>A temporary what-if line. Bucket null means income that is split like a salary.</summary>
-public sealed record CashFlowScenarioItem(DateOnly Date, decimal Amount, string? Bucket, string Label);
+/// <summary>
+/// A temporary what-if line. Bucket null means income that is split like a salary. One that repeats
+/// lands on its own date and then once in every later cycle. Its id, when the caller gives one, comes
+/// back on the lines it produces.
+/// </summary>
+public sealed record CashFlowScenarioItem(
+    DateOnly Date,
+    decimal Amount,
+    string? Bucket,
+    string Label,
+    bool EveryCycle = false,
+    string? Id = null);
 
 /// <summary>
 /// Everything the user can change in the forecast workspace. Nothing here is stored: the scenario
@@ -22,6 +32,9 @@ public sealed record CashFlowScenario(
     IReadOnlyList<CashFlowScenarioItem> Items,
     IReadOnlyCollection<string> SkippedBills);
 
+/// <summary>What the cycle before this one came to, offered as a starting point for the next ones.</summary>
+public sealed record CashFlowLastCycle(decimal Income, decimal EverydaySpending);
+
 public sealed record CashFlowForecastResponse(
     DateOnly Today,
     decimal StabilityTarget,
@@ -30,7 +43,11 @@ public sealed record CashFlowForecastResponse(
     IReadOnlyList<ForecastItem> SkippedBills,
     // Income already recorded this cycle. The projection adds none, so zero means today's balances
     // are still waiting for this cycle's pay.
-    decimal IncomeThisCycle);
+    decimal IncomeThisCycle,
+    CashFlowLastCycle LastCycle,
+    // The same projection with every what-if and skipped bill put back as it was, so the workspace
+    // can show what the changes do. Null when there are none.
+    CashFlowForecastResult? WithoutChanges);
 
 /// <summary>
 /// Gathers the real inputs (bucket balances, allocation settings, upcoming bills) and hands them
@@ -49,7 +66,10 @@ public sealed class CashFlowForecastService(
     public const int MaxCycles = 12;
     public const int MaxItems = 50;
     public const int MaxSkippedBills = 200;
+    public const int MaxItemIdLength = 100;
     public const decimal MaxAmount = 100_000_000m;
+
+    private const string IncomeShareMarker = "-split-";
 
     private readonly LoanService _loans = loanService ?? new LoanService(context, clock: clock);
     private readonly StabilityRecoveryService _stability =
@@ -79,6 +99,8 @@ public sealed class CashFlowForecastService(
         {
             if (string.IsNullOrWhiteSpace(item.Label) || item.Label.Trim().Length > 80)
                 return "Each what-if item needs a name of up to 80 characters.";
+            if (item.Id?.Length > MaxItemIdLength)
+                return $"Keep each what-if item's id under {MaxItemIdLength} characters.";
             if (item.Amount == 0m)
                 return "Each what-if item needs a non-zero amount.";
             if (Math.Abs(item.Amount) > MaxAmount)
@@ -108,7 +130,9 @@ public sealed class CashFlowForecastService(
         var ledgerAccounts = await accounts.GetAccountsAsync(ct);
         var balances = ledgerAccounts.Count == 0
             ? new Dictionary<string, decimal>()
-            : await accounts.GetBalancesAsync(ledgerAccounts, ct);
+            // An entry dated ahead has not happened yet, so it is not in today's balances: it is one
+            // of the dated movements below.
+            : await accounts.GetBalancesAsync(ledgerAccounts, ct, TransactionDate.ExclusiveEndOfDate(today));
         var opening = ForecastBuckets.All.ToDictionary(
             bucket => bucket,
             bucket => ledgerAccounts
@@ -118,13 +142,9 @@ public sealed class CashFlowForecastService(
         var bills = await LoadBillsAsync(ledgerAccounts, today, horizonEnd, setting.CycleDay, ct);
         var skipped = scenario.SkippedBills.ToHashSet(StringComparer.Ordinal);
         var skippedBills = bills.Where(bill => bill.SourceId is not null && skipped.Contains(bill.SourceId)).ToList();
-        var items = bills
-            .Except(skippedBills)
-            .Concat(scenario.Items.Select(item => new ForecastItem(
-                item.Date, item.Amount, ForecastBuckets.Normalize(item.Bucket), item.Label.Trim(), ForecastItemKinds.Scenario)))
-            .ToList();
+        var recorded = await LoadRecordedAheadAsync(ledgerAccounts, today, horizonEnd, ct);
 
-        var result = CashFlowForecastCalculator.Project(new CashFlowForecastInput(
+        var unchanged = new CashFlowForecastInput(
             periods,
             opening,
             new ForecastAllocations(setting.EssentialsAlloc, setting.GrowthAlloc, setting.StabilityAlloc, setting.RewardsAlloc),
@@ -132,13 +152,101 @@ public sealed class CashFlowForecastService(
             setting.StabilityOverflowRedirect,
             scenario.IncomePerCycle,
             scenario.EverydaySpendingPerCycle,
-            items)
+            [.. bills, .. recorded])
         {
             Commitments = await LoadCommitmentsAsync(today, setting.CycleDay, ct),
             StabilityOwed = (await _stability.GetStabilityStateAsync(setting, today, null, ct)).OutstandingObligation,
-        });
+        };
+        var changes = scenario.Items.SelectMany(item => Occurrences(item, periods, setting.CycleDay)).ToList();
+        var hasChanges = changes.Count > 0 || skippedBills.Count > 0;
+        var result = CashFlowForecastCalculator.Project(
+            unchanged with { Items = [.. bills.Except(skippedBills), .. recorded, .. changes] });
+        var (incomeThisCycle, lastCycle) = await LoadCycleFiguresAsync(today, setting.CycleDay, ct);
         return new CashFlowForecastResponse(
-            today, setting.TargetStabilityFund, result, skippedBills, await IncomeThisCycleAsync(today, setting.CycleDay, ct));
+            today,
+            setting.TargetStabilityFund,
+            result,
+            skippedBills,
+            incomeThisCycle,
+            lastCycle,
+            hasChanges ? CashFlowForecastCalculator.Project(unchanged) : null);
+    }
+
+    /// <summary>
+    /// The dated lines one what-if stands for inside the forecast. A repeating one keeps its day of
+    /// the month, held inside each cycle so it lands exactly once in every one, and carries on from a
+    /// first date that has since passed.
+    /// </summary>
+    private static IEnumerable<ForecastItem> Occurrences(CashFlowScenarioItem item, IReadOnlyList<ForecastPeriod> periods, int cycleDay)
+    {
+        ForecastItem On(DateOnly date) => new(
+            date, item.Amount, ForecastBuckets.Normalize(item.Bucket), item.Label.Trim(), ForecastItemKinds.Scenario, item.Id);
+
+        if (!item.EveryCycle)
+        {
+            if (item.Date >= periods[0].Start && item.Date <= periods[^1].End) yield return On(item.Date);
+            yield break;
+        }
+        var (firstYear, firstMonth) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(item.Date, cycleDay);
+        foreach (var period in periods)
+        {
+            var (year, month) = CategoryAttributionService.GetCycleYearAndMonthIndexForDate(period.End, cycleDay);
+            var cyclesLater = (year - firstYear) * 12 + month - firstMonth;
+            if (cyclesLater < 0) continue;
+            var (start, end, _) = CategoryAttributionService.GetCycleRange(year, month, cycleDay);
+            var date = item.Date.AddMonths(cyclesLater);
+            if (date < DateOnly.FromDateTime(start)) date = DateOnly.FromDateTime(start);
+            if (date > DateOnly.FromDateTime(end)) date = DateOnly.FromDateTime(end);
+            if (date >= period.Start) yield return On(date);
+        }
+    }
+
+    /// <summary>
+    /// Entries already in the ledger with a date still to come, each on its own day and in the
+    /// bucket of the account it touches, by the same rule that decides balances.
+    /// </summary>
+    private async Task<List<ForecastItem>> LoadRecordedAheadAsync(
+        IReadOnlyList<LedgerAccount> ledgerAccounts, DateOnly today, DateOnly horizonEnd, CancellationToken ct)
+    {
+        var from = TransactionDate.ExclusiveEndOfDate(today);
+        var to = TransactionDate.ExclusiveEndOfDate(horizonEnd);
+        var rows = await context.Transactions.AsNoTracking()
+            .Where(transaction => transaction.Date >= from && transaction.Date < to)
+            .OrderBy(transaction => transaction.Date)
+            .ThenBy(transaction => transaction.Id)
+            .ToListAsync(ct);
+        if (rows.Count == 0) return [];
+
+        var accountsById = ledgerAccounts.ToDictionary(account => account.Id, StringComparer.Ordinal);
+        var names = rows.ToDictionary(row => row.Id, row => row.Description, StringComparer.Ordinal);
+        var items = new List<ForecastItem>();
+        foreach (var row in rows)
+        {
+            var legs = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            LedgerAccountBalanceMath.Accumulate(legs, row, accountsById);
+            // A salary is kept as one income row and a share for each bucket. The shares are what
+            // moves the balances; they carry the salary's own name.
+            var splitAt = row.Id.IndexOf(IncomeShareMarker, StringComparison.Ordinal);
+            var sourceId = splitAt < 0 ? row.Id : row.Id[..splitAt];
+            var isIncome = splitAt >= 0 || TransactionReportSemantics.IsReportableIncome(row);
+            var name = names.GetValueOrDefault(sourceId) is { Length: > 0 } known ? known : row.Description;
+            foreach (var bucket in legs
+                         .GroupBy(leg => ForecastBuckets.Normalize(accountsById[leg.Key].Bucket))
+                         .Where(group => group.Key is not null))
+            {
+                // A move between two accounts of one bucket leaves that bucket where it was.
+                var amount = bucket.Sum(leg => leg.Value);
+                if (amount == 0m) continue;
+                items.Add(new ForecastItem(
+                    TransactionDate.ToDateOnly(row.Date),
+                    amount,
+                    bucket.Key,
+                    string.IsNullOrWhiteSpace(name) ? row.Category : name,
+                    ForecastItemKinds.Recorded,
+                    Group: isIncome ? $"recorded-{sourceId}" : null));
+            }
+        }
+        return items;
     }
 
     /// <summary>Open commitments at the pace their own page shows, so the two never disagree.</summary>
@@ -160,18 +268,24 @@ public sealed class CashFlowForecastService(
         return commitments;
     }
 
-    private async Task<decimal> IncomeThisCycleAsync(DateOnly today, int cycleDay, CancellationToken ct)
+    /// <summary>This cycle's recorded income, and what the whole of the last cycle came to.</summary>
+    private async Task<(decimal IncomeThisCycle, CashFlowLastCycle LastCycle)> LoadCycleFiguresAsync(
+        DateOnly today, int cycleDay, CancellationToken ct)
     {
-        var range = AI.AiCycleResolver.Range(AI.AiCycleResolver.Current(today, cycleDay), cycleDay);
-        var start = TransactionDate.StartOfDate(range.FirstDate);
+        var current = AI.AiCycleResolver.Current(today, cycleDay);
+        var range = AI.AiCycleResolver.Range(current, cycleDay);
+        var thisStart = TransactionDate.StartOfDate(range.FirstDate);
+        var start = TransactionDate.StartOfDate(AI.AiCycleResolver.Range(current.AddCycles(-1), cycleDay).FirstDate);
         var end = TransactionDate.ExclusiveEndOfDate(range.LastDate);
-        var inflows = await context.Transactions.AsNoTracking()
-            .Where(transaction => transaction.Date >= start && transaction.Date < end && transaction.Amount > 0m)
-            .Select(transaction => new { transaction.Amount, transaction.Category, transaction.LedgerCategory })
+        var rows = await context.Transactions.AsNoTracking()
+            .Where(transaction => transaction.Date >= start && transaction.Date < end)
             .ToListAsync(ct);
-        return inflows
-            .Where(row => TransactionReportSemantics.IsReportableIncome(row.Amount, row.Category, row.LedgerCategory))
-            .Sum(row => row.Amount);
+        var byCycle = rows.ToLookup(row => row.Date >= thisStart);
+        return (
+            byCycle[true].Where(TransactionReportSemantics.IsReportableIncome).Sum(row => row.Amount),
+            new CashFlowLastCycle(
+                byCycle[false].Where(TransactionReportSemantics.IsReportableIncome).Sum(row => row.Amount),
+                -byCycle[false].Where(TransactionReportSemantics.IsEverydayEssentials).Sum(row => row.Amount)));
     }
 
     /// <summary>The rest of the current cycle (from today) followed by <paramref name="cycles"/> whole cycles.</summary>

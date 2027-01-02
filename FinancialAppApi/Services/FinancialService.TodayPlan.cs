@@ -79,12 +79,7 @@ public partial class FinancialService
         DateTime rangeEnd)
     {
         var nonRecurringEssentialsSpent = Math.Abs(activeCycleTxs
-            .Where(transaction =>
-                transaction.Amount < 0 &&
-                TransactionReportSemantics.IsReportableOutflow(transaction) &&
-                string.IsNullOrWhiteSpace(transaction.RecurringPaymentId) &&
-                !string.Equals(transaction.Category, "Adjustment", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(transaction.LedgerCategory, "Essentials", StringComparison.OrdinalIgnoreCase))
+            .Where(TransactionReportSemantics.IsEverydayEssentials)
             .Sum(transaction => transaction.Amount));
 
         var start = DateOnly.FromDateTime(rangeStart);

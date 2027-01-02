@@ -39,6 +39,12 @@ public static class TransactionReportSemantics
     public static bool IsReportableOutflow(Transaction transaction) =>
         transaction.Amount < 0m && IsReportableCashMovement(transaction);
 
+    /// <summary>Day-to-day Essentials spending: no bill or loan instalment, which are planned for by themselves.</summary>
+    public static bool IsEverydayEssentials(Transaction transaction) =>
+        IsReportableOutflow(transaction) &&
+        string.IsNullOrWhiteSpace(transaction.RecurringPaymentId) &&
+        string.Equals(transaction.LedgerCategory, "Essentials", StringComparison.OrdinalIgnoreCase);
+
     public static bool IsIncomeLedgerCategory(string? ledgerCategory) =>
         string.Equals(ledgerCategory, "Income", StringComparison.OrdinalIgnoreCase) ||
         (ledgerCategory?.StartsWith("IncomeSplit:", StringComparison.OrdinalIgnoreCase) ?? false);
