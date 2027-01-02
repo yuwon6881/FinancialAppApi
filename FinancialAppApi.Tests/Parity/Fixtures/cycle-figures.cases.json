@@ -1,0 +1,95 @@
+{
+  "domain": "cycle-figures",
+  "version": 1,
+  "cases": [
+    {
+      "id": "closed-cycle-with-every-kind-of-entry",
+      "why": "One cycle worked out by hand, row by row: Insights, Spending, the cycle summary and the comparison all come to these figures.",
+      "input": {
+        "cycleDay": 28,
+        "month": "Nov",
+        "year": 2026,
+        "today": "2027-01-03",
+        "plan": { "Essentials": 0.5, "Growth": 0.25, "Stability": 0.15, "Rewards": 0.1 },
+        "targetStabilityFund": 10000,
+        "before": [
+          { "id": "open-essentials", "date": "2026-10-28", "description": "Opening", "category": "Adjustment", "ledgerCategory": "Essentials", "amount": 500 },
+          { "id": "open-growth", "date": "2026-10-28", "description": "Opening", "category": "Adjustment", "ledgerCategory": "Growth", "amount": 2000 },
+          { "id": "open-stability", "date": "2026-10-28", "description": "Opening", "category": "Adjustment", "ledgerCategory": "Stability", "amount": 1000 },
+          { "id": "open-rewards", "date": "2026-10-28", "description": "Opening", "category": "Adjustment", "ledgerCategory": "Rewards", "amount": 300 },
+          { "id": "last-dinner", "date": "2026-11-27", "description": "Dinner", "category": "Food", "ledgerCategory": "Essentials", "amount": -60 }
+        ],
+        "rows": [
+          { "id": "salary", "date": "2026-11-28", "description": "Salary", "category": "Salary", "ledgerCategory": "IncomeSplit:50,25,15,10", "amount": 5000 },
+          { "id": "rent", "date": "2026-12-01", "description": "Rent", "category": "Housing", "ledgerCategory": "Essentials", "amount": -1200, "bill": true },
+          { "id": "groceries", "date": "2026-12-03", "description": "Groceries", "category": "Food", "ledgerCategory": "Essentials", "amount": -300 },
+          { "id": "move", "date": "2026-12-05", "description": "Top up", "category": "Transfer", "ledgerCategory": "Transfer:Rewards->Essentials", "amount": 100 },
+          { "id": "refund", "date": "2026-12-07", "description": "Shoes returned", "category": "Shopping", "ledgerCategory": "Essentials", "amount": 80 },
+          { "id": "shopping", "date": "2026-12-09", "description": "Shoes", "category": "Shopping", "ledgerCategory": "Essentials", "amount": -180 },
+          { "id": "car", "date": "2026-12-10", "description": "Car repair", "category": "Car", "ledgerCategory": "Stability", "amount": -400 },
+          { "id": "interest", "date": "2026-12-12", "description": "Interest", "category": "Interest", "ledgerCategory": "Growth", "amount": 12.34 },
+          { "id": "correction", "date": "2026-12-14", "description": "Cash count", "category": "Adjustment", "ledgerCategory": "Essentials", "amount": -25 },
+          { "id": "concert", "date": "2026-12-15", "description": "Concert", "category": "Fun", "ledgerCategory": "Rewards", "amount": -150 },
+          { "id": "fee", "date": "2026-12-20", "description": "Broker fee", "category": "Fees", "ledgerCategory": "Growth", "amount": -50 },
+          { "id": "gift", "date": "2026-12-22", "description": "Birthday money", "category": "Gift", "ledgerCategory": "Rewards", "amount": 200 },
+          { "id": "between-accounts", "date": "2026-12-24", "description": "Bank to cash", "category": "Transfer", "ledgerCategory": "AccountMove", "amount": 300 },
+          { "id": "skipped", "date": "2026-12-26", "description": "Gym", "category": "Health", "ledgerCategory": "Discarded", "amount": -90 }
+        ]
+      },
+      "expected": {
+        "income": 5000,
+        "inflow": 5292.34,
+        "outflow": 2280,
+        "net": 3012.34,
+        "buckets": {
+          "Essentials": {
+            "opening": 440,
+            "income": 2500,
+            "spent": 1680,
+            "netChange": 975,
+            "closing": 1415,
+            "target": 2500,
+            "moves": { "moved-in": 100, "deposits": 80, "corrections": -25 }
+          },
+          "Growth": {
+            "opening": 2000,
+            "income": 1250,
+            "spent": 50,
+            "netChange": 1212.34,
+            "closing": 3212.34,
+            "target": 1250,
+            "moves": { "interest": 12.34 }
+          },
+          "Stability": {
+            "opening": 1000,
+            "income": 750,
+            "spent": 400,
+            "netChange": 350,
+            "closing": 1350,
+            "target": 750,
+            "moves": {}
+          },
+          "Rewards": {
+            "opening": 300,
+            "income": 500,
+            "spent": 150,
+            "netChange": 450,
+            "closing": 750,
+            "target": 500,
+            "moves": { "moved-out": -100, "deposits": 200 }
+          }
+        },
+        "breakdown": { "Housing": 1200, "Car": 400, "Food": 300, "Shopping": 180, "Fun": 150, "Fees": 50 },
+        "bills": 1200,
+        "expenseEntries": 6,
+        "noSpendDays": 24,
+        "averagePerDay": 76,
+        "largestExpense": "Rent",
+        "biggestDay": "2026-12-01",
+        "firstHalf": 2080,
+        "secondHalf": 200,
+        "previousOutflow": 60
+      }
+    }
+  ]
+}
