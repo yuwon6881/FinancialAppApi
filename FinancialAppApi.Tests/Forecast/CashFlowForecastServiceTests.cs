@@ -486,4 +486,151 @@ public sealed class CashFlowForecastServiceTests
 
         Assert.Equal(5000m, (await NewService(context).ForecastAsync(Scenario(), CancellationToken.None)).IncomeThisCycle);
     }
+
+    private static Transaction Entry(
+        string id, DateOnly date, decimal amount, string ledgerCategory, string? accountId,
+        string description = "Entry", string category = "Shopping", string? counterAccountId = null) => new()
+    {
+        Id = id,
+        UserId = TestHelpers.DefaultUserId,
+        Date = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+        PostedAt = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+        Description = description,
+        Category = category,
+        LedgerCategory = ledgerCategory,
+        Amount = amount,
+        AccountId = accountId,
+        CounterAccountId = counterAccountId,
+    };
+
+    [Fact]
+    public async Task EntriesDatedAhead_CountOnTheirOwnDay_NotInTodaysBalance()
+    {
+        await using var context = Seed(active: false);
+        var essentials = TestHelpers.AccountIdFor("Essentials");
+        context.Transactions.AddRange(
+            Entry("today", Today, -100m, "Essentials", essentials),
+            Entry("flight", Today.AddDays(2), -2950m, "Essentials", essentials, "Flight"),
+            Entry("refund", new DateOnly(2026, 12, 2), 2950m, "Essentials", essentials, "Refund"),
+            // Two accounts of one bucket: nothing changes for the bucket.
+            Entry("same-bucket", new DateOnly(2026, 12, 3), 40m, "AccountMove", essentials, counterAccountId: essentials),
+            Entry("after-the-forecast", new DateOnly(2027, 6, 1), -500m, "Essentials", essentials));
+        await context.SaveChangesAsync();
+
+        var cycles = (await NewService(context).ForecastAsync(Scenario(), CancellationToken.None)).Forecast.Cycles;
+
+        Assert.Equal(2900m, cycles[0].Opening["Essentials"]);
+        var flight = Assert.Single(cycles[0].Lines);
+        Assert.Equal((Today.AddDays(2), "Flight", -2950m, ForecastItemKinds.Recorded), (flight.Date, flight.Label, flight.Amount, flight.Kind));
+        Assert.Equal(-50m, cycles[0].Closing["Essentials"]);
+        // The refund on 2 December used to hide that the flight cannot be paid for.
+        Assert.Equal(["Essentials"], cycles[0].ShortBuckets);
+        Assert.Equal("Refund", Assert.Single(cycles[1].Lines).Label);
+        Assert.Equal(2900m, cycles[2].Closing["Essentials"]);
+    }
+
+    [Fact]
+    public async Task PayRecordedForTheNextCycle_ReadsAsOneIncome_AndReplacesTheAssumedPay()
+    {
+        await using var context = Seed(active: false);
+        var payday = new DateOnly(2026, 11, 28);
+        context.Transactions.Add(Entry("pay", payday, 4000m, "Income", null, "December salary", "Salary"));
+        foreach (var (bucket, amount) in new[] { ("Essentials", 2000m), ("Growth", 1000m), ("Stability", 600m), ("Rewards", 400m) })
+        {
+            context.Transactions.Add(Entry($"pay-split-{bucket}", payday, amount, $"Transfer:Income->{bucket}",
+                TestHelpers.AccountIdFor(bucket), $"[Split: {bucket}] December salary", "Transfer"));
+        }
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context).ForecastAsync(Scenario(income: 4000m), CancellationToken.None);
+
+        var cycles = response.Forecast.Cycles;
+        Assert.Equal(3000m, cycles[0].Opening.Values.Sum());
+        Assert.Equal(4, cycles[1].Lines.Count);
+        Assert.All(cycles[1].Lines, line => Assert.Equal(("December salary", ForecastItemKinds.Recorded), (line.Label, line.Kind)));
+        Assert.Single(cycles[1].Lines.Select(line => line.IncomeGroup).Distinct());
+        Assert.Equal(7000m, cycles[1].Closing.Values.Sum());
+        Assert.Equal(11000m, cycles[2].Closing.Values.Sum());
+    }
+
+    [Theory]
+    // Its own day in every cycle from its first date.
+    [InlineData(28, "2026-12-05", "2026-12-05,2027-01-05,2027-02-05")]
+    // A first date that has passed carries on from the next one.
+    [InlineData(28, "2026-09-25", "2026-11-25,2026-12-25,2027-01-25,2027-02-25")]
+    // 28 February already starts the next cycle, so the last one is held to the day before.
+    [InlineData(31, "2026-12-30", "2026-12-30,2027-01-30,2027-02-27")]
+    public async Task ARepeatingChange_LandsOnceInEveryCycle(int cycleDay, string first, string expected)
+    {
+        await using var context = Seed(active: false);
+        context.FinancialSettings.Single().CycleDay = cycleDay;
+        await context.SaveChangesAsync();
+        var item = new CashFlowScenarioItem(DateOnly.ParseExact(first, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), -200m, "Rewards", "Golf", EveryCycle: true, Id: "golf");
+
+        var cycles = (await NewService(context).ForecastAsync(Scenario(cycles: 3, items: [item]), CancellationToken.None)).Forecast.Cycles;
+
+        var lines = cycles.SelectMany(cycle => cycle.Lines).ToList();
+        Assert.Equal(expected, string.Join(",", lines.Select(line => line.Date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))));
+        Assert.All(lines, line => Assert.Equal(("golf", -200m), (line.SourceId, line.Amount)));
+        Assert.All(cycles, cycle => Assert.InRange(cycle.Lines.Count, 0, 1));
+    }
+
+    [Fact]
+    public async Task WithoutChanges_IsTheSameForecastWithEveryChangeTakenBack()
+    {
+        await using var context = Seed();
+        var service = NewService(context);
+        var plain = await service.ForecastAsync(Scenario(income: 4800m), CancellationToken.None);
+        var changed = await service.ForecastAsync(
+            Scenario(
+                income: 4800m,
+                items: [new CashFlowScenarioItem(new DateOnly(2026, 12, 10), -1800m, "Essentials", "Tooth crown")],
+                skipped: [CashFlowForecastService.BillKey("gym", new DateOnly(2026, 12, 5))]),
+            CancellationToken.None);
+
+        Assert.Null(plain.WithoutChanges);
+        Assert.NotNull(changed.WithoutChanges);
+        Assert.Equal(
+            plain.Forecast.Cycles.Select(cycle => cycle.Closing["Essentials"]),
+            changed.WithoutChanges.Cycles.Select(cycle => cycle.Closing["Essentials"]));
+        // 1,800 spent, 170 not paid.
+        Assert.Equal(-1630m, changed.Forecast.Cycles[^1].Closing["Essentials"] - changed.WithoutChanges.Cycles[^1].Closing["Essentials"]);
+        // A change outside the forecast changes nothing.
+        var later = new CashFlowScenarioItem(new DateOnly(2028, 1, 1), -5m, "Essentials", "Later");
+        Assert.Null((await service.ForecastAsync(Scenario(items: [later]), CancellationToken.None)).WithoutChanges);
+    }
+
+    [Fact]
+    public async Task LastCycle_StatesItsIncomeAndEverydaySpending()
+    {
+        await using var context = Seed();
+        var essentials = TestHelpers.AccountIdFor("Essentials");
+        var lastCycle = new DateOnly(2026, 10, 10);
+        var bill = Entry("bill", lastCycle, -170m, "Essentials", essentials, category: "Health");
+        bill.RecurringPaymentId = "gym";
+        context.Transactions.AddRange(
+            Entry("pay", new DateOnly(2026, 9, 28), 4700m, "Income", null, "Salary", "Salary"),
+            Entry("groceries", lastCycle, -320m, "Essentials", essentials),
+            Entry("lunch", new DateOnly(2026, 10, 27), -30m, "Essentials", essentials),
+            bill,
+            Entry("correction", lastCycle, -99m, "Essentials", essentials, category: "Adjustment"),
+            Entry("golf", lastCycle, -250m, "Rewards", TestHelpers.AccountIdFor("Rewards")),
+            Entry("this-cycle", new DateOnly(2026, 10, 28), -11m, "Essentials", essentials),
+            Entry("cycle-before", new DateOnly(2026, 9, 27), -12m, "Essentials", essentials));
+        await context.SaveChangesAsync();
+
+        var response = await NewService(context).ForecastAsync(Scenario(), CancellationToken.None);
+
+        Assert.Equal(new CashFlowLastCycle(4700m, 350m), response.LastCycle);
+    }
+
+    [Fact]
+    public void Validate_RejectsAnOverlongItemId()
+    {
+        CashFlowScenario With(int length) => Scenario(items:
+            [new CashFlowScenarioItem(Today, -1m, "Essentials", "Lunch", Id: new string('a', length))]);
+
+        Assert.Null(CashFlowForecastService.Validate(With(CashFlowForecastService.MaxItemIdLength)));
+        Assert.NotNull(CashFlowForecastService.Validate(With(CashFlowForecastService.MaxItemIdLength + 1)));
+    }
 }

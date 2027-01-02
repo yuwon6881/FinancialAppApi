@@ -304,4 +304,44 @@ public sealed class CashFlowForecastCalculatorTests
 
         Assert.All(CashFlowForecastCalculator.Project(input).Cycles, cycle => Assert.Equal(100m, cycle.StabilityOwed));
     }
+
+    private static ForecastItem RecordedShare(DateOnly date, string bucket, decimal amount) =>
+        new(date, amount, bucket, "Salary", ForecastItemKinds.Recorded, Group: "recorded-pay");
+
+    [Fact]
+    public void PayAlreadyRecordedForACycle_IsPartOfItsIncome_NotOnTopOfIt()
+    {
+        var recorded = new[]
+        {
+            RecordedShare(December.Start, "Essentials", 1500m),
+            RecordedShare(December.Start, "Growth", 1500m),
+        };
+
+        var partly = CashFlowForecastCalculator.Project(Input(items: recorded));
+        var fully = CashFlowForecastCalculator.Project(Input(income: 2000m, items: recorded));
+        var unknown = CashFlowForecastCalculator.Project(Input(income: null, items: recorded));
+
+        // 3,000 of the 4,800 is recorded, so 1,800 is still to come.
+        Assert.Equal(4800m, partly.Cycles[1].MoneyIn.Values.Sum());
+        Assert.Equal(1800m, partly.Cycles[1].Lines.Where(line => line.Label == "Income").Sum(line => line.Amount));
+        Assert.Equal(4800m, partly.Cycles[2].MoneyIn.Values.Sum());
+        // More is recorded than the assumption: what is recorded stands.
+        Assert.Equal(3000m, fully.Cycles[1].MoneyIn.Values.Sum());
+        Assert.Equal(3000m, unknown.Cycles[1].MoneyIn.Values.Sum());
+        Assert.All(unknown.Cycles[1].Lines, line => Assert.Equal("recorded-pay", line.IncomeGroup));
+    }
+
+    [Fact]
+    public void AnEntryRecordedLaterThisCycle_DoesNotRepayStabilityTwice()
+    {
+        ForecastItem Into(DateOnly date, string kind) => new(date, 200m, "Stability", "Put back", kind);
+        decimal OwedAfter(ForecastItem item) => CashFlowForecastCalculator.Project(
+            Input(income: null, stabilityOpening: 500m, stabilityTarget: 10000m, items: item) with { StabilityOwed = 1000m })
+            .Cycles[^1].StabilityOwed;
+
+        // What is owed is read for the whole of this cycle, recorded entries included.
+        Assert.Equal(1000m, OwedAfter(Into(Current.End, ForecastItemKinds.Recorded)));
+        Assert.Equal(800m, OwedAfter(Into(Current.End, ForecastItemKinds.Scenario)));
+        Assert.Equal(800m, OwedAfter(Into(December.Start, ForecastItemKinds.Recorded)));
+    }
 }

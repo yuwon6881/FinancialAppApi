@@ -93,7 +93,12 @@ public sealed class ForecastCashFlowTool(CashFlowForecastService forecast) : IAi
                     label = line.Label,
                     bucket = line.Bucket ?? "Split across buckets",
                     amount = line.Amount,
-                    kind = line.Kind == ForecastItemKinds.Bill ? "Bill" : "What-if",
+                    kind = line.Kind switch
+                    {
+                        ForecastItemKinds.Bill => "Bill",
+                        ForecastItemKinds.Recorded => "Already recorded",
+                        _ => "What-if",
+                    },
                     billKey = line.SourceId
                 }).ToList(),
                 linesNotShown = lines.Count > shown.Count ? lines.Count - shown.Count : (int?)null
@@ -174,6 +179,7 @@ public sealed class ForecastCashFlowTool(CashFlowForecastService forecast) : IAi
         var assumptions = new List<string>
         {
             "Starts from today's real bucket balances and takes every upcoming recurring bill and loan instalment; paused bills are left out.",
+            "Entries already recorded with a later date count on that date, not in today's balances.",
             incomeThisCycle > 0m
                 ? "Income recorded this cycle is already in today's balances, so the current cycle receives no more."
                 : "No income is recorded this cycle and none is assumed for it; add it as a what-if if it is still to come.",

@@ -21,12 +21,16 @@ public static class ForecastItemKinds
     public const string Bill = "Bill";
     /// <summary>A temporary what-if line the user added to the scenario.</summary>
     public const string Scenario = "Scenario";
+    /// <summary>An entry already in the ledger, dated after today.</summary>
+    public const string Recorded = "Recorded";
 }
 
 /// <summary>
 /// One dated movement inside the forecast. A positive amount adds money to its bucket and a
 /// negative amount removes it. <see cref="Bucket"/> null means "income": it is divided across the
 /// buckets by the same rules a real salary uses, including the Stability target cap.
+/// <see cref="Group"/> is set on the bucket shares of one recorded income, which the ledger has
+/// already divided, so they still read as a single movement.
 /// </summary>
 public sealed record ForecastItem(
     DateOnly Date,
@@ -34,7 +38,8 @@ public sealed record ForecastItem(
     string? Bucket,
     string Label,
     string Kind,
-    string? SourceId = null);
+    string? SourceId = null,
+    string? Group = null);
 
 public sealed record ForecastAllocations(decimal Essentials, decimal Growth, decimal Stability, decimal Rewards);
 
@@ -52,7 +57,7 @@ public sealed record CashFlowForecastInput(
     ForecastAllocations Allocations,
     decimal StabilityTarget,
     string? StabilityOverflowRedirect,
-    // Income expected at the start of every future cycle. Null means unknown, never zero.
+    // Income expected in every future cycle, landing on its first day. Null means unknown, never zero.
     decimal? IncomePerCycle,
     // Everyday Essentials spending per cycle beyond scheduled bills. Null means not included.
     decimal? EverydaySpendingPerCycle,
@@ -150,7 +155,10 @@ public static class CashFlowForecastCalculator
                 balances[bucket] += amount;
                 if (amount > 0m) moneyIn[bucket] += amount; else moneyOut[bucket] += -amount;
                 lines.Add(new ForecastLine(date, label, bucket, amount, kind, sourceId, incomeGroup));
-                if (owed > 0m && amount > 0m && bucket == ForecastBuckets.Stability)
+                // What is owed is read for the whole of today's cycle, so an entry already recorded
+                // later in it has been counted.
+                var alreadyCounted = period.IsCurrent && kind == ForecastItemKinds.Recorded;
+                if (owed > 0m && amount > 0m && bucket == ForecastBuckets.Stability && !alreadyCounted)
                 {
                     // The ledger's own rule: every inflow puts money back, and reaching the target
                     // settles the rest.
@@ -186,9 +194,15 @@ public static class CashFlowForecastCalculator
                 }
             }
 
-            if (!period.IsCurrent && input.IncomePerCycle is > 0m)
+            if (!period.IsCurrent && input.IncomePerCycle is { } incomePerCycle)
             {
-                ApplyIncome(period.Start, "Income", input.IncomePerCycle.Value, ForecastItemKinds.Scenario, null);
+                // Pay already recorded for this cycle is part of what the cycle brings in, not more.
+                var recorded = input.Items
+                    .Where(item => item.Kind == ForecastItemKinds.Recorded && item.Group is not null
+                        && item.Date >= period.Start && item.Date <= period.End)
+                    .Sum(item => item.Amount);
+                if (incomePerCycle > recorded)
+                    ApplyIncome(period.Start, "Income", incomePerCycle - recorded, ForecastItemKinds.Scenario, null);
             }
 
             if (!period.IsCurrent && input.EverydaySpendingPerCycle is > 0m)
@@ -210,7 +224,7 @@ public static class CashFlowForecastCalculator
                 foreach (var item in day)
                 {
                     var bucket = ForecastBuckets.Normalize(item.Bucket);
-                    if (bucket is not null) Apply(item.Date, item.Label, bucket, item.Amount, item.Kind, item.SourceId);
+                    if (bucket is not null) Apply(item.Date, item.Label, bucket, item.Amount, item.Kind, item.SourceId, item.Group);
                     else if (item.Amount > 0m) ApplyIncome(item.Date, item.Label, item.Amount, item.Kind, item.SourceId);
                 }
             }
